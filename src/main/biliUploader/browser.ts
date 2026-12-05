@@ -211,7 +211,12 @@ export async function openUploadPage(
   conn.on('Target.targetDestroyed', (p: any) => {
     const id = p?.targetId
     if (!id) return
-    onLog(`⚠ 标签被关闭: ${known.get(id) || id}`)
+    const what = known.get(id) || ''
+    // B站 页面自己会起/收 worker、service_worker 之类的非页面 target，
+    // 它们生灭是正常现象（2026-12-05 日志里刷了两条「标签被关闭: worker」把人吓到了）。
+    // 只有**页面**标签被关才值得报警。
+    if (what && !/^page\b/.test(what)) return
+    onLog(`⚠ 标签被关闭: ${what || id}`)
   })
   conn.on('Inspector.targetCrashed', () => onLog('⚠ 投稿页崩溃（Inspector.targetCrashed）'))
   conn.on('Inspector.detached', (p: any) => onLog(`⚠ 会话被剥离（Inspector.detached: ${p?.reason || '未知'}）`))

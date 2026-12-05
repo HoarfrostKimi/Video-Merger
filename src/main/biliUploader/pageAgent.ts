@@ -89,6 +89,9 @@ export const PAGE_AGENT_SOURCE = String.raw`
 
   /** 封面弹窗：以 .cover-editor-head 为锚点取最外层 dialog（含 footer） */
   function findCoverDialog() {
+    // 优先「可见的最后一个」：第 2 个视频投稿时，第 1 个视频的弹窗可能还留在 DOM 里
+    var vis = visibleCoverRoot()
+    if (vis) return vis
     var heads = document.querySelectorAll('.cover-editor-head')
     for (var i = 0; i < heads.length; i++) {
       var head = heads[i]
@@ -136,6 +139,160 @@ export const PAGE_AGENT_SOURCE = String.raw`
     var parent = btn.closest ? btn.closest('[class*="disabled"]') : null
     if (parent && parent.contains(btn)) return false
     return true
+  }
+
+  // ===================== 封面弹窗定位（2026-12-05 第 2 个视频踩坑后重写） =====================
+  //
+  // 背景：同一个页面连续投第 2 个视频时，第 1 个视频用过的封面弹窗**可能仍留在 DOM 里**
+  // （隐藏或尺寸为 0）。旧的探针全是 document.querySelector(...) 取**第一个**匹配，
+  // 于是全部读到第 1 个视频那个残留弹窗 —— 画布找不到 / 点到 0x0 / 上传进错画布。
+  // 这里的规则统一改成：
+  //   1) 只在**当前可见**的弹窗里找；
+  //   2) 多个候选时取**最后一个**（B站 新弹窗是后挂的）；
+  //   3) 类名找不到就退到**文案**（首页推荐封面（4:3）/ 个人空间封面（16:9）），再退到**顺序**；
+  //   4) 任何异常都不许抛（抛出去会被 Node 侧 waitFor 吞掉，只剩一句笼统的超时）。
+
+  /** 当前可见的封面弹窗根节点；多个时取最后一个（最新挂载的） */
+  function visibleCoverRoot() {
+    var heads = document.querySelectorAll('.cover-editor-head')
+    var best = null
+    for (var i = 0; i < heads.length; i++) {
+      var head = heads[i]
+      if (isSelfPanel(head)) continue
+      var node = head.parentElement
+      var root = null
+      while (node && node !== document.body) {
+        if (node.id === PANEL_ID) break
+        var cls = (node.className || '').toString().toLowerCase()
+        if (cls.indexOf('dialog') >= 0 || cls.indexOf('modal') >= 0) root = node
+        node = node.parentElement
+      }
+      var cand = root || head.parentElement
+      if (!cand) continue
+      var st = window.getComputedStyle(cand)
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue
+      var r = cand.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) continue
+      best = cand
+    }
+    return best
+  }
+
+  /** 在候选里挑「可见的最后一个」；一个可见的都没有就返回 null */
+  function pickLastVisible(list) {
+    var best = null
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i]
+      if (!el || isSelfPanel(el)) continue
+      var r = el.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) best = el
+    }
+    return best
+  }
+
+  /**
+   * 找指定比例的封面画布。
+   * @returns {{box:Element, panel:Element|null, how:string}|null}
+   */
+  function findCoverPanel(ratio) {
+    var is169 = ratio === '169'
+    var suffix = is169 ? '.editor_16_9' : '.editor_4_3'
+    var want = is169 ? '16:9' : '4:3'
+    var roots = []
+    var dlg = visibleCoverRoot()
+    if (dlg) roots.push(dlg)
+    roots.push(document)
+
+    // 1) 类名（最准）
+    for (var r = 0; r < roots.length; r++) {
+      var byClass = pickLastVisible(roots[r].querySelectorAll('.cover-editor-panel-canvas-image' + suffix))
+      if (byClass) return { box: byClass, panel: panelOf(byClass), how: 'class' }
+    }
+
+    // 2) 标题文案：首页推荐封面（4:3）/ 个人空间封面（16:9）
+    //    注意：标题自己的 class 里也带 canvas 字样，必须排除掉，否则会把标题当画布
+    for (var r2 = 0; r2 < roots.length; r2++) {
+      var titles = roots[r2].querySelectorAll('div, span, label, p')
+      for (var i = titles.length - 1; i >= 0; i--) {
+        var t = titles[i]
+        var txt = norm(t.textContent)
+        if (!txt || txt.length > 24) continue
+        if (txt.indexOf(want) < 0) continue
+        if (txt.indexOf('封面') < 0 && txt.indexOf('推荐') < 0 && txt.indexOf('空间') < 0) continue
+        if (isSelfPanel(t)) continue
+        // 从标题向上找「装得下画布」的容器
+        var node = t
+        for (var up = 0; up < 6 && node && node !== document.body; up++) {
+          var cands = node.querySelectorAll('.cover-editor-panel-canvas-image, [class*="canvas-image"], [class*="canvas"]')
+          var best = null
+          for (var c = 0; c < cands.length; c++) {
+            var el = cands[c]
+            if (isSelfPanel(el)) continue
+            if ((el.className || '').toString().indexOf('title') >= 0) continue
+            var rr = el.getBoundingClientRect()
+            if (rr.width > 0 && rr.height > 0) best = el
+          }
+          if (best) return { box: best, panel: panelOf(best), how: 'text' }
+          node = node.parentElement
+        }
+      }
+    }
+
+    // 3) 顺序兜底：弹窗里第 1 / 第 2 块可见画布
+    for (var r3 = 0; r3 < roots.length; r3++) {
+      var all = roots[r3].querySelectorAll('.cover-editor-panel-canvas-image, [class*="canvas-image"], [class*="canvas"]')
+      var visible = []
+      for (var k = 0; k < all.length; k++) {
+        if (isSelfPanel(all[k])) continue
+        if ((all[k].className || '').toString().indexOf('title') >= 0) continue
+        var rect = all[k].getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) visible.push(all[k])
+      }
+      var idx = is169 ? 1 : 0
+      if (visible.length > idx) return { box: visible[idx], panel: panelOf(visible[idx]), how: 'order' }
+    }
+
+    return null
+  }
+
+  /** 从画布向上找带 active / inactive 的面板容器（fillCoverSlot 靠它判断当前激活的是哪块） */
+  function panelOf(box) {
+    var node = box && box.parentElement
+    for (var i = 0; i < 6 && node && node !== document.body; i++) {
+      var tokens = ((node.className || '') + '').split(/\s+/)
+      for (var j = 0; j < tokens.length; j++) {
+        if (tokens[j] === 'active' || tokens[j] === 'inactive') return node
+      }
+      node = node.parentElement
+    }
+    return box ? box.parentElement : null
+  }
+
+  /** 封面定位失败时的诊断信息（写进日志，下次不用猜） */
+  function coverDiag() {
+    var out = { dialogHeads: 0, visibleDialog: false, canvasImage: 0, canvasClasses: [], panels: 0, titles: [] }
+    try {
+      out.dialogHeads = document.querySelectorAll('.cover-editor-head').length
+      out.visibleDialog = !!visibleCoverRoot()
+      var all = document.querySelectorAll('.cover-editor-panel-canvas-image')
+      out.canvasImage = all.length
+      for (var i = 0; i < all.length && i < 6; i++) {
+        out.canvasClasses.push((all[i].className || '').toString().slice(0, 80))
+      }
+      out.panels = document.querySelectorAll('.cover-editor-panel').length
+      var scope = visibleCoverRoot() || document
+      var cand = scope.querySelectorAll('div, span, label, p')
+      for (var j = 0; j < cand.length && out.titles.length < 8; j++) {
+        var txt = norm(cand[j].textContent)
+        if (!txt || txt.length > 24) continue
+        if (txt.indexOf('4:3') >= 0 || txt.indexOf('16:9') >= 0 || txt.indexOf('封面') >= 0) {
+          out.titles.push(txt.slice(0, 24))
+        }
+      }
+    } catch (e) {
+      out.error = String(e && e.message ? e.message : e)
+    }
+    return out
   }
 
   function descEl(el) {
@@ -212,15 +369,21 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 封面弹窗里的 image input（真正的那个在 .cover-upload 里，全弹窗只有这一个） */
     findCoverInputs() {
       var found = []
-      // 1) 最准：封面编辑器自己的上传区
-      var own = document.querySelectorAll('.cover-upload input[type="file"], .cover-editor-panel input[type="file"]')
-      for (var i = 0; i < own.length; i++) {
-        if (isSelfPanel(own[i])) continue
-        var a = (own[i].getAttribute('accept') || '').toLowerCase()
-        if (a.indexOf('image') >= 0 || a.indexOf('jpg') >= 0 || a.indexOf('png') >= 0) found.push(own[i])
+      // 1) 最准：当前**可见**封面弹窗自己的上传区（不能读到第 1 个视频的残留弹窗）
+      var dlg = visibleCoverRoot()
+      var scopes = []
+      if (dlg) scopes.push(dlg)
+      scopes.push(document)
+      for (var s = 0; s < scopes.length && !found.length; s++) {
+        var own = scopes[s].querySelectorAll('.cover-upload input[type="file"], .cover-editor-panel input[type="file"]')
+        for (var i = 0; i < own.length; i++) {
+          if (isSelfPanel(own[i])) continue
+          var a = (own[i].getAttribute('accept') || '').toLowerCase()
+          if (a.indexOf('image') >= 0 || a.indexOf('jpg') >= 0 || a.indexOf('png') >= 0) found.push(own[i])
+        }
       }
       // 2) 兜底：全文档的 image input（左侧「贴纸 / 文字」也有 image input，会混进来 ——
-      //    所以只在第 1 步一个都没找到时才用，并且仍然要求可见或至少尺寸非 0）
+      //    所以只在第 1 步一个都没找到时才用）
       if (!found.length) {
         var all = document.querySelectorAll('input[type="file"]')
         for (var k = 0; k < all.length; k++) {
@@ -240,7 +403,9 @@ export const PAGE_AGENT_SOURCE = String.raw`
      * 打开这个开关后，一张图会同时应用到两个比例 —— 这是 B站 自己的正规做法。
      */
     findCoverSync() {
-      var box = document.querySelector('.sync-checkbox-wrapper')
+      var dlg = visibleCoverRoot()
+      var box = dlg ? pickLastVisible(dlg.querySelectorAll('.sync-checkbox-wrapper')) : null
+      if (!box) box = pickLastVisible(document.querySelectorAll('.sync-checkbox-wrapper'))
       if (!box) {
         var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
         var node
@@ -272,7 +437,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
 
     /** 封面弹窗里已经出图的数量（用于确认 4:3 / 16:9 都填上了） */
     coverPreviewCount() {
-      var dlg = document.querySelector('.cover-editor-panel')
+      // 同样只认可见弹窗：第 1 个视频的残留弹窗里还挂着旧封面图，数出来会骗人
+      var dlg = visibleCoverRoot() || pickLastVisible(document.querySelectorAll('.cover-editor-panel'))
       if (!dlg) return { ok: false, count: 0 }
       var imgs = dlg.querySelectorAll('img, canvas')
       var n = 0
@@ -887,8 +1053,9 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 封面弹窗关闭按钮（跳过封面时用） */
     findCoverClose() {
       var sel = '.cover-editor-head-close, .bcc-dialog__header [class*="close"], [class*="dialog"] [class*="close"], [class*="close-btn"]'
-      var el = document.querySelector(sel)
-      if (el && isVisible(el)) return { ok: true, c: centerOf(el) }
+      var dlg = visibleCoverRoot()
+      var el = dlg ? pickLastVisible(dlg.querySelectorAll(sel)) : pickLastVisible(document.querySelectorAll(sel))
+      if (el) return { ok: true, c: centerOf(el) }
       return { ok: false }
     },
 
@@ -1111,34 +1278,63 @@ export const PAGE_AGENT_SOURCE = String.raw`
      * 会不会弹「检测到个人空间封面（16:9）未修改」（见 findCoverNotModified）。
      */
     coverRatioPanel(ratio) {
-      var suffix = ratio === '169' ? '.editor_16_9' : '.editor_4_3'
-      var box = document.querySelector('.cover-editor-panel-canvas-image' + suffix)
-      if (!box) return { ok: false, reason: '没找到 ' + suffix + ' 画布' }
-      var panel = box.parentElement
-      var cls = (panel.className || '').toString()
-      // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
-      var tokens = cls.split(/\s+/)
-      var active = false
-      for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
+      // 2026-12-05 第 2 个视频踩坑：旧实现是全局 querySelector 取第一个匹配，
+      // 第 1 个视频的残留弹窗会让它读到 0x0 的画布；而且 parentElement 为 null 时会抛异常，
+      // 异常被 Node 侧 waitFor 吞掉 → 日志只剩一句「未找到 4:3 / 16:9 两块封面画布」。
+      // 现在：只在可见弹窗里找、类名→文案→顺序三级兜底、绝不抛异常、失败带诊断。
+      try {
+        var hit = findCoverPanel(ratio)
+        if (!hit || !hit.box) {
+          return {
+            ok: false,
+            reason: '没找到 ' + (ratio === '169' ? '16:9' : '4:3') + ' 画布',
+            diag: coverDiag(),
+          }
+        }
+        var panel = hit.panel || panelOf(hit.box)
+        var cls = panel ? (panel.className || '').toString() : ''
+        // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
+        var tokens = cls.split(/\s+/)
+        var active = false
+        for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
 
-      var title = panel.querySelector('.cover-editor-panel-canvas-title')
-      return {
-        ok: true,
-        active: active,
-        /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
-        canvas: centerOf(box),
-        title: title ? centerOf(title) : null,
+        var title = panel && panel.querySelector ? panel.querySelector('.cover-editor-panel-canvas-title') : null
+        return {
+          ok: true,
+          how: hit.how,
+          active: active,
+          /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
+          canvas: centerOf(hit.box),
+          title: title ? centerOf(title) : null,
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          reason: 'coverRatioPanel 异常: ' + String(err && err.message ? err.message : err),
+          diag: coverDiag(),
+        }
       }
     },
 
     /** 全弹窗唯一的「上传封面」入口（图片只进当前 active 的那个比例画布） */
     findCoverUploadEntry() {
-      var el = document.querySelector('.cover-upload .upload-area, .cover-upload .main-text, .cover-upload')
-      if (!el || isSelfPanel(el)) return { ok: false, reason: '没找到「上传封面」入口' }
-      if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-      var r = el.getBoundingClientRect()
-      if (r.width <= 0 || r.height <= 0) return { ok: false, reason: '「上传封面」入口不可见' }
-      return { ok: true, c: centerOf(el) }
+      // 同样只在**可见**弹窗里找，且多个候选取最后一个（避免读到第 1 个视频的残留弹窗）
+      var roots = []
+      var dlg = visibleCoverRoot()
+      if (dlg) roots.push(dlg)
+      roots.push(document)
+      var sels = ['.cover-upload .upload-area', '.cover-upload .main-text', '.cover-upload']
+      for (var r = 0; r < roots.length; r++) {
+        for (var s = 0; s < sels.length; s++) {
+          var el = pickLastVisible(roots[r].querySelectorAll(sels[s]))
+          if (!el) continue
+          if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+          var rr = el.getBoundingClientRect()
+          if (rr.width <= 0 || rr.height <= 0) return { ok: false, reason: '「上传封面」入口不可见' }
+          return { ok: true, c: centerOf(el) }
+        }
+      }
+      return { ok: false, reason: '没找到「上传封面」入口', diag: coverDiag() }
     },
 
     /**
@@ -1170,7 +1366,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
      * 所以只能读它、不能替用户打开。
      */
     coverSyncState() {
-      var boxes = document.querySelectorAll('.sync-checkbox-wrapper')
+      var dlg = visibleCoverRoot()
+      var boxes = dlg ? dlg.querySelectorAll('.sync-checkbox-wrapper') : document.querySelectorAll('.sync-checkbox-wrapper')
       var out = []
       for (var i = 0; i < boxes.length; i++) {
         var cls = (boxes[i].className || '').toString()

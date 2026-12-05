@@ -74,7 +74,7 @@ export const TIMEOUTS = {
   visibilityApply: 5000,
   settingsExpand: 6000,    // 展开「更多设置」折叠区
   coverDialog: 20000,
-  coverInput: 10000,
+  coverInput: 60000,        // 等两块画布渲染（第 2 个视频时页面在传两个大文件，渲染会慢）
   coverUploaded: 20000,
   coverConfirm: 20000,
   coverDialogClose: 8000,
@@ -717,15 +717,35 @@ export class BiliUploader {
     this.onLog(`封面弹窗已打开（入口: ${entry.label}）`)
 
     // 3. 等两块比例画布都渲染出来（4:3 = 首页推荐，16:9 = 个人空间）
-    await this.d.waitForOrThrow(
+    //
+    // 2026-12-05 第 2 个视频踩坑：10s 超时 + 探针全局取第一个匹配 + 探针抛异常被吞，
+    // 结果「截图里两块画布明明都在」却只报一句「未找到 4:3 / 16:9 两块封面画布」。
+    // 现在：超时放到 60s（页面同时在传两个大视频时画布渲染会慢）、
+    // 每 5s 把「缺哪块 / 为什么缺」打进日志、失败时把诊断（弹窗数 / 画布类名 / 标题文案）一起抛出。
+    let lastReason = ''
+    let lastNotice = Date.now()
+    const panels = await this.d.waitFor(
       async () => {
-        const a = await this.d.call<{ ok: boolean }>('coverRatioPanel', '43')
-        const b = await this.d.call<{ ok: boolean }>('coverRatioPanel', '169')
-        return a.ok && b.ok ? { ok: true } : null
+        const a = await this.d.call<{ ok: boolean; reason?: string; how?: string; diag?: unknown }>('coverRatioPanel', '43')
+        const b = await this.d.call<{ ok: boolean; reason?: string; how?: string; diag?: unknown }>('coverRatioPanel', '169')
+        if (a.ok && b.ok) return { a, b }
+        lastReason = `4:3 ${a.ok ? 'OK' : a.reason || '未找到'}；16:9 ${b.ok ? 'OK' : b.reason || '未找到'}`
+        const diag = a.diag || b.diag
+        if (diag) lastReason += `；诊断 ${JSON.stringify(diag).slice(0, 400)}`
+        if (Date.now() - lastNotice > 5000) {
+          lastNotice = Date.now()
+          this.onLog(`等封面画布中… ${lastReason}`)
+        }
+        return null
       },
-      { timeoutMs: TIMEOUTS.coverInput, intervalMs: 300, timeoutMessage: '未找到 4:3 / 16:9 两块封面画布' }
+      { timeoutMs: TIMEOUTS.coverInput, intervalMs: 300 }
     )
-    this.onLog('4:3 与 16:9 两块封面画布都在')
+    if (!panels) {
+      throw new Error(
+        `未找到 4:3 / 16:9 两块封面画布（等了 ${TIMEOUTS.coverInput / 1000}s）。最后状态：${lastReason || '未知'}`
+      )
+    }
+    this.onLog(`4:3 与 16:9 两块封面画布都在（定位方式: 4:3=${panels.a.how}, 16:9=${panels.b.how}）`)
 
     // 4. 老老实实传两张：先切到 4:3 画布传 4:3 的图，再切到 16:9 画布传 16:9 的图。
     //
