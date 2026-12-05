@@ -350,7 +350,62 @@ export const PAGE_AGENT_SOURCE = String.raw`
     }
   }
 
-  /** 封面定位失败时的诊断信息（写进日志，下次不用猜） */
+  /**
+   * 这个 image input 是不是「封面相关」的。
+   *
+   * 弹窗左侧还有「贴纸 / 文字 / 模版 / 滤镜」工具栏，它们也带 image input ——
+   * 把封面图写进去会变成加贴纸。规则：从 input 向上走，
+   * 先遇到封面相关（class 带 cover / 4_3 / 16_9，或短文案含 4:3 / 16:9）→ 是；
+   * 先遇到工具栏（class 带 tool / sidebar / menu / tab，或短文案含 贴纸 / 滤镜 / 模版）→ 不是。
+   */
+  function isCoverInput(inp) {
+    var node = inp
+    for (var up = 0; up < 10 && node && node !== document.body; up++) {
+      var cls = (node.className || '').toString().toLowerCase()
+      if (cls.indexOf('cover') >= 0) return true
+      if (/4_3|16_9/.test(cls)) return true
+      var txt = norm(node.textContent)
+      if (txt.length < 60 && (txt.indexOf('4:3') >= 0 || txt.indexOf('16:9') >= 0)) return true
+      if (cls.indexOf('tool') >= 0 || cls.indexOf('sidebar') >= 0 || cls.indexOf('menu') >= 0 || cls.indexOf('tab') >= 0) return false
+      if (txt.length < 40 && (txt.indexOf('贴纸') >= 0 || txt.indexOf('滤镜') >= 0 || txt.indexOf('模版') >= 0)) return false
+      node = node.parentElement
+    }
+    return false
+  }
+
+  /**
+   * 收集封面弹窗里的 image file input（每个比例一个），顺序即下标。
+   * findCoverInputs 与 coverInputsByRatio 共用，保证两边下标一致。
+   */
+  function collectCoverInputs() {
+    var found = []
+    var dlg = currentCoverRoot()
+    var scopes = []
+    if (dlg) scopes.push(dlg)
+    scopes.push(document)
+    for (var s = 0; s < scopes.length && !found.length; s++) {
+      var all = scopes[s].querySelectorAll('input[type="file"]')
+      for (var i = 0; i < all.length; i++) {
+        var inp = all[i]
+        if (isSelfPanel(inp)) continue
+        var a = (inp.getAttribute('accept') || '').toLowerCase()
+        if (a.indexOf('image') < 0 && a.indexOf('jpg') < 0 && a.indexOf('png') < 0) continue
+        if (!isCoverInput(inp)) continue
+        found.push(inp)
+      }
+    }
+    // 兜底：一个都没找到时退回旧行为（全文档 image input），交给上层按比例写
+    if (!found.length) {
+      var any = document.querySelectorAll('input[type="file"]')
+      for (var k = 0; k < any.length; k++) {
+        if (isSelfPanel(any[k])) continue
+        var ac = (any[k].getAttribute('accept') || '').toLowerCase()
+        if (ac.indexOf('image') >= 0 || ac.indexOf('jpg') >= 0 || ac.indexOf('png') >= 0) found.push(any[k])
+      }
+    }
+    return found
+  }
+
   function coverDiag() {
     var out = { dialogHeads: 0, visibleDialog: false, canvasImage: 0, canvasClasses: [], panels: 0, titles: [] }
     try {
@@ -451,32 +506,77 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 找封面 image file input（可能有多个比例），全部登记到 window.__biliAgentCoverInputs */
     /** 封面弹窗里的 image input（真正的那个在 .cover-upload 里，全弹窗只有这一个） */
     findCoverInputs() {
-      var found = []
-      // 1) 最准：当前**可见**封面弹窗自己的上传区（不能读到第 1 个视频的残留弹窗）
-      var dlg = currentCoverRoot()
-      var scopes = []
-      if (dlg) scopes.push(dlg)
-      scopes.push(document)
-      for (var s = 0; s < scopes.length && !found.length; s++) {
-        var own = scopes[s].querySelectorAll('.cover-upload input[type="file"], .cover-editor-panel input[type="file"]')
-        for (var i = 0; i < own.length; i++) {
-          if (isSelfPanel(own[i])) continue
-          var a = (own[i].getAttribute('accept') || '').toLowerCase()
-          if (a.indexOf('image') >= 0 || a.indexOf('jpg') >= 0 || a.indexOf('png') >= 0) found.push(own[i])
-        }
-      }
-      // 2) 兜底：全文档的 image input（左侧「贴纸 / 文字」也有 image input，会混进来 ——
-      //    所以只在第 1 步一个都没找到时才用）
-      if (!found.length) {
-        var all = document.querySelectorAll('input[type="file"]')
-        for (var k = 0; k < all.length; k++) {
-          if (isSelfPanel(all[k])) continue
-          var ac = (all[k].getAttribute('accept') || '').toLowerCase()
-          if (ac.indexOf('image') >= 0 || ac.indexOf('jpg') >= 0 || ac.indexOf('png') >= 0) found.push(all[k])
-        }
-      }
+      var found = collectCoverInputs()
       window.__biliAgentCoverInputs = found
       return { ok: found.length > 0, count: found.length }
+    },
+
+    /**
+     * 封面弹窗里**每个比例各自的 image input**（对齐插件 steps/cover.js 的做法）。
+     *
+     * 2026-12-05 定位到的关键事实：B站 的封面编辑器给 4:3 / 16:9 **各准备了一个隐藏的
+     * image input**，直接往里面写文件就能填对应比例 —— 根本不需要「点画布切激活态 +
+     * 点上传入口等文件选择框」。旧路线在第 2 个视频上整套失效（画布切不成激活态、
+     * 文件选择框弹不出来），每个比例还要重试 2 次，所以又慢又只填得上一张。
+     *
+     * 返回每个 input 的下标（与 window.__biliAgentCoverInputs 的顺序一致）和它属于哪个比例；
+     * 比例优先按祖先容器的类名（editor_4_3 / editor_16_9）判断，其次按祖先文案（4:3 / 16:9）。
+     */
+    coverInputsByRatio() {
+      try {
+        var found = collectCoverInputs()
+        window.__biliAgentCoverInputs = found
+        var out = []
+        for (var i = 0; i < found.length; i++) {
+          var inp = found[i]
+          var ratio = ''
+          var node = inp
+          for (var up = 0; up < 8 && node && node !== document.body; up++) {
+            var cls = (node.className || '').toString()
+            if (/4_3/.test(cls)) { ratio = '43'; break }
+            if (/16_9/.test(cls)) { ratio = '169'; break }
+            var txt = norm(node.textContent)
+            if (txt.length < 60) {
+              if (txt.indexOf('4:3') >= 0) { ratio = '43'; break }
+              if (txt.indexOf('16:9') >= 0) { ratio = '169'; break }
+            }
+            node = node.parentElement
+          }
+          out.push({
+            i: i,
+            ratio: ratio,
+            accept: (inp.getAttribute('accept') || '').toLowerCase(),
+            inDialog: !!currentCoverRoot() && currentCoverRoot().contains(inp),
+          })
+        }
+        return { ok: out.length > 0, count: out.length, inputs: out }
+      } catch (err) {
+        return { ok: false, count: 0, inputs: [], reason: String(err && err.message ? err.message : err), diag: coverDiag() }
+      }
+    },
+
+    /** 指定比例的画布里是否已经有图（写完 input 之后用来确认真的填上了） */
+    coverPanelFilled(ratio) {
+      try {
+        var hit = findCoverPanel(ratio)
+        if (!hit || !hit.box) return { ok: false, filled: false, reason: '没找到画布' }
+        var scope = hit.panel || hit.box
+        var imgs = scope.querySelectorAll('img, canvas, [style*="background-image"]')
+        var n = 0
+        for (var i = 0; i < imgs.length; i++) {
+          var el = imgs[i]
+          var r = el.getBoundingClientRect()
+          if (r.width <= 60 || r.height <= 40) continue
+          var nat = el.naturalWidth || el.width || 0
+          if (nat > 50) { n++; continue }
+          var bg = ''
+          try { bg = window.getComputedStyle(el).backgroundImage || '' } catch (e2) { bg = '' }
+          if (bg && bg.indexOf('none') < 0 && bg.length > 8) n++
+        }
+        return { ok: true, filled: n > 0, count: n }
+      } catch (err) {
+        return { ok: false, filled: false, reason: String(err && err.message ? err.message : err) }
+      }
     },
 
     /**

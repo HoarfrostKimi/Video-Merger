@@ -299,6 +299,93 @@ describe('封面探针：残留弹窗 + 新弹窗（2026-12-05 第 2 个视频�
   })
 })
 
+describe('封面探针：按比例直接写各自的 image input（对齐插件 steps/cover.js）', () => {
+  /** 在画布里塞一个隐藏的 image file input */
+  function addInput(parent: El, cls = ''): El {
+    const inp = parent.append(new El('input', cls))
+    inp.attrs['type'] = 'file'
+    inp.attrs['accept'] = 'image/jpeg,image/png'
+    return inp
+  }
+
+  it('能按类名（editor_4_3 / editor_16_9）认出每个 input 属于哪个比例', () => {
+    const body = new El('body', '')
+    const d = coverDialog({ hidden: false, withClassNames: true })
+    addInput(d.b43) // 画布 class 带 editor_4_3
+    addInput(d.b169) // 画布 class 带 editor_16_9
+    body.append(d.dlg)
+    const api = run(body)
+
+    const r = api.coverInputsByRatio()
+    expect(r.ok).toBe(true)
+    expect(r.count).toBe(2)
+    expect(r.inputs.map((x: any) => x.ratio)).toEqual(['43', '169'])
+    // 下标必须和 findCoverInputs 登记的一致（driver 靠下标写文件）
+    expect(api.findCoverInputs().count).toBe(2)
+  })
+
+  it('类名认不出时靠面板文案（4:3 / 16:9）认比例', () => {
+    const body = new El('body', '')
+    const d = coverDialog({ hidden: false, withClassNames: false })
+    addInput(d.b43)
+    addInput(d.b169)
+    body.append(d.dlg)
+    const api = run(body)
+
+    const r = api.coverInputsByRatio()
+    expect(r.ok).toBe(true)
+    expect(r.inputs.map((x: any) => x.ratio)).toEqual(['43', '169'])
+  })
+
+  it('左侧「贴纸 / 滤镜」工具栏里的 image input 必须排除（写进去会变成加贴纸）', () => {
+    const body = new El('body', '')
+    const d = coverDialog({ hidden: false, withClassNames: true })
+    addInput(d.b43)
+    addInput(d.b169)
+    const rail = d.dlg.append(new El('div', 'tool-sidebar'))
+    rail._text = '贴纸'
+    addInput(rail)
+    body.append(d.dlg)
+    const api = run(body)
+
+    const r = api.coverInputsByRatio()
+    expect(r.count).toBe(2)
+    expect(r.inputs.every((x: any) => x.ratio === '43' || x.ratio === '169')).toBe(true)
+  })
+
+  it('一个 image input 都没有时回 ok:false 且不抛异常', () => {
+    const body = new El('body', '')
+    body.append(coverDialog({ hidden: false, withClassNames: true }).dlg)
+    const api = run(body)
+
+    let r: any
+    expect(() => { r = api.coverInputsByRatio() }).not.toThrow()
+    expect(r.ok).toBe(false)
+    expect(r.count).toBe(0)
+  })
+
+  it('coverPanelFilled 不许抛异常（找不到画布时回 ok:false）', () => {
+    const body = new El('body', '')
+    body.append(coverDialog({ hidden: true, withClassNames: true }).dlg)
+    const api = run(body)
+
+    let r: any
+    expect(() => { r = api.coverPanelFilled('169') }).not.toThrow()
+    expect(r.ok).toBe(false)
+    expect(r.filled).toBe(false)
+  })
+
+  it('源码层面：主路径必须存在，且仍保留旧路线做兜底', () => {
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('fillCoverByInputs')
+    expect(up).toContain("'coverInputsByRatio'")
+    // 旧路线不能删：input 找不到时还要靠它
+    expect(up).toContain('fillCoverSlot')
+    // 探针源码里不能出现反引号（PAGE_AGENT_SOURCE 是 String.raw 模板）
+    expect(PAGE_AGENT_SOURCE).not.toContain('`')
+  })
+})
+
 describe('封面探针：源码层面的硬约束', () => {
   it('不许再用全局 querySelector 取封面画布（会读到残留弹窗）', () => {
     expect(PAGE_AGENT_SOURCE).not.toMatch(/document\.querySelector\('\.cover-editor-panel-canvas-image/)

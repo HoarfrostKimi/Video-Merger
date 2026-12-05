@@ -756,16 +756,20 @@ export class BiliUploader {
     }
     this.onLog(`4:3 与 16:9 两块封面画布都在（定位方式: 4:3=${panels.a.how}, 16:9=${panels.b.how}）`)
 
-    // 4. 老老实实传两张：先切到 4:3 画布传 4:3 的图，再切到 16:9 画布传 16:9 的图。
+    // 4. 填封面：**主路径 = 直接往每个比例各自的 image input 写文件**（对齐插件 steps/cover.js）
     //
-    // 关键点（2026-12-05 dump 出来的真实结构）：两块画布靠 div.active / div.inactive 区分，
-    // 「上传封面」入口全弹窗只有一个，图片只进**当前 active 的那块画布**。
-    // 以前只塞两次文件、不切画布，两张都进了 4:3，16:9 一直空着
-    // —— 用户三次反馈「封面没有传16:9」、点「完成」弹「确认同步」都是这个原因。
-    const got43 = await this.fillCoverSlot('43', frames.ratio43)
-    const got169 = await this.fillCoverSlot('169', frames.ratio169)
-    if (!got169) this.onLog('⚠ 16:9 画布仍为空（两张封面没能各传各的）')
-    if (got43 && got169) this.onLog('两张封面已分别填进 4:3 与 16:9 画布')
+    // 2026-12-05 定位到的关键事实：B站 的封面编辑器给 4:3 / 16:9 各准备了一个隐藏的 image input，
+    // 往里面写文件就填对应比例 —— 不需要「点画布切激活态 + 点上传入口等文件选择框」。
+    // 旧路线在第 2 个视频上整套失效（画布切不成激活态、文件选择框弹不出来），
+    // 每个比例还要重试 2 次，所以又慢又只填得上一张；这里改成写 input，快且两个比例都能填。
+    const wrote = await this.fillCoverByInputs(frames)
+    if (!wrote) {
+      this.onLog('按比例写 input 失败 → 退回旧路线（点画布切激活态 + 等文件选择框）')
+      const got43 = await this.fillCoverSlot('43', frames.ratio43)
+      const got169 = await this.fillCoverSlot('169', frames.ratio169)
+      if (!got169) this.onLog('⚠ 16:9 画布仍为空（两张封面没能各传各的）')
+      if (got43 && got169) this.onLog('两张封面已分别填进 4:3 与 16:9 画布')
+    }
 
     // 5. 等上传完成（预览图出现）
     const uploaded = await this.d.waitFor(
@@ -836,7 +840,8 @@ export class BiliUploader {
           this.onLog('走「不同步，手动编辑」→ 单独把 16:9 的图再传一次')
           await this.d.clickAt(nm.manual, { delayMs: 60 })
           await this.d.sleep(1500)
-          const again = await this.fillCoverSlot('169', frames.ratio169)
+          // 先按 input 直写 16:9（快），不行才退回「点画布 + 等文件选择框」的旧路线
+          const again = (await this.writeCoverInput('169', frames.ratio169)) || (await this.fillCoverSlot('169', frames.ratio169))
           this.onLog(again ? '16:9 已单独再传一次，重新点「完成」' : '16:9 手动编辑后仍未传上')
           continue
         }
@@ -851,6 +856,140 @@ export class BiliUploader {
     }
 
     throw new Error('封面「完成」点击后弹窗未关闭')
+  }
+
+  /**
+   * 主路径：按比例往各自的 image input 写文件（插件 steps/cover.js 的做法）。
+   *
+   * - 能从祖先容器判断出比例（类名 editor_4_3 / editor_16_9 或文案 4:3 / 16:9）→ 各写各的裁剪图；
+   * - 判断不出来 → 与插件一致：把 4:3 那张写进**所有** image input（保证两个比例都有图），并如实打日志；
+   * - 一个 input 都没有 → 返回 false，让上层退回旧路线。
+   *
+   * 写完逐个比例复核「画布里真的出图了」，没有就再补写一次。
+   */
+  private async fillCoverByInputs(frames: FrameResult): Promise<boolean> {
+    type Map = {
+      ok: boolean
+      count: number
+      inputs: Array<{ i: number; ratio: string; accept: string }>
+      reason?: string
+    }
+    const probe = (): Promise<Map> => this.d.call<Map>('coverInputsByRatio')
+
+    const map = await probe()
+
+    if (!map.ok || !map.count) {
+      this.onLog(`封面弹窗里没找到 image input（${map.reason || '数量为 0'}）`)
+      return false
+    }
+    this.onLog(
+      `找到 ${map.count} 个封面 image input：` +
+        map.inputs.map((x) => `#${x.i}=${x.ratio || '比例未知'}`).join('，')
+    )
+
+    // 先按首次探测结果排「谁写哪张图」
+    const want: Array<{ ratio: '43' | '169'; ord: number }> = []
+    const seen: Record<string, number> = { '43': 0, '169': 0 }
+    for (const x of map.inputs) {
+      if (x.ratio === '43' || x.ratio === '169') want.push({ ratio: x.ratio, ord: seen[x.ratio]++ })
+    }
+    const unknown = map.inputs.filter((x) => !x.ratio)
+    unknown.forEach((_x, k) => {
+      // 未知比例按顺序：第 1 个当 4:3，第 2 个当 16:9，其余当 4:3
+      const ratio: '43' | '169' = k === 1 ? '169' : '43'
+      want.push({ ratio, ord: seen[ratio]++ })
+    })
+    if (unknown.length) {
+      this.onLog(
+        `有 ${unknown.length} 个 input 判断不出比例 → 按顺序分配：` +
+          unknown.map((_x, k) => `#${k}=${k === 1 ? '16:9' : '4:3'}`).join('，')
+      )
+    }
+    if (!want.length) return false
+
+    let wroteAll = true
+    for (const w of want) {
+      const file = w.ratio === '169' ? frames.ratio169 : frames.ratio43
+      const label = w.ratio === '169' ? '16:9' : '4:3'
+      // 每写一个都重新探测：写文件会触发 Vue 重渲染、替换 input 节点，下标可能错位；
+      // 错位时把 16:9 的图写回 4:3 那个 input 就是白干（上一版 16:9 一直是空的就是这个原因）
+      const now = await probe()
+      if (!now.ok || !now.count) {
+        wroteAll = false
+        this.onLog(`写 ${label} 前重新探测失败（${now.reason || '数量为 0'}）`)
+        continue
+      }
+      const same = now.inputs.filter((x) => x.ratio === w.ratio)
+      let target: { i: number; ratio: string } | undefined
+      if (same.length) {
+        target = same[Math.min(w.ord, same.length - 1)]
+      } else if (now.inputs.length > w.ord) {
+        target = now.inputs[w.ord]
+      } else {
+        this.onLog(`${label} 没有可用的 input（共 ${now.inputs.length} 个），跳过`)
+        continue
+      }
+      try {
+        await this.d.setFileToInput([file], 'cover', target.i)
+        this.onLog(`已写入 ${label} 封面 input #${target.i}: ${basename(file)}`)
+      } catch (err) {
+        wroteAll = false
+        this.onLog(`写 ${label} 封面 input #${target.i} 失败: ${(err as Error).message}`)
+      }
+      // 写文件会触发 Vue 重渲染替换节点，稍等再写下一个
+      await this.d.sleep(600)
+    }
+
+    // 复核两个比例的画布是否真的出图 —— 只作日志，不因为「没探测到图」就退回慢的旧路线
+    //（B站 有些版本用 CSS 背景/离屏 canvas 渲染，探针可能看不到）
+    for (const ratio of ['43', '169'] as const) {
+      const label = ratio === '169' ? '16:9' : '4:3'
+      const st = await this.d.waitFor(
+        async () => {
+          const r = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', ratio)
+          return r.ok && r.filled ? r : null
+        },
+        { timeoutMs: 6000, intervalMs: 400 }
+      )
+      this.onLog(st ? `${label} 画布已出图` : `${label} 画布暂未探到图（继续，不回退旧路线）`)
+    }
+    return wroteAll
+  }
+
+  /**
+   * 只往某一个比例自己的 image input 写一张图（点「不同步，手动编辑」后补 16:9 用）。
+   * 比例判断不出来就返回 false，交给旧路线。
+   */
+  private async writeCoverInput(ratio: '43' | '169', file: string): Promise<boolean> {
+    const label = ratio === '169' ? '16:9' : '4:3'
+    const map = await this.d.call<{
+      ok: boolean
+      count: number
+      inputs: Array<{ i: number; ratio: string }>
+    }>('coverInputsByRatio')
+    if (!map.ok) return false
+    const hit = map.inputs.find((x) => x.ratio === ratio)
+    if (!hit) {
+      this.onLog(`没找到 ${label} 自己的 input（现有: ${map.inputs.map((x) => x.ratio || '未知').join('/')}）`)
+      return false
+    }
+    try {
+      await this.d.setFileToInput([file], 'cover', hit.i)
+      await this.d.sleep(600)
+      this.onLog(`已写入 ${label} 封面 input #${hit.i}: ${basename(file)}`)
+      const filled = await this.d.waitFor(
+        async () => {
+          const r = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', ratio)
+          return r.ok && r.filled ? r : null
+        },
+        { timeoutMs: 6000, intervalMs: 400 }
+      )
+      this.onLog(filled ? `${label} 画布已出图` : `${label} 画布暂未探到图（继续）`)
+      return true
+    } catch (err) {
+      this.onLog(`写 ${label} 封面 input 失败: ${(err as Error).message}`)
+      return false
+    }
   }
 
   /**
