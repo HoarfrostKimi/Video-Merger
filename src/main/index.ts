@@ -8,6 +8,7 @@ import { freemem } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createHash } from 'crypto'
 import { getVideoInfo, convertToMp4, mergeVideos } from './ffmpeg'
+import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import {
   startControlServer,
   stopControlServer,
@@ -23,6 +24,8 @@ import {
   setUpdateHiddenKeysCallback,
   setUploadDoneCallback,
   setResetUploadDoneCallback,
+  setMarkUploadDoneCallback,
+  setCdpUploadCallback,
   setIsMainAppMergingCallback,
   setMergeLockCallbacks,
   setFilesChangedCallback,
@@ -238,6 +241,25 @@ interface AppConfig {
   autoMergeTime?: string
   /** 定时合并完成后自动打开 B站投稿页（配合插件自动上传） */
   autoMergeUpload?: boolean
+  /**
+   * 投稿引擎：
+   *   'extension' = 旧方案（打开浏览器 + autoFiles 参数 + Chrome 扩展 content script）
+   *   'cdp'       = 新方案（主进程经 CDP 接管已登录浏览器，抗节流、无静默跳过）
+   * 默认 extension —— 旧流程完全保留，出问题切回去即可。
+   */
+  uploadEngine?: 'extension' | 'cdp'
+  /** 投稿可见范围（CDP 方案用），默认「仅自己可见」（隐私优先） */
+  uploadVisibility?: string
+  /** CDP 方案：浏览器可执行文件（不填自动探测 Chrome → Edge） */
+  biliBrowserPath?: string
+  /**
+   * CDP 方案：浏览器用户数据目录。
+   * 留空 = 用独立目录（<userData>/bili-profile），不与日常浏览器冲突，首次需登录一次 B站。
+   * 填 Chrome/Edge 的真实 User Data 路径可复用现有登录态，但要求该浏览器未在运行。
+   */
+  biliProfileDir?: string
+  /** CDP 方案：远程调试端口，默认 9333 */
+  biliDebugPort?: number
 }
 
 function getConfigPath(): string {
@@ -1743,12 +1765,30 @@ function startAutoMergeTimer(): void {
 // 26. 投稿已合并的文件（注册文件 + 打开B站投稿页）
 /**
  * 打开 B站投稿页并注册待上传文件（供 IPC 与定时任务共用）
- * @returns 注册后的本地文件 URL 列表
+ *
+ * uploadEngine === 'cdp' 时走 CDP 方案：不开浏览器、不注册文件服务，
+ * 由主进程直接接管已登录浏览器完成投稿（抗节流、无静默跳过）。
+ *
+ * @returns 注册后的本地文件 URL 列表（CDP 方案下为空数组）
  */
 async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: string[] }> {
   // 重置投稿完成状态
   uploadDone = false
   if (uploadDoneTimer) { clearTimeout(uploadDoneTimer); uploadDoneTimer = null }
+
+  const cfg = loadConfig()
+  if (isCdpEngine(cfg)) {
+    // CDP 方案：不等插件，直接在这里跑完并置完成信号
+    const { ok } = await runCdpUpload(filePaths)
+    if (ok) {
+      uploadDone = true
+      console.log('[uploadMergedFiles] CDP 投稿完成')
+    } else {
+      console.error('[uploadMergedFiles] CDP 投稿未全部成功，详见日志')
+    }
+    return { fileUrls: [] }
+  }
+
   const fileUrls: string[] = []
   for (const fp of filePaths) {
     const url = await registerFileForServe(fp)
@@ -1760,6 +1800,51 @@ async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: strin
   shell.openExternal(bilibiliUrl)
   return { fileUrls }
 }
+
+/**
+ * 跑一次 CDP 投稿（配置解析 + 调用投稿器 + 日志转发）。
+ * 供 IPC、手机端 startUploadByPaths 与定时任务共用。
+ */
+async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
+  const cfg = loadConfig()
+  const opts = resolveCdpOptions(cfg, app.getPath('userData'))
+
+  const logToRenderer = (msg: string) => {
+    console.log('[BiliCDP]', msg)
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('bili:log', msg)
+    }
+  }
+
+  try {
+    logToRenderer(`可见范围: ${opts.visibility}`)
+    logToRenderer(`浏览器 profile: ${opts.userDataDir}`)
+    const result = await runBiliUpload(filePaths, {
+      visibility: opts.visibility,
+      browserPath: opts.browserPath,
+      userDataDir: opts.userDataDir,
+      profileDirectory: opts.profileDirectory,
+      debugPort: opts.debugPort,
+    }, logToRenderer)
+    return { ok: result.ok, result }
+  } catch (err) {
+    const message = (err as Error).message
+    logToRenderer(`✗ 投稿失败: ${message}`)
+    return { ok: false, error: message }
+  }
+}
+
+/** 渲染层主动触发 CDP 投稿（供设置页「测试投稿」等使用） */
+ipcMain.handle('bili:uploadByCdp', async (_event, filePaths: string[]) => {
+  if (!filePaths || filePaths.length === 0) {
+    return { success: false, message: '未指定文件' }
+  }
+  if (!isCdpEngine(loadConfig())) {
+    return { success: false, message: '当前投稿引擎不是 CDP，请先在设置里切换' }
+  }
+  const { ok, result, error } = await runCdpUpload(filePaths)
+  return { success: ok, data: result, message: error }
+})
 
 ipcMain.handle('mergedFiles:upload', async (_event, filePaths: string[]) => {
   if (!filePaths || filePaths.length === 0) {
@@ -1834,6 +1919,27 @@ app.whenReady().then(() => {
   setResetUploadDoneCallback(() => {
     uploadDone = false
     if (uploadDoneTimer) { clearTimeout(uploadDoneTimer); uploadDoneTimer = null }
+  })
+  // 设置「标记投稿完成」回调（手机端走 CDP 方案时，由 controlServer 在跑完后调用）
+  setMarkUploadDoneCallback(() => {
+    uploadDone = true
+    if (uploadDoneTimer) clearTimeout(uploadDoneTimer)
+    uploadDoneTimer = setTimeout(() => {
+      uploadDone = false
+      uploadDoneTimer = null
+      console.log('[App] 投稿完成状态超时，已自动重置')
+    }, UPLOAD_DONE_TIMEOUT)
+  })
+  // 设置 CDP 投稿回调：handled:false = 当前不是 CDP 引擎，controlServer 回落到扩展流程
+  setCdpUploadCallback(async (filePaths: string[], probeOnly?: boolean) => {
+    if (!isCdpEngine(loadConfig())) {
+      return { handled: false }
+    }
+    if (probeOnly) {
+      return { handled: true }
+    }
+    const { ok, error } = await runCdpUpload(filePaths)
+    return { handled: true, ok, error }
   })
   // 设置主 App 合并状态检查回调（防止手机端与桌面端同时合并）
   setIsMainAppMergingCallback(() => isMerging)

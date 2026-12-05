@@ -1,5 +1,5 @@
 import { useState, useReducer, useEffect } from 'react'
-import { Drawer, Button, Space, Input, Switch, Typography, Divider, message } from 'antd'
+import { Drawer, Button, Space, Input, Switch, Typography, Divider, Select, message } from 'antd'
 
 const { Text } = Typography
 
@@ -30,6 +30,8 @@ interface DraftConfig {
   autoMergeEnabled: boolean
   autoMergeTime: string
   autoMergeUpload: boolean
+  uploadEngine: 'extension' | 'cdp'
+  uploadVisibility: string
 }
 
 type DraftAction = { type: 'init'; payload: DraftConfig } | { type: 'update'; key: keyof DraftConfig; value: unknown }
@@ -62,7 +64,9 @@ const initialDraft: DraftConfig = {
   autoCleanDays: 7,
   autoMergeEnabled: false,
   autoMergeTime: '03:00',
-  autoMergeUpload: false
+  autoMergeUpload: false,
+  uploadEngine: 'extension',
+  uploadVisibility: '仅自己可见'
 }
 
 function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode }: SettingsDrawerProps): JSX.Element {
@@ -94,7 +98,9 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
           autoCleanDays: config.autoCleanDays ?? 7,
           autoMergeEnabled: config.autoMergeEnabled ?? false,
           autoMergeTime: config.autoMergeTime ?? '03:00',
-          autoMergeUpload: config.autoMergeUpload ?? false
+          autoMergeUpload: config.autoMergeUpload ?? false,
+          uploadEngine: config.uploadEngine === 'cdp' ? 'cdp' : 'extension',
+          uploadVisibility: config.uploadVisibility || '仅自己可见'
         }
       })
       fetchNetworkInfo()
@@ -288,6 +294,46 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
           />
         </div>
         <Text type="secondary" style={descStyle}>开启后自动传递视频给插件进行投稿</Text>
+
+        <div style={settingRowStyle}>
+          <Text style={labelStyle}>投稿引擎</Text>
+          <Select
+            size="small"
+            style={{ width: 180 }}
+            value={draft.uploadEngine}
+            onChange={(v) => dispatchDraft({ type: 'update', key: 'uploadEngine', value: v })}
+            options={[
+              { value: 'extension', label: '浏览器扩展（旧）' },
+              { value: 'cdp', label: 'CDP 接管（新）' }
+            ]}
+          />
+        </div>
+        <Text type="secondary" style={descStyle}>
+          CDP：主进程直接接管已登录浏览器，黑屏/最小化可继续运行，不会静默跳过必填项。
+          首次使用需在自动打开的浏览器里登录一次 B站（使用独立 profile，不影响日常浏览器）。
+        </Text>
+
+        {draft.uploadEngine === 'cdp' && (
+          <>
+            <div style={settingRowStyle}>
+              <Text style={labelStyle}>投稿可见范围</Text>
+              <Select
+                size="small"
+                style={{ width: 180 }}
+                value={draft.uploadVisibility}
+                onChange={(v) => dispatchDraft({ type: 'update', key: 'uploadVisibility', value: v })}
+                options={[
+                  { value: '仅自己可见', label: '仅自己可见' },
+                  { value: '仅互关可见', label: '仅互关可见' },
+                  { value: '公开可见', label: '公开可见' }
+                ]}
+              />
+            </div>
+            <Text type="secondary" style={descStyle}>
+              选错会直接中止投稿而不会静默跳过，避免稿件意外公开
+            </Text>
+          </>
+        )}
 
         <div style={settingRowStyle}>
           <Text style={labelStyle}>打开B站后最小化浏览器</Text>

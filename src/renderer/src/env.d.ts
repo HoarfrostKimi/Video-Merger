@@ -38,6 +38,10 @@ interface Window {
     // 已合并文件（投稿页）
     getMergedFiles: () => Promise<Array<{ index: number; name: string; path: string; mtime: number }>>
     uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[] }>
+    // CDP 投稿（uploadEngine === 'cdp' 时可用）
+    biliUploadByCdp: (filePaths: string[]) => Promise<BiliBatchResult>
+    /** 监听 CDP 投稿日志 */
+    onBiliLog: (callback: (msg: string) => void) => () => void
     // 清理文件面板
     listAllFiles: () => Promise<{ segments: CleanupFileItem[]; merged: CleanupFileItem[] }>
     deleteFiles: (paths: string[]) => Promise<{ deleted: number; failed: string[] }>
@@ -82,6 +86,37 @@ interface AppConfig {
   autoMergeTime?: string
   /** 定时合并完成后自动打开 B站投稿页 */
   autoMergeUpload?: boolean
+  /** 投稿引擎：extension（旧扩展）| cdp（主进程接管浏览器） */
+  uploadEngine?: 'extension' | 'cdp'
+  /** 投稿可见范围（CDP 方案用），默认「仅自己可见」 */
+  uploadVisibility?: string
+  /** CDP 方案：浏览器可执行文件（留空自动探测 Chrome → Edge） */
+  biliBrowserPath?: string
+  /** CDP 方案：浏览器用户数据目录（留空用独立目录，不与日常浏览器冲突） */
+  biliProfileDir?: string
+  /** CDP 方案：远程调试端口，默认 9333 */
+  biliDebugPort?: number
+}
+
+/** CDP 投稿单个任务结果 */
+interface BiliTaskResult {
+  path: string
+  name: string
+  title: string
+  ok: boolean
+  submitted: boolean
+  steps: Array<{ step: string; ok: boolean; detail?: string; error?: string }>
+  error?: string
+  screenshots: string[]
+}
+
+/** CDP 投稿批次结果 */
+interface BiliBatchResult {
+  ok: boolean
+  total: number
+  succeeded: number
+  failed: number
+  results: BiliTaskResult[]
 }
 
 interface FlvFile {

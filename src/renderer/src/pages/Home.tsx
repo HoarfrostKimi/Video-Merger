@@ -45,6 +45,10 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [autoOpenWebsite, setAutoOpenWebsite] = useState(true)
   const [autoOpenFolder, setAutoOpenFolder] = useState(true)
   const [pluginLinkage, setPluginLinkage] = useState(false)
+  const [uploadEngine, setUploadEngine] = useState<'extension' | 'cdp'>('extension')
+  const [uploadVisibility, setUploadVisibility] = useState('仅自己可见')
+  /** CDP 投稿实时日志（主进程转发） */
+  const [biliLogs, setBiliLogs] = useState<string[]>([])
   const [autoCloseBrowser, setAutoCloseBrowser] = useState(false)
   const [autoCloseApp, setAutoCloseApp] = useState(true)
   const [runInBackground, setRunInBackground] = useState(false)
@@ -104,6 +108,12 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         }
         if (config.pluginLinkage !== undefined) {
           setPluginLinkage(config.pluginLinkage)
+        }
+        if (config.uploadEngine !== undefined) {
+          setUploadEngine(config.uploadEngine === 'cdp' ? 'cdp' : 'extension')
+        }
+        if (config.uploadVisibility !== undefined) {
+          setUploadVisibility(config.uploadVisibility)
         }
         if (config.autoCloseBrowser !== undefined) {
           setAutoCloseBrowser(config.autoCloseBrowser)
@@ -185,6 +195,18 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       } catch (err) {
         console.warn('重新加载配置失败:', err)
       }
+    })
+    return unsubscribe
+  }, [])
+
+  // 订阅 CDP 投稿日志（主进程实时转发，最多保留 200 条）
+  useEffect(() => {
+    if (!window.api?.onBiliLog) return
+    const unsubscribe = window.api.onBiliLog((msg: string) => {
+      setBiliLogs((prev) => {
+        const next = [...prev, msg]
+        return next.length > 200 ? next.slice(next.length - 200) : next
+      })
     })
     return unsubscribe
   }, [])
@@ -378,8 +400,25 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           }
           // 根据开关状态和是否已打开过来决定是否打开网站
           if (autoOpenWebsite && !websiteOpenedRef.current) {
-            // 如果开启了插件联动，注册文件并传递 URL
             const successTasks = tasks.filter((t) => successKeys.includes(t.taskId))
+
+            // CDP 引擎：不开浏览器，由主进程接管已登录浏览器完成投稿
+            if (uploadEngine === 'cdp') {
+              websiteOpenedRef.current = true
+              const paths = successTasks.map((t) => t.outputPath)
+              if (paths.length > 0) {
+                setBiliLogs([])
+                message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
+                try {
+                  const r = await window.api.biliUploadByCdp(paths)
+                  message.success(`CDP 投稿完成：成功 ${r.succeeded}/${r.total}`)
+                  if (autoCloseApp) window.close()
+                } catch (err: any) {
+                  message.error(`CDP 投稿失败：${err?.message || '未知错误'}（详见控制台日志）`)
+                }
+              }
+            } else {
+            // 如果开启了插件联动，注册文件并传递 URL
             const fileUrls: string[] = []
             if (pluginLinkage) {
               for (const task of successTasks) {
@@ -442,6 +481,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                 }
               }, 1000)
             }
+            } // end of extension engine branch
           }
         } catch {
           // ignore
@@ -460,7 +500,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
       setProcessing(false)
     }
-  }, [selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles])
+  }, [selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles, uploadEngine, autoCloseApp, autoOpenWebsite, autoOpenFolder, pluginLinkage, autoCloseBrowser])
 
   const handleOpenDirectory = useCallback(async () => {
     if (!window.api) return
@@ -699,7 +739,9 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           controlEnabled,
           controlPort,
           controlPassword,
-          inputFolder2
+          inputFolder2,
+          uploadEngine,
+          uploadVisibility
         }}
         onSave={(newConfig) => {
           if (newConfig.maxIntervalHours !== undefined) setMaxIntervalHours(newConfig.maxIntervalHours)
@@ -714,6 +756,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.controlPort !== undefined) setControlPort(newConfig.controlPort)
           if (newConfig.controlPassword !== undefined) setControlPassword(newConfig.controlPassword)
           if (newConfig.inputFolder2 !== undefined) setInputFolder2(newConfig.inputFolder2)
+          if (newConfig.uploadEngine !== undefined) setUploadEngine(newConfig.uploadEngine === 'cdp' ? 'cdp' : 'extension')
+          if (newConfig.uploadVisibility !== undefined) setUploadVisibility(newConfig.uploadVisibility)
           if (window.api) {
             window.api.saveConfig(newConfig)
             // 刷新控制地址
@@ -752,6 +796,56 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         onSelectChange={setUploadSelectedKeys}
         onUpload={handleUpload}
       />
+
+      {/* CDP 投稿实时日志（仅在有日志时显示，不影响原有界面） */}
+      {biliLogs.length > 0 && (
+        <div
+          style={{
+            position: 'fixed',
+            right: 16,
+            bottom: 16,
+            width: 460,
+            maxHeight: 260,
+            overflowY: 'auto',
+            background: 'var(--color-bg-elevated, #1f1f1f)',
+            color: 'var(--color-text, #e6e6e6)',
+            border: '1px solid var(--color-border, #434343)',
+            borderRadius: 8,
+            padding: '10px 12px',
+            fontSize: 12,
+            fontFamily: 'Consolas, Menlo, monospace',
+            lineHeight: 1.6,
+            boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
+            zIndex: 1000,
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+            <Text strong style={{ color: 'inherit', fontSize: 12 }}>CDP 投稿日志</Text>
+            <a
+              onClick={() => setBiliLogs([])}
+              style={{ color: 'var(--color-text-secondary, #999)', fontSize: 12, cursor: 'pointer' }}
+            >
+              清空
+            </a>
+          </div>
+          {biliLogs.slice(-60).map((line, i) => (
+            <div
+              key={i}
+              style={{
+                color: line.startsWith('✗') || line.includes('失败') || line.includes('未通过')
+                  ? '#ff7875'
+                  : line.startsWith('✓') || line.includes('完成') || line.includes('通过')
+                    ? '#95de64'
+                    : 'inherit'
+              }}
+            >
+              {line}
+            </div>
+          ))}
+        </div>
+      )}
     </Layout>
   )
 }

@@ -61,6 +61,8 @@ let invalidateConfigCacheFn: (() => void) | null = null
 let filesChangedFn: (() => void) | null = null
 let registerFileForServeFn: ((filePath: string) => Promise<string>) | null = null
 let openExternalFn: ((url: string) => void) | null = null
+/** CDP 投稿回调（uploadEngine === 'cdp' 时由主进程注册） */
+let cdpUploadFn: ((filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>) | null = null
 // 主 App 的扫描函数回调（保证手机列表与 App 一致）
 let scanFromMainApp: ((folderPath: string, maxIntervalHours: number) => Promise<VideoGroup[]>) | null = null
 // 更新排除列表的回调（通知主 App 同步排除状态）
@@ -69,6 +71,8 @@ let updateHiddenKeysFn: ((keys: string[]) => void) | null = null
 let getUploadDoneFn: (() => boolean) | null = null
 // 重置投稿完成状态的回调（新一轮投稿开始时调用）
 let resetUploadDoneFn: (() => void) | null = null
+/** 标记投稿完成（CDP 方案跑完后置主进程 uploadDone） */
+let markUploadDoneFn: (() => void) | null = null
 // 检查主 App 是否正在合并（防止手机端与桌面端同时合并）
 let isMainAppMergingFn: (() => boolean) | null = null
 // 合并互斥锁回调（由主 App 设置，统一控制合并状态）
@@ -182,6 +186,17 @@ export function setOpenExternalCallback(fn: (url: string) => void): void {
   openExternalFn = fn
 }
 
+/**
+ * 设置 CDP 投稿回调（由主进程注册）。
+ * @param probeOnly 只问「当前是否 CDP 引擎」，不真正投稿（用于分流判断）
+ * 返回 handled:false 表示当前配置不是 CDP 引擎，调用方回落到扩展流程。
+ */
+export function setCdpUploadCallback(
+  fn: (filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>
+): void {
+  cdpUploadFn = fn
+}
+
 /** 设置主 App 扫描回调（保证手机列表与 App 完全一致） */
 export function setScanCallback(
   fn: (folderPath: string, maxIntervalHours: number) => Promise<VideoGroup[]>
@@ -207,6 +222,11 @@ export function setUploadDoneCallback(fn: () => boolean): void {
 /** 设置投稿完成状态重置回调 */
 export function setResetUploadDoneCallback(fn: () => void): void {
   resetUploadDoneFn = fn
+}
+
+/** 设置「标记投稿完成」回调（CDP 方案同步跑完后由本模块调用，置主进程完成信号） */
+export function setMarkUploadDoneCallback(fn: () => void): void {
+  markUploadDoneFn = fn
 }
 
 /** 设置主 App 合并状态检查回调 */
@@ -307,15 +327,51 @@ function readBody(req: IncomingMessage): Promise<string> {
  * 关键点：这一步跑在主进程里，不依赖手机端那条 HTTP 连接是否还活着。
  */
 async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; error?: string }> {
-  if (!registerFileForServeFn) {
-    return { ok: false, error: '投稿服务未就绪' }
-  }
-
   // 重置投稿完成状态（新一轮投稿开始）
   if (resetUploadDoneFn) resetUploadDoneFn()
   appStatus = 'uploading'; appStatusSince = Date.now()
   // 记录投稿文件名（展示用手机端）
   uploadFileNames = filePaths.map((f) => basename(f))
+
+  // CDP 方案：主进程直接接管已登录浏览器完成投稿，不开浏览器、不注册文件服务。
+  //
+  // 与扩展方案一样「立即返回」：投稿可能要跑几分钟，不能把手机端这条 HTTP 连接挂住
+  // （手机锁屏/切后台会被系统掐断）。成败通过 appStatus + checkDone 轮询获取。
+  if (cdpUploadFn) {
+    let r: { handled: boolean; ok?: boolean; error?: string }
+    try {
+      // 先同步问一次「是否 CDP 引擎」，避免对非 CDP 配置误起异步任务
+      r = await cdpUploadFn([], true)
+    } catch {
+      r = { handled: false }
+    }
+    if (r.handled) {
+      // 后台跑，不 await
+      void (async () => {
+        try {
+          const res = await cdpUploadFn(filePaths)
+          if (res.ok) {
+            console.log('[ControlServer] CDP 投稿完成')
+            if (markUploadDoneFn) markUploadDoneFn()
+          } else {
+            console.error('[ControlServer] CDP 投稿未全部成功:', res.error)
+            appStatus = 'idle'; appStatusSince = Date.now()
+            uploadFileNames = []
+          }
+        } catch (e: unknown) {
+          console.error('[ControlServer] CDP 投稿异常:', e)
+          appStatus = 'idle'; appStatusSince = Date.now()
+          uploadFileNames = []
+        }
+      })()
+      return { ok: true }
+    }
+    // handled:false → 当前不是 CDP 引擎，回落到下面的扩展流程
+  }
+
+  if (!registerFileForServeFn) {
+    return { ok: false, error: '投稿服务未就绪' }
+  }
 
   try {
     const fileUrls: string[] = []

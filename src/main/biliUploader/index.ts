@@ -9,9 +9,23 @@ import { Driver } from './driver'
 import { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, type BatchResult, type UploadOptions, type UploadTask } from './uploader'
 import { captureCoverFrames, cleanupFrames } from './frame'
 import { CdpConnection, fetchBrowserWsUrl, listTargets } from './cdp'
+import {
+  isCdpEngine,
+  resolveCdpOptions,
+  DEFAULT_VISIBILITY,
+  VISIBILITY_OPTIONS,
+  DEFAULT_DEBUG_PORT,
+  type UploadEngine,
+  type UploadConfigLike,
+  type ResolvedCdpOptions,
+} from './config'
 
-export { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, captureCoverFrames, cleanupFrames, detectBrowser, ANTI_THROTTLE_FLAGS }
-export type { BatchResult, UploadOptions, UploadTask }
+export {
+  BiliUploader, parseTitle, cleanTitle, TIMEOUTS, captureCoverFrames, cleanupFrames,
+  detectBrowser, ANTI_THROTTLE_FLAGS,
+  isCdpEngine, resolveCdpOptions, DEFAULT_VISIBILITY, VISIBILITY_OPTIONS, DEFAULT_DEBUG_PORT,
+}
+export type { BatchResult, UploadOptions, UploadTask, UploadEngine, UploadConfigLike, ResolvedCdpOptions }
 export { CdpConnection, fetchBrowserWsUrl, listTargets }
 
 const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'

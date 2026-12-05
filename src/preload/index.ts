@@ -66,6 +66,15 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
   uploadMergedFiles: (filePaths: string[]) => invokeApi('mergedFiles:upload', filePaths),
   deleteMergedFile: (fileName: string) => invokeApi('mergedFiles:delete', fileName),
 
+  // CDP 投稿（uploadEngine === 'cdp' 时可用）
+  biliUploadByCdp: (filePaths: string[]) => invokeApi('bili:uploadByCdp', filePaths),
+  /** 监听 CDP 投稿日志（主进程实时转发） */
+  onBiliLog: (callback: (msg: string) => void) => {
+    const handler = (_e: unknown, msg: string) => callback(msg)
+    ipcRenderer.on('bili:log', handler)
+    return () => ipcRenderer.removeListener('bili:log', handler)
+  },
+
   // 清理文件面板
   listAllFiles: () => invokeApi('files:listAll'),
   deleteFiles: (paths: string[]) => invokeApi('files:delete', paths),
