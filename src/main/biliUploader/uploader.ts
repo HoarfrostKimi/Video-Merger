@@ -364,14 +364,22 @@ export class BiliUploader {
 
       const opt = await this.d.waitFor(
         async () => {
-          const r = await this.d.call<{ ok: boolean; c?: Rect; text?: string }>('findDeclarationOption')
+          const r = await this.d.call<{ ok: boolean; c?: Rect; text?: string; h?: number }>('findDeclarationOption')
           return r.ok ? r : null
         },
         { timeoutMs: 1500, intervalMs: 150 }
       )
       if (!opt) continue
 
-      await this.d.clickAt(opt.c, { delayMs: 50 })
+      this.onLog(`命中选项「${opt.text}」（高度 ${opt.h ?? '?'}px）`)
+      // 用 DOM 事件序列而不是真实鼠标点击：bcc-select 的下拉靠 CSS 过渡展开，
+      // 页面在后台时 rAF 暂停 → 选项高度恒为 0，真实坐标点击会落空。
+      // DOM 序列直接派发到 li 上，Vue 监听器照样收到，不依赖布局。
+      const picked = await this.d.call<{ ok: boolean; text?: string; reason?: string }>('clickDeclarationOption')
+      if (!picked.ok) {
+        this.onLog(`选项点击失败: ${picked.reason || '未知'}`)
+        continue
+      }
 
       // 校验：菜单收起 + 显示区出现目标值
       const applied = await this.d.waitFor(

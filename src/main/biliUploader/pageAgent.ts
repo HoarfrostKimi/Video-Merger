@@ -299,12 +299,24 @@ export const PAGE_AGENT_SOURCE = String.raw`
       }
       if (!best) return { ok: false }
       window.__biliAgentDeclLabel = best
-      // 沿祖先链找同行下拉
-      var row = best, selectEl = null
-      for (var d = 0; d < 6 && row && row !== document.body; d++) {
-        selectEl = row.querySelector('.el-select, .bcc-select, [class*="select"]')
+      // 沿祖先链找同组的下拉组件。
+      // 注意：必须用精确 class，不能用 [class*="select"] —— 页面上大量
+      // task-selected / hot-tag-selected 之类元素会先命中，点它们完全无效
+      // （2026-12-05 真实投稿踩坑：连点 4 个无关区域全部失败）。
+      // 创作声明用的是 .bcc-select 自定义组件，不是原生 select。
+      var row = best
+      var selectEl = null
+      for (var d = 0; d < 8 && row && row !== document.body; d++) {
+        selectEl = row.querySelector('.bcc-select, .el-select')
         if (selectEl) break
         row = row.parentElement
+      }
+      // 兜底：全页找含「无需标注」选项的 bcc-select
+      if (!selectEl) {
+        var allSel = document.querySelectorAll('.bcc-select, .el-select')
+        for (var s = 0; s < allSel.length; s++) {
+          if (/无需标注|不添加创作声明/.test(norm(allSel[s].textContent))) { selectEl = allSel[s]; break }
+        }
       }
       window.__biliAgentDeclScope = (row && row !== document.body) ? row : best.parentElement
       window.__biliAgentDeclSelect = selectEl
@@ -356,12 +368,12 @@ export const PAGE_AGENT_SOURCE = String.raw`
         out.push({ tag: tag, c: centerOf(el) })
       }
       if (selectEl) {
-        push(selectEl.querySelector('.el-select__wrapper, .el-input__inner, [class*="select__wrapper"], [class*="select-inner"], [class*="trigger"]'), 'trigger')
+        push(selectEl.querySelector('.bcc-select-input-inner, .el-select__wrapper, .el-input__inner, [class*="select-input"]'), 'input')
+        push(selectEl.querySelector('.bcc-select-input-wrap'), 'wrap')
         push(selectEl, 'select')
       }
       push(label, 'label')
       push(scope, 'scope')
-      if (scope) push(scope.parentElement, 'scope-parent')
       return { ok: out.length > 0, openers: out }
     },
 
@@ -377,11 +389,12 @@ export const PAGE_AGENT_SOURCE = String.raw`
       for (var r = 0; r < roots.length; r++) {
         var root = roots[r]
         if (!root) continue
-        var els = root.querySelectorAll('[class*="option"], li')
+        var els = root.querySelectorAll('.bcc-select-option-list [class*="option"], [class*="option"], li')
         for (var i = 0; i < els.length; i++) {
           var el = els[i]
           var cls = (el.className || '').toString()
-          if (/hover-tips|tooltip|wrapper/i.test(cls)) continue
+          // 排除 tooltip 包裹层与 option-list 容器本身（点容器等于点空白）
+          if (/hover-tips|tooltip|option-list|list-wrap/i.test(cls)) continue
           if (isSelfPanel(el)) continue
           if (label && label.contains(el)) continue
           var t = norm(el.textContent)
@@ -391,7 +404,12 @@ export const PAGE_AGENT_SOURCE = String.raw`
           for (var k = 0; k < norms.length; k++) if (t.indexOf(norms[k]) >= 0) partial = true
           if (!exact && !partial) continue
           var rect = el.getBoundingClientRect()
-          if (rect.width <= 0 || rect.height <= 0 || !isVisible(el)) continue
+          // bcc-select 的下拉用 CSS 过渡展开（bcc-select-zoom-in-top-enter-active）。
+          // 页面在后台时 rAF 被暂停，过渡动画不推进，li 高度一直是 0 ——
+          // 但 DOM 和 Vue 事件都在，派发鼠标序列照样能选中。
+          // 所以只要它挂在 option-list 里就算命中，不要求 height>0。
+          var inOptionList = !!el.closest('.bcc-select-option-list')
+          if (!inOptionList && (rect.width <= 0 || rect.height <= 0 || !isVisible(el))) continue
           var looksOption = /bcc-option|option-item|(^|[-_ ])option([-_ ]|$)/i.test(cls) ? 0 : 1
           var score = (exact ? 0 : 1000) + looksOption * 10 + t.length + el.childElementCount * 0.1
           if (!best || score < best.score) best = { el: el, score: score }
@@ -399,7 +417,27 @@ export const PAGE_AGENT_SOURCE = String.raw`
         if (best) break
       }
       if (!best) return { ok: false }
-      return { ok: true, c: centerOf(best.el), text: norm(best.el.textContent) }
+      window.__biliAgentOption = best.el
+      return { ok: true, c: centerOf(best.el), text: norm(best.el.textContent), h: Math.round(best.el.getBoundingClientRect().height) }
+    },
+
+    /** 直接对选项元素派发完整鼠标事件序列（不依赖坐标，h=0 时也能选中） */
+    clickDeclarationOption() {
+      var el = window.__biliAgentOption
+      if (!el || !document.body.contains(el)) return { ok: false, reason: '选项已脱离 DOM' }
+      var r = el.getBoundingClientRect()
+      var opts = {
+        bubbles: true, cancelable: true, view: window, composed: true,
+        clientX: Math.round(r.left + r.width / 2),
+        clientY: Math.round(r.top + r.height / 2),
+      }
+      var pOpts = { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+      try { el.dispatchEvent(new PointerEvent('pointerdown', pOpts)) } catch (e) { /* ignore */ }
+      el.dispatchEvent(new MouseEvent('mousedown', opts))
+      try { el.dispatchEvent(new PointerEvent('pointerup', pOpts)) } catch (e) { /* ignore */ }
+      el.dispatchEvent(new MouseEvent('mouseup', opts))
+      el.dispatchEvent(new MouseEvent('click', opts))
+      return { ok: true, text: norm(el.textContent) }
     },
 
     // ---------- 可见范围 ----------

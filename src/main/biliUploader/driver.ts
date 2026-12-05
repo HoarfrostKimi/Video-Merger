@@ -178,6 +178,24 @@ export class Driver {
       { files, objectId: result.objectId },
       this.sessionId
     )
+
+    // 关键：DOM.setFileInputFiles 只是把文件写进 input.files，**不会派发事件**。
+    // B站 的 Vue 上传组件监听 change/input，收不到通知就完全不动 ——
+    // 表现为「文件已设置但一直停在等待表单直到超时」（2026-12-05 实测）。
+    // 旧扩展方案用 dispatchEvent 手动派发，移植到 CDP 时漏了这一步。
+    const dispatched = await this.eval<{ ok: boolean; reason?: string; fileName?: string; size?: number }>(`(() => {
+      const list = ${picker === 'video' ? '[window.__biliAgentInput]' : '(window.__biliAgentCoverInputs || [])'}
+      const el = list[${index}]
+      if (!el || !document.body.contains(el)) return { ok: false, reason: 'input 已脱离 DOM' }
+      if (!el.files || el.files.length === 0) return { ok: false, reason: 'input.files 为空' }
+      const opts = { bubbles: true, cancelable: true, composed: true }
+      el.dispatchEvent(new Event('input', opts))
+      el.dispatchEvent(new Event('change', opts))
+      return { ok: true, fileName: el.files[0].name, size: el.files[0].size }
+    })()`)
+    if (!dispatched.ok) {
+      throw new Error(`文件已写入但未派发事件（${dispatched.reason || '未知'}），B站 不会响应`)
+    }
   }
 
   /** 截图存盘（错误现场取证，比 DOM outerHTML 有用得多） */

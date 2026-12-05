@@ -79,6 +79,36 @@ describe('pageAgent 源码完整性', () => {
     expect(idx).toContain("screenshot('fatal'")
     expect(idx).toContain('投稿中断')
   })
+
+  it('DOM.setFileInputFiles 后必须补派发 input/change 事件', () => {
+    // CDP 只写 files 不派发事件，B站 Vue 组件收不到通知 → 一直等表单到超时。
+    // 旧扩展方案用 dispatchEvent，移植时漏掉过（2026-12-05 真实投稿踩坑）。
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('DOM.setFileInputFiles')
+    expect(drv).toContain(`new Event('input', opts)`)
+    expect(drv).toContain(`new Event('change', opts)`)
+    expect(drv).toContain('composed: true')
+    // 事件派发必须在 setFileInputFiles 之后
+    expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf(`new Event('change'`))
+  })
+
+  it('创作声明必须用精确 .bcc-select，不能用 [class*="select"]', () => {
+    // 页面上 task-selected / hot-tag-selected 会先命中，点它们完全无效
+    // （2026-12-05 真实投稿连点 4 个无关区域全失败）
+    expect(PAGE_AGENT_SOURCE).toContain("row.querySelector('.bcc-select, .el-select')")
+    expect(PAGE_AGENT_SOURCE).not.toContain("row.querySelector('.el-select, .bcc-select, [class*=\"select\"]')")
+  })
+
+  it('选项高度为 0 时也能命中并派发完整事件序列', () => {
+    // bcc-select 靠 CSS 过渡展开，页面后台时 rAF 暂停 → option 高度恒为 0。
+    // 真实坐标点击会落空，必须用 DOM 事件序列直接派发到 li。
+    expect(PAGE_AGENT_SOURCE).toContain('inOptionList')
+    expect(PAGE_AGENT_SOURCE).toContain('clickDeclarationOption()')
+    expect(PAGE_AGENT_SOURCE).toContain("new MouseEvent('mousedown', opts)")
+    expect(PAGE_AGENT_SOURCE).toContain("new MouseEvent('mouseup', opts)")
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain("'clickDeclarationOption'")
+  })
 })
 
 describe('反节流启动参数', () => {
