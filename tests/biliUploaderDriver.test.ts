@@ -128,22 +128,29 @@ describe('每个视频各自一个稿件：表单提前填 + 事后复核（2026
   const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf8')
   const agent = readFileSync(resolve(__dirname, '../src/main/biliUploader/pageAgent.ts'), 'utf8')
 
-  it('表单在「等待上传完成」之前就填好（不用盯着空表单干等）', () => {
-    const waitDone = up.indexOf("await this.step('等待上传完成'")
-    for (const name of ['填写标题', '创作声明', '可见范围', '设置封面']) {
+  it('表单在「投稿」之前就填好（不用盯着空表单干等）', () => {
+    const submit = up.indexOf("await this.step('投稿'")
+    for (const name of ['填写标题', '创作声明', '可见范围', '设置封面', '表单复核', '终检']) {
       const at = up.indexOf(`await this.step('${name}'`)
       expect(at, `${name} 应存在`).toBeGreaterThan(-1)
-      expect(at, `${name} 应在等上传完成之前`).toBeLessThan(waitDone)
+      expect(at, `${name} 应在投稿之前`).toBeLessThan(submit)
     }
   })
 
   it('投稿前有「表单复核」步骤，缺项会补填', () => {
     const review = up.indexOf("await this.step('表单复核'")
-    const waitDone = up.indexOf("await this.step('等待上传完成'")
     const submit = up.indexOf("await this.step('投稿'")
-    expect(review).toBeGreaterThan(waitDone)
+    expect(review).toBeGreaterThan(-1)
     expect(review).toBeLessThan(submit)
     expect(up).toMatch(/ensureFormFilled/)
+  })
+
+  it('不等上传完成就投稿（用户要求），点完再等自动提交落地', () => {
+    expect(up).not.toMatch(/await this\.step\('等待上传完成'/)
+    expect(up).toMatch(/waitPostSubmitDone/)
+    expect(up).toMatch(/waitSubmissionLanded/)
+    // 投稿后卡片区会收起（.task 数量为 0），不能拿 settled 判据白等 30 分钟
+    expect(up).toMatch(/if \(cp\.total > 0 && cp\.settled\)/)
   })
 
   it('每个视频走完整流程并各投一次（runSingleVideo + pageFactory 换页）', () => {

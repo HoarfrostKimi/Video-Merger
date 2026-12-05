@@ -269,31 +269,36 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('waitAllUploadsDone')
     expect(up).toContain('cp.settled')
-    // 2026-12-05 改：加 P 时**不再**阻塞等它传完（B站 串行上传，后面的卡会一直「排队」，
-    // 等下去表单就一直空着，用户反馈「没有帮我完成表单」）。
-    // 改为：表单先填好 → 所有 P 加完 → 统一等一次上传完成。
+    // 2026-12-05 用户要求：表单填完就投稿，**不等上传完成**。
+    // 所以流程里不再有独立的「等待上传完成」步骤，等传完挪到点完投稿之后
+    // （点完必须守着页面等 B站 自动提交落地，关页会取消自动投稿）。
     expect(up).not.toContain('await this.waitCardUploaded(nth)')
-    expect(up).toContain("await this.step('等待上传完成'")
-    // 投稿前再等一次：没传完就点投稿会让页面进「等待自动提交」态
-    expect(up).toContain("await this.waitAllUploadsDone('投稿前')")
+    expect(up).not.toContain("await this.step('等待上传完成'")
+    expect(up).toContain('waitPostSubmitDone()')
     // 进度必须打进日志（含卡片状态 / 百分比），不能只有计数
     expect(up).toContain('仍在处理')
   })
 
-  it('投稿前必须先等上传完成，且投稿按钮在视口外时改元素级点击', () => {
-    // 2026-12-05 13:26 真实投稿：483MB 的视频传到 23% 就点了「立即投稿」，
-    // B站 进入「等待视频上传完成后自动提交」状态，页面结构全变，
-    // 我们的确认探针拿不到信号 → 重试 → 拿 0x0 坐标点 → 报「点击目标不可见」。
+  it('表单填完就投稿（不等上传完成），点完守着页面等自动提交落地', () => {
+    // 2026-12-05 用户要求：「不需要等上传完成再投稿，表单填完就行」。
+    // B站 会在视频传完后自动提交（页面出现「等待视频上传完成后自动提交」），
+    // 但**点完之后绝不能关页/导航**，否则自动投稿会被取消 —— 所以点完必须等落地。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('private async confirmSubmitted'))
+    // 先找按钮直接点（提前投稿），按钮不可点才退回「等上传完成再点」
+    expect(fn).toContain("this.onLog('准备投稿（不等上传完成，表单填完就投）...')")
+    expect(fn).toContain('上传未完成也先点「立即投稿」')
     expect(fn).toContain('waitUploadComplete()')
-    // 等上传完成要在找按钮之前
-    expect(fn.indexOf('waitUploadComplete()')).toBeLessThan(fn.indexOf("'findSubmitButton'"))
+    // 点完之后：等视频传完 + 等提交真正落地
+    expect(fn).toContain('waitPostSubmitDone()')
+    expect(fn).toContain('waitSubmissionLanded()')
     // 「等待自动提交」是提交已被接受的第一信号
     expect(up).toContain('waitAuto')
     // 只有「按钮仍可见且可用」时才允许再点一次，避免重复提交
     expect(fn).toContain('if (again.ok && again.enabled)')
     expect(up).toContain('uploadStatus')
+    // 落地判据探针
+    expect(PAGE_AGENT_SOURCE).toContain('submitLanded()')
 
     // 视口外的按钮真实坐标点在视口外等于没点，必须退回 element.click()
     expect(up).toContain('clickSubmit')

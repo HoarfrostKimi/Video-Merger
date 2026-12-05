@@ -283,23 +283,19 @@ export class BiliUploader {
       frames = await this.setCoverStrict(task.path, res.name)
     })
 
-    // Step 4: 等这个视频传完
-    await this.step('等待上传完成', res, async () => {
-      await this.waitAllUploadsDone('投稿前')
-    })
-
-    // Step 5: 表单复核 + 补填（填表期间页面可能重渲染，缺哪项补哪项）
+    // Step 4: 表单复核 + 补填（填表期间页面可能重渲染，缺哪项补哪项）
     await this.step('表单复核', res, async () => {
       frames = await this.ensureFormFilled(res.title, task.path, res.name, frames)
     })
 
-    // Step 6: 终检 —— 卡片数必须正好 1
+    // Step 5: 终检 —— 卡片数必须正好 1
     await this.step('终检', res, async () => {
       await this.assertCardCount(1, '投稿前')
       await this.verifyBeforeSubmit(res.title, 1)
     })
 
-    // Step 7: 投稿（这个视频自己的稿件）
+    // Step 6: 投稿 —— **不等上传完成**，表单填完就点「立即投稿」，
+    // B站 会在视频传完后自动提交；程序守着这个页面直到提交落地（期间关页会取消自动投稿）
     await this.step('投稿', res, async () => {
       await this.submitStrict()
     })
@@ -897,7 +893,13 @@ export class BiliUploader {
   }
 
   /**
-   * 投稿：等上传完成 → 等按钮可用 → 点击 → 验证生效。
+   * 投稿：**表单填完就点「立即投稿」，不等上传完成**（2026-12-05 用户要求）。
+   *
+   * B站 会在视频传完后自动提交（页面出现「等待视频上传完成后自动提交」）。
+   * 关键约束：点了之后**绝不能关页 / 导航 / 换页**，否则自动投稿会被取消 ——
+   * 所以这里点完必须守着这个页面，直到上传完成、提交落地，才允许处理下一个视频。
+   *
+   * 兜底：如果上传未完成时按钮不可点，就退回「等上传完成再点」，并在日志里说清楚。
    *
    * 确认信号（任一即可）：
    *   waitAuto  页面出现「等待视频上传完成后自动提交」= 投稿请求已被接受
@@ -908,24 +910,31 @@ export class BiliUploader {
   private async submitStrict(): Promise<void> {
     // 点投稿是被风控盯得最紧的一步，最容易弹验证码
     await this.waitRiskCaptchaCleared('投稿前')
-    this.onLog('准备投稿...')
+    this.onLog('准备投稿（不等上传完成，表单填完就投）...')
 
-    await this.waitUploadComplete()
+    const findBtn = async () => {
+      const r = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
+      return r.ok && r.enabled ? r : null
+    }
 
-    const btn = await this.d.waitFor(
-      async () => {
-        const r = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
-        return r.ok && r.enabled ? r : null
-      },
-      { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 }
-    )
-    if (!btn) {
-      const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
-      throw new Error(
-        cur.ok
-          ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
-          : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
-      )
+    // 先试「现在就点」：给 15s 找可点的按钮
+    let btn = await this.d.waitFor(findBtn, { timeoutMs: 15000, intervalMs: 500 })
+    let early = false
+    if (btn) {
+      early = true
+      this.onLog('上传未完成也先点「立即投稿」→ B站 会等视频传完后自动提交')
+    } else {
+      this.onLog('上传未完成时「立即投稿」不可点 → 退回「等上传完成再投稿」')
+      await this.waitUploadComplete()
+      btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
+      if (!btn) {
+        const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
+        throw new Error(
+          cur.ok
+            ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
+            : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
+        )
+      }
     }
 
     await this.clickSubmit(btn)
@@ -942,16 +951,95 @@ export class BiliUploader {
       }
     }
 
-    if (confirmed) {
-      this.onLog(`投稿已提交（信号: ${confirmed.how}）`)
-      // 给提交请求一点落地时间，避免下一个视频紧接着导航把它打断
+    if (!confirmed) {
+      const box = await this.d.call<{ ok: boolean; text: string }>('findMessageBox')
+      if (box.ok) throw new Error(`出现二次确认弹窗（${box.text}），需人工确认。本次不视为已投稿`)
+      throw new Error('点击「立即投稿」后没有拿到任何提交信号，不视为已投稿')
+    }
+
+    this.onLog(`投稿请求已被接受（信号: ${confirmed.how}）`)
+
+    // 提前投稿时：必须守着页面等视频传完（期间关页/导航会取消自动投稿）
+    if (early) {
+      this.onLog('已受理，等待视频上传完成后 B站 自动提交（此期间不要关闭浏览器页面）...')
+      await this.waitPostSubmitDone()
+      // 给提交请求一点落地时间，避免下一个视频紧接着换页把它打断
       await this.d.sleep(2000)
       return
     }
 
-    const box = await this.d.call<{ ok: boolean; text: string }>('findMessageBox')
-    if (box.ok) throw new Error(`出现二次确认弹窗（${box.text}），需人工确认。本次不视为已投稿`)
-    throw new Error('点击「立即投稿」后没有拿到任何提交信号，不视为已投稿')
+    await this.waitSubmissionLanded()
+  }
+
+  /**
+   * 提前点完投稿之后的等待：既要等视频传完，也要等 B站 自动提交落地。
+   *
+   * 不能直接复用 waitAllUploadsDone：点完投稿后 B站 会把卡片区收起，
+   * 这时 `.task` 数量是 0，而 settled 判据要求 total > 0 —— 会一直判「没完成」白等到 30 分钟超时。
+   * 所以这里：先看有没有落地信号（投稿成功 / 已离开投稿页），再看卡片是否都传完；
+   * 卡片数为 0 且还没落地就继续等，并每 15s 把全局上传进度打进日志。
+   */
+  private async waitPostSubmitDone(): Promise<void> {
+    let lastNotice = Date.now()
+    const done = await this.d.waitFor(
+      async () => {
+        const landed = await this.d.call<{ text?: string }>('submitLanded')
+        if (landed.text) return { how: landed.text }
+
+        const cp = await this.d.call<{
+          total: number
+          uploading: number
+          waiting: number
+          failed: number
+          settled: boolean
+          detail: Array<{ state: string; pct: string; text: string }>
+        }>('allCardsUploaded')
+        if (cp.failed > 0) {
+          const bad = cp.detail.filter((d) => d.state === 'failed').map((d) => d.text)
+          throw new Error(`有视频上传失败：${bad.join(' / ')}`)
+        }
+        if (cp.total > 0 && cp.settled) return { how: '所有卡片已传完，等待 B站 提交' }
+
+        if (Date.now() - lastNotice > 15000) {
+          lastNotice = Date.now()
+          const us = await this.d.call<{ progress: string }>('uploadStatus').catch(() => null)
+          const line = cp.detail.length
+            ? cp.detail.map((d) => `${(d.text || '').split(' ')[0]}：${d.state}${d.pct ? ' ' + d.pct : ''}`).join(' | ')
+            : '（卡片区已收起，看全局进度）'
+          this.onLog(`   视频仍在上传，B站 会在传完后自动提交${us?.progress ? '（' + us.progress + '）' : ''} —— ${line}`)
+        }
+        return null
+      },
+      { timeoutMs: TIMEOUTS.uploadComplete, intervalMs: 1500 }
+    )
+    if (!done) {
+      throw new Error(`投稿后等待视频上传完成超时（${TIMEOUTS.uploadComplete / 60000} 分钟），已中止`)
+    }
+    this.onLog(`投稿已提交完成（${done.how}）`)
+  }
+
+  /**
+   * 等提交真正落地（视频传完 → B站 自动提交完成）。
+   *
+   * 判据：出现「投稿成功 / 投稿完成」、或页面已离开投稿页（跳到稿件管理）、
+   * 或不再处于「等待视频上传完成后自动提交」且不再「投稿中」。
+   * 拿不到明确信号也不抛错 —— 请求已被 B站 受理，如实打日志即可。
+   */
+  private async waitSubmissionLanded(): Promise<void> {
+    const landed = await this.d.waitFor(
+      async () => {
+        const st = await this.d.call<{ url?: string; waitAuto?: boolean; submitting?: boolean; text?: string }>('submitLanded')
+        return st.text ? { how: st.text } : null
+      },
+      { timeoutMs: 120000, intervalMs: 1000 }
+    )
+    if (landed) {
+      this.onLog(`投稿已提交完成（${landed.how}）`)
+      // 给提交请求一点落地时间，避免下一个视频紧接着换页把它打断
+      await this.d.sleep(2000)
+      return
+    }
+    this.onLog('⚠ 120s 内没等到明确的「投稿成功」信号（请求已被 B站 受理），继续下一个视频')
   }
 
   /** 等提交生效信号（见 submitStrict 的注释） */

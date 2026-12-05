@@ -949,6 +949,32 @@ export const PAGE_AGENT_SOURCE = String.raw`
     },
 
     /**
+     * 提交是否已经真正落地（视频传完 → B站 自动提交完成）。
+     *
+     * 提前点「立即投稿」之后页面会停在「等待视频上传完成后自动提交」，
+     * 这时要判断「真的投出去了没有」：
+     *   - 正文出现「投稿成功 / 投稿完成 / 已提交」→ 落地
+     *   - 页面已经离开投稿页（跳到稿件管理/成功页）→ 落地
+     * text 为空表示还没落地，Node 侧继续等。
+     */
+    submitLanded() {
+      var txt = document.body.innerText || ''
+      var url = location.href || ''
+      if (/投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)) {
+        return { url: url, text: '页面出现投稿成功提示' }
+      }
+      if (url && url.indexOf('/platform/upload/video/frame') < 0) {
+        return { url: url, text: '页面已离开投稿页（' + url.slice(0, 80) + '）' }
+      }
+      return {
+        url: url,
+        waitAuto: txt.indexOf('等待视频上传完成后自动提交') >= 0,
+        submitting: /投稿中|正在提交/.test(txt),
+        text: '',
+      }
+    },
+
+    /**
      * 一稿多P：逐张卡片看上传状态，给「能不能继续」一个可判断、可展示的结果。
      *
      * 为什么不能只数「上传完成」四个字：真实大文件上传时卡片显示的是
