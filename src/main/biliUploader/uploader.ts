@@ -633,6 +633,14 @@ export class BiliUploader {
     this.onLog('投稿前终检...')
     const problems: string[] = []
 
+    // 分P 卡片数最后一道关：B站 的旧草稿卡片是在上传之后**陆续**渲染出来的，
+    // 表单刚就绪时可能只有 1 个（所以 assertSingleTaskCard 会漏），到这里才是最终数量。
+    // 一旦 >1 就绝对不能点投稿，否则旧草稿会被一起投成重复分P（2026-12-05 真实事故）。
+    const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+    if (cards.count > 1) {
+      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），混入了旧草稿分P`)
+    }
+
     if (checkTitle) {
       const t = await this.d.call<{ ok: boolean; value: string }>('readTitle')
       if (!t.ok || !t.value.trim()) {
@@ -679,7 +687,14 @@ export class BiliUploader {
     }
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const target = attempt === 1 ? btn.c : (await this.d.call<{ c?: Rect }>('findSubmitButton')).c
+      // 重试时重新取坐标（页面可能已滚动 / 按钮换了 DOM），但拿不到就退回上一次的坐标，
+      // 别把 undefined 交给 clickAt（会点到 (0,0)，落到浏览器工具栏上）
+      let target: Rect | undefined = btn.c
+      if (attempt > 1) {
+        const again = await this.d.call<{ ok: boolean; c?: Rect }>('findSubmitButton')
+        if (again.ok && again.c) target = again.c
+      }
+      if (!target) throw new Error('「立即投稿」按钮坐标已失效（页面结构变化），无法点击')
       await this.d.clickAt(target, { delayMs: 80 })
       this.onLog(attempt === 1 ? '已点击「立即投稿」' : '重试点击「立即投稿」')
 

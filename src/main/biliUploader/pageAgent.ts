@@ -768,12 +768,33 @@ export const PAGE_AGENT_SOURCE = String.raw`
 
     // ---------- 投稿 ----------
     findSubmitButton() {
-      var el = findExactText('立即投稿')
-      if (!el) return { ok: false }
-      var btn = toClickable(el)
-      // 投稿按钮常在页面最底部，视口外点击会落空
-      if (btn.scrollIntoView) btn.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-      return { ok: true, enabled: isBtnEnabled(btn), c: centerOf(btn) }
+      // 页面上可能同时存在多个「立即投稿」文本节点（桌面底栏 + 隐藏的移动端布局 / 弹层残留），
+      // findExactText 只返回一个，很容易命中隐藏的那个 → rect 0x0 → 点击报「目标不可见」
+      // （2026-12-05 12:17 真实投稿：第 1 个视频就死在这）。
+      // 这里收集所有候选，优先返回可见且未禁用的。
+      var cands = []
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+      var node
+      while ((node = walker.nextNode())) {
+        if (norm(node.nodeValue) !== '立即投稿') continue
+        var el = node.parentElement
+        if (!el || isSelfPanel(el)) continue
+        var btn = toClickable(el)
+        if (!btn) continue
+        var r = btn.getBoundingClientRect()
+        cands.push({ el: btn, w: r.width, h: r.height, enabled: isBtnEnabled(btn) })
+      }
+      if (!cands.length) return { ok: false }
+      var pick = null
+      for (var i = 0; i < cands.length; i++) {
+        if (cands[i].w > 0 && cands[i].h > 0 && cands[i].enabled) { pick = cands[i]; break }
+      }
+      if (!pick) for (var j = 0; j < cands.length; j++) if (cands[j].w > 0 && cands[j].h > 0) { pick = cands[j]; break }
+      if (!pick) pick = cands[0]
+      if (pick.w > 0 && pick.el.scrollIntoView) {
+        pick.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      }
+      return { ok: true, enabled: pick.enabled, candidates: cands.length, c: centerOf(pick.el) }
     },
 
     /** 「投稿中」进度文案是否出现（提交生效信号之一） */

@@ -210,6 +210,39 @@ describe('pageAgent 源码完整性', () => {
     expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard()'))
   })
 
+  it('投稿前终检也要拦分P 卡片数（草稿卡片是陆续渲染的，上传后那一次会漏）', () => {
+    // 2026-12-05 12:17 真实投稿：表单刚就绪时只有 1 个卡片 → assertSingleTaskCard 通过，
+    // 之后旧草稿卡片陆续渲染出来。终检时再查一次才是最终数量。
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    const fn = up.slice(up.indexOf('private async verifyBeforeSubmit'), up.indexOf('private async submitStrict'))
+    expect(fn).toContain("'countTaskCards'")
+    expect(fn).toContain('混入了旧草稿分P')
+    // 卡片数检查必须排在标题/声明/可见范围之前，最早失败最早提示
+    expect(fn.indexOf('countTaskCards')).toBeLessThan(fn.indexOf("'readTitle'"))
+  })
+
+  it('「立即投稿」要收集全部候选，优先可见且未禁用的那个', () => {
+    // 页面上同时存在桌面底栏 + 隐藏布局的多份「立即投稿」，findExactText 只取第一个，
+    // 命中隐藏节点时 rect 是 0x0 → 报「点击目标不可见」（2026-12-05 12:17 第 1 个视频就死在这）。
+    const src = PAGE_AGENT_SOURCE
+    const start = src.indexOf('findSubmitButton()')
+    const body = src.slice(start, start + 2200)
+    expect(body).toContain('createTreeWalker')
+    expect(body).toContain("'立即投稿'")
+    // 三个优先级：可见+启用 → 可见 → 兜底第一个
+    expect(body).toMatch(/w > 0 && cands\[i\]\.h > 0 && cands\[i\]\.enabled/)
+    expect(body).toMatch(/w > 0 && cands\[j\]\.h > 0/)
+    expect(body).toContain('candidates: cands.length')
+  })
+
+  it('重试点击「立即投稿」拿不到坐标时回退上一次坐标，不把 undefined 交给 clickAt', () => {
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('// ===================== 步骤包装'))
+    expect(fn).toContain('let target: Rect | undefined = btn.c')
+    expect(fn).toContain('if (again.ok && again.c) target = again.c')
+    expect(fn).toContain('if (!target) throw new Error')
+  })
+
   it('视频上传走 file chooser 拦截（isTrusted），旧路径仅作兜底', () => {
     // 伪造 Event 的 isTrusted=false，B站 上传时灵时不灵；
     // 拦截 file chooser + backendNodeId 设置文件才是浏览器认可的用户选文件。
