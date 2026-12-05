@@ -33,7 +33,8 @@ describe('pageAgent 源码完整性', () => {
       'findDeclarationLabel', 'readDeclaration', 'declarationOpeners', 'findDeclarationOption',
       'findVisibility', 'findCoverEntry', 'coverDialogState', 'coverUploaded', 'findCoverConfirm',
       'findCoverClose', 'findSubmitButton', 'submitProgressShown', 'findMessageBox',
-      'findAddPartButton', 'findCard', 'scrollIntoView', 'readFormErrors', 'snapshot',
+      'findCard', 'findTaskCard', 'findTaskDelete', 'findDeleteConfirm', 'countTaskCards',
+      'scrollIntoView', 'readFormErrors', 'snapshot',
     ]
     for (const m of required) {
       // 方法在对象字面量里以 `name(...)` 简写形式定义
@@ -118,11 +119,10 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('waitRiskCaptchaCleared')
     expect(up).toContain('请在窗口里完成验证')
-    // 三个关键位置都要检查：上传前 / 添加分P前 / 投稿前
+    // 两个关键位置都要检查：上传前 / 投稿前（分P 流程已整条删除）
     const hits = up.split('waitRiskCaptchaCleared(').length - 1
-    expect(hits).toBeGreaterThanOrEqual(4) // 含定义本身
+    expect(hits).toBeGreaterThanOrEqual(3) // 含定义本身
     expect(up).toContain("waitRiskCaptchaCleared('上传前')")
-    expect(up).toContain("waitRiskCaptchaCleared('分P上传前')")
     expect(up).toContain("waitRiskCaptchaCleared('投稿前')")
     // 要把窗口拉到前台，否则用户根本看不见验证码
     const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
@@ -144,19 +144,42 @@ describe('pageAgent 源码完整性', () => {
     expect(br).toContain("'Target.closeTarget'")
     // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
     expect(up).not.toContain('this.d.reload()')
+
+    // B站 会把「未完成上传任务」存在本地，延迟几十秒反复恢复 —— 必须从存储层清掉
+    expect(br).toContain('Storage.clearDataForOrigin')
+    expect(br).toContain('indexeddb,local_storage')
+    // 只清 storage，不动 cookies：登录态在 cookie 里
+    expect(br).not.toMatch(/storageTypes:\s*'[^']*cookies/)
   })
 
-  it('分P 上传走「添加视频」按钮（分P 态 B站 把上传区隐藏成 0x0）', () => {
-    // 2026-12-05 实测：进分P 编辑态后 .video-entrance 被设成 display:none，
-    // .bcc-upload-wrapper 从 960x425 变成 0x0，真实点击无处可落。
-    // 点「添加分P」不会展开它；点列表右上角「添加视频」直接弹文件选择框。
-    expect(PAGE_AGENT_SOURCE).toContain('findAddVideoButton')
-    expect(PAGE_AGENT_SOURCE).toContain("t !== '添加视频'")
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain("'findAddVideoButton'")
+  it('每个视频单独投一个稿件：不走分P、第 2 个起换全新投稿页', () => {
+    // 2026-12-05 用户定调：「为什么要靠删除啊，你就不能一个一个上传吗」。
+    // 分P 那条路必须在**同一页面上**再塞一个视频，而 B站 在分P 态会把上传区隐藏成 0x0、
+    // 还会把历史任务延迟几十秒恢复成卡片 —— 就是「一次上传变 3 个 / 6 个重复视频」的来源。
+    // 现在整条分P 路径删除，一个视频 = 一个稿件 = 一张卡片。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    // 不再点「添加分P」
-    expect(up).not.toContain('已点击「添加分P」')
+    expect(up).not.toContain('runAdditionalPart')
+    expect(up).not.toContain('添加分P')
+    expect(up).not.toContain("waitRiskCaptchaCleared('分P上传前')")
+    // 每个视频都走同样的 7 步：只有一个 runSingleVideo，不再分「首个 / 后续」
+    expect(up).toContain('runSingleVideo')
+    expect(up).not.toContain('runFirstVideo')
+    expect(up.match(/runSingleVideo\(/g)?.length).toBe(2) // 定义 + 调用
+    // 第 2 个起必须先换一张白纸，否则新视频会变成上一个稿件的分P
+    expect(up).toContain('gotoFreshPage')
+    expect(up).toContain('if (i > 0) await this.gotoFreshPage(i + 1)')
+    expect(up.indexOf('gotoFreshPage(i + 1)')).toBeLessThan(up.indexOf('await this.runSingleVideo(task, res)'))
+
+    // 换页能力由 index.ts 提供：每个视频都重新 openUploadPage（新标签 + 清本地未完成任务）
+    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
+    expect(idx).toContain('const freshPage = async (): Promise<Driver>')
+    expect(idx).toContain('openUploadPage(browser.port, UPLOAD_URL)')
+    expect(idx).toContain('new BiliUploader(driver, opts, onLog, freshPage)')
+
+    // 也不许退到「添加视频」按钮 —— 那等于往当前稿件里再塞一个视频，正是重复的源头
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).not.toContain('findAddVideoButton')
+    expect(PAGE_AGENT_SOURCE).not.toContain('findAddVideoButton')
   })
 
   it('视频上传严禁「写 input + 伪造事件」兜底（会让 B站 把同一个视频重复入队）', () => {
@@ -228,7 +251,7 @@ describe('pageAgent 源码完整性', () => {
     expect(idx).toContain("findVideoInput', true")
     expect(idx).toContain('input.primary')
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    // 首视频必须先确认主上传入口；分P 走的是「添加视频」按钮，不再等这个 input
+    // 每个视频都必须先确认主上传入口（分P 路径已删除，上传区始终是可见的主入口）
     expect(up).toMatch(/findVideoInput', true/)
     expect(up).not.toContain('找到分P输入框')
   })
@@ -270,20 +293,52 @@ describe('pageAgent 源码完整性', () => {
     expect(fn).toMatch(/round <= 3|for \(let round/)
   })
 
-  it('上传后校验分P 卡片数，被重复入队时中止而不是把重复视频投出去', () => {
-    // 2026-12-05 12:05 真实事故：稿件里出现了 3 个一模一样的视频
+  it('每次批量开头清空「已投稿」记录（否则重试同一批视频会被静默跳过）', () => {
+    // submitted 是 static Set，从不清空就会跨批次累积：用户拿同一批视频重试，
+    // 每个都被「本批次已成功投稿，跳过」，日志看着像什么都没做（2026-12-05 踩坑）。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('assertSingleTaskCard')
-    expect(up).toContain('本次上传被重复入队了')
-    // 必须在「表单已就绪」之后立刻校验
-    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard()'))
+    const fn = up.slice(up.indexOf('async runBatch'), up.indexOf('private async gotoFreshPage'))
+    expect(fn).toContain('BiliUploader.submitted.clear()')
+    expect(fn.indexOf('BiliUploader.submitted.clear()')).toBeLessThan(fn.indexOf('for (let i = 0'))
   })
 
-  it('投稿前终检也要拦分P 卡片数（最后一道关，宁可失败也不投重复视频）', () => {
+  it('卡片数按「期望值」校验：多了就删多余，少了就中止', () => {
+    // 2026-12-05 事故史：12:05 投出 3 个一模一样的视频；13:06 又出现 3 张 / 6 张。
+    // B站 会在上传后、甚至填表过程中把历史投稿任务恢复出来，所以判据是
+    // 「等于期望数」（每个视频单独一个稿件 → 恒为 1），不是写死的 >1，
+    // 也不是「有几个算几个」—— 多了会把历史任务一起投成重复视频。
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('assertSingleTaskCard')
+    expect(up).toContain('cleanupExtraCards')
+    expect(up).toMatch(/cards\.count === expected/)
+    expect(up).toMatch(/cards\.count > expected/)
+    // 必须在「表单已就绪」之后立刻校验
+    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard('))
+  })
+
+  it('能删掉残留视频卡片（点选卡片 → .task-delete → 二次确认「确定」）', () => {
+    // 这些卡片不是本地草稿：清 indexeddb/local_storage、开新标签都挡不住，
+    // 只能是 B站 账号侧记住的上次投稿任务。每个视频都开新页面后这里基本恒为 0 张，
+    // 保留删除只是最后的安全网 —— 绝不带着多余卡片去投稿。
+    expect(PAGE_AGENT_SOURCE).toContain('findTaskCard')
+    expect(PAGE_AGENT_SOURCE).toContain('findTaskDelete')
+    expect(PAGE_AGENT_SOURCE).toContain('.task-delete')
+    expect(PAGE_AGENT_SOURCE).toContain('findDeleteConfirm')
+    expect(PAGE_AGENT_SOURCE).toContain('delete-confirm-container')
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('async hover(')
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('deleteTaskCard')
+    expect(up).toContain('cleanupAllCards')
+    // 开跑前必须清场
+    expect(up.indexOf('ensureCleanPage()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+  })
+
+  it('投稿前终检也校验卡片数（最后一道关，宁可失败也不投重复视频）', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     const fn = up.slice(up.indexOf('private async verifyBeforeSubmit'), up.indexOf('private async submitStrict'))
     expect(fn).toContain("'countTaskCards'")
-    expect(fn).toContain('本次上传被重复入队了')
+    expect(fn).toMatch(/cards\.count !== expectedCards/)
     // 卡片数检查必须排在标题/声明/可见范围之前，最早失败最早提示
     expect(fn.indexOf('countTaskCards')).toBeLessThan(fn.indexOf("'readTitle'"))
   })
@@ -323,11 +378,11 @@ describe('pageAgent 源码完整性', () => {
     expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(drv.indexOf('const registered = await this.eval'))
   })
 
-  it('封面/分P/投稿按钮定位前必须滚进视口', () => {
+  it('封面/投稿按钮定位前必须滚进视口', () => {
     // 可见范围步骤会把页面滚到底部，封面在视口外时 rect.top 为负，
     // 真实鼠标点击会落到浏览器工具栏（2026-12-05 真实投稿：封面弹窗三次都没打开）。
     const src = PAGE_AGENT_SOURCE
-    for (const fn of ['findCoverEntry', 'findAddPartButton', 'findSubmitButton']) {
+    for (const fn of ['findCoverEntry', 'findSubmitButton']) {
       const start = src.indexOf(fn + '()')
       expect(start).toBeGreaterThan(0)
       const body = src.slice(start, start + 1200)

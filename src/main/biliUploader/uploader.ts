@@ -1,4 +1,9 @@
-// uploader.ts - 投稿编排：7 步流程 + 终检 + 失败即中止
+// uploader.ts - 投稿编排：单视频 7 步流程 + 终检 + 失败即中止
+//
+// 批量策略（2026-12-05 用户定调）：**每个视频单独投一个稿件**。
+//   不再把后续视频做成同一稿件的分P —— 分P 态下 B站 会把上传区隐藏成 0x0、
+//   历史任务还会被延迟恢复，正是「一次上传变成 3 个 / 6 个重复视频」的温床。
+//   现在每个视频都在全新的干净投稿页上走完整 7 步：一个视频 = 一个稿件 = 一张卡片。
 //
 // 与旧方案（content script）的关键差异：
 //   1. 等待全部在 Node 侧（driver.waitFor）→ 黑屏/最小化不误判超时
@@ -58,11 +63,19 @@ export interface BatchResult {
   results: TaskResult[]
 }
 
+/**
+ * 打开一个**全新的干净投稿页**并返回它的 driver。
+ *
+ * 为什么必须是工厂而不是复用同一个页面：每个视频要单独成为一个稿件，
+ * 而 B站 的投稿页在提交后会停留在「刚投完」的状态，继续往上传只会变成同一稿件的分P。
+ * 实现方负责关掉上一条 CDP 连接（标签页由 openUploadPage 自己关）。
+ */
+export type PageFactory = () => Promise<Driver>
+
 /** 时间参数（毫秒）。B站改版或网络变化时调这里 */
 export const TIMEOUTS = {
   pageReady: 30000,        // 投稿页就绪
-  formReady: 600000,       // 首个视频表单（上传可能很慢）
-  formReadyPart: 90000,    // 分P编辑页表单
+  formReady: 600000,       // 表单出现（上传可能很慢）
   titleSet: 5000,
   declarationOpen: 8000,
   declarationApply: 6000,
@@ -74,7 +87,6 @@ export const TIMEOUTS = {
   coverConfirm: 20000,
   coverDialogClose: 8000,
   cardAppear: 120000,
-  addPartBtn: 15000,
   submitBtnReady: 60000,   // 等「立即投稿」可用（上传+封面处理完）
   submitVerify: 10000,
   captcha: 600000,         // 风控验证码：等人工完成，最长 10 分钟
@@ -105,15 +117,19 @@ const DECLARATION_TARGETS = ['内容无需标注', '无需标注', '不添加创
 const VISIBILITY_OPTIONS = ['公开可见', '仅自己可见', '仅互关可见']
 
 export class BiliUploader {
-  private readonly d: Driver
+  /** 当前视频所在的投稿页。第 2 个起会被 pageFactory 换成新页面，所以不是 readonly */
+  private d: Driver
   private readonly onLog: Logger
   private readonly opts: Required<Pick<UploadOptions, 'visibility' | 'strictVerify'>> & UploadOptions
+  /** 「每个视频单独一个稿件」所需的换页能力 */
+  private readonly pageFactory?: PageFactory
   /** 本批次已成功投稿的路径（重跑时跳过，防重复投稿触发风控） */
   private static submitted = new Set<string>()
 
-  constructor(driver: Driver, opts: UploadOptions, onLog: Logger) {
+  constructor(driver: Driver, opts: UploadOptions, onLog: Logger, pageFactory?: PageFactory) {
     this.d = driver
     this.onLog = onLog
+    this.pageFactory = pageFactory
     this.opts = {
       visibility: opts.visibility || '仅自己可见',
       strictVerify: opts.strictVerify !== false,
@@ -121,8 +137,24 @@ export class BiliUploader {
     }
   }
 
-  /** 批量投稿：第 1 个走完整流程，后续走「添加分P」 */
+  /**
+   * 批量投稿：**每个视频单独投一个稿件**，互不相干。
+   *
+   * 2026-12-05 用户定调：「为什么要靠删除啊，你就不能一个一个上传吗」。
+   * 旧实现是「首个视频走完整流程 + 后续做成同一稿件的分P」，但分P 态下
+   *   · B站 把上传区 .video-entrance 设成 display:none（0x0，无处可点）
+   *   · 历史任务会被延迟几十秒反复恢复成卡片
+   * 结果就是「一次上传变成 3 个 / 6 个一模一样的视频」。
+   *
+   * 现在第 2 个起先换一个全新的干净投稿页，再走同样的 7 步 ——
+   * 结构上就没有「同一稿件多个视频」这回事了。
+   */
   async runBatch(tasks: UploadTask[]): Promise<BatchResult> {
+    // 这个集合是**本批次**去重用的，每次开头必须清空。
+    // 不清会跨批次累积：用户重试用同一批视频时会被静默跳过，日志只剩「已投稿，跳过」，
+    // 看起来像根本没跑（2026-12-05 实测踩坑）。
+    BiliUploader.submitted.clear()
+
     const results: TaskResult[] = []
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i]
@@ -151,15 +183,13 @@ export class BiliUploader {
       }
 
       try {
-        if (i === 0) {
-          await this.runFirstVideo(task, res)
-        } else {
-          await this.runAdditionalPart(task, res)
-        }
+        // 上一个稿件已经投出去了，必须换一张白纸 —— 否则新视频会变成它的分P
+        if (i > 0) await this.gotoFreshPage(i + 1)
+        await this.runSingleVideo(task, res)
         res.ok = true
         res.submitted = true
         BiliUploader.submitted.add(task.path)
-        this.onLog(`《${title}》投稿完成`)
+        this.onLog(`《${title}》投稿完成（独立稿件）`)
       } catch (err) {
         res.error = (err as Error).message
         this.onLog(`✗ 第 ${i + 1} 个视频失败: ${res.error}`)
@@ -182,6 +212,18 @@ export class BiliUploader {
       failed: results.length - succeeded,
       results,
     }
+  }
+
+  /** 为第 n 个视频换一个全新的干净投稿页 */
+  private async gotoFreshPage(n: number): Promise<void> {
+    if (!this.pageFactory) {
+      throw new Error(
+        `第 ${n} 个视频需要独立稿件，但没有提供新投稿页工厂（pageFactory）。` +
+          '继续复用当前页面会把它变成上一个稿件的分P —— 已中止，避免投出重复视频'
+      )
+    }
+    this.onLog(`第 ${n} 个视频换新投稿页（独立稿件，不复用上一稿的页面）`)
+    this.d = await this.pageFactory()
   }
 
   /**
@@ -224,8 +266,9 @@ export class BiliUploader {
     await this.d.sleep(1500)
   }
 
-  // ===================== 第 1 个视频：完整 7 步 =====================
-  private async runFirstVideo(task: UploadTask, res: TaskResult): Promise<void> {
+  // ===================== 单个视频：完整 7 步 =====================
+  // 每个视频都走这一段（不再有「首个 / 后续分P」之分），且各自在一个全新稿件的页面上跑。
+  private async runSingleVideo(task: UploadTask, res: TaskResult): Promise<void> {
     const name = res.name
 
     // Step 1: 上传文件
@@ -262,7 +305,7 @@ export class BiliUploader {
       )
       this.onLog('表单已就绪')
       // 表单出来时卡片已渲染，此刻校验最准（防止旧草稿分P 混进来）
-      await this.assertSingleTaskCard()
+      await this.assertSingleTaskCard(1, res.name)
     })
 
     // Step 3: 填标题
@@ -288,70 +331,9 @@ export class BiliUploader {
 
     // Step 7: 终检 + 投稿
     await this.step('终检', res, async () => {
-      await this.verifyBeforeSubmit(res.title, true)
-    })
-
-    await this.step('投稿', res, async () => {
-      await this.submitStrict()
-    })
-
-    cleanupFrames(frames?.ratio43, frames?.ratio169)
-  }
-
-  // ===================== 第 2~N 个视频：添加分P =====================
-  private async runAdditionalPart(task: UploadTask, res: TaskResult): Promise<void> {
-    const name = res.name
-    const keyword = name.replace(/\.mp4$/i, '')
-
-    // 分P 的真正入口是「添加视频」按钮，它直接弹文件选择框，由 setFileToInput 内部处理。
-    // 不要再点「添加分P」—— 它不会展开上传区（B站 此时把 .video-entrance 设成 display:none）。
-    await this.step('上传分P文件', res, async () => {
-      await this.d.ensureAgent()
-      await this.waitRiskCaptchaCleared('分P上传前')
-      await this.d.setFileToInput([task.path], 'video')
-      this.onLog('分P文件已交给浏览器')
-    })
-
-    await this.step('等待视频卡片', res, async () => {
-      const card = await this.d.waitForOrThrow(
-        async () => {
-          const r = await this.d.call<{ ok: boolean; c?: Rect }>('findCard', keyword)
-          return r.ok ? r : null
-        },
-        { timeoutMs: TIMEOUTS.cardAppear, intervalMs: 500, timeoutMessage: `等待视频卡片「${keyword}」超时` }
-      )
-      this.onLog('视频卡片已出现')
-      await this.d.clickAt(card.c, { delayMs: 60 })
-      this.onLog('已点击视频卡片，进入编辑页')
-    })
-
-    await this.step('等待分P表单', res, async () => {
-      await this.d.waitForOrThrow(
-        async () => {
-          const r = await this.d.call<{ ok: boolean }>('findTitleInput')
-          return r.ok ? r : null
-        },
-        { timeoutMs: TIMEOUTS.formReadyPart, intervalMs: 500, timeoutMessage: '等待分P编辑页表单超时' }
-      )
-      this.onLog('分P编辑页已就绪')
-    })
-
-    // 分P 不填标题：B站默认用文件名做分P标题，显式填写容易覆盖主稿件标题
-    await this.step('创作声明', res, async () => {
-      await this.setDeclarationStrict()
-    })
-
-    await this.step('可见范围', res, async () => {
-      await this.setVisibilityStrict()
-    })
-
-    let frames: FrameResult | null = null
-    await this.step('设置封面', res, async () => {
-      frames = await this.setCoverStrict(task.path, name)
-    })
-
-    await this.step('终检', res, async () => {
-      await this.verifyBeforeSubmit(res.title, false)
+      // 声明/可见范围/封面这几步之间，B站 可能又把历史任务恢复出来 —— 投稿前再校准一次
+      await this.assertSingleTaskCard(1, name)
+      await this.verifyBeforeSubmit(res.title, true, 1)
     })
 
     await this.step('投稿', res, async () => {
@@ -479,33 +461,137 @@ export class BiliUploader {
     }
   }
 
+  /** 删掉第 index 张视频卡片（点选该卡片 → .task-delete → 二次确认「确定」） */
+  private async deleteTaskCard(index: number): Promise<boolean> {
+    const card = await this.d.call<{ ok: boolean; name?: string; c?: Rect }>('findTaskCard', index)
+    if (!card.ok || !card.c) return false
+
+    // 关键：B站 只给**当前选中的那张卡片**渲染 .task-delete（全页面只有一个，且不跟随悬停）。
+    // 所以必须先点一下卡片把它选中，删除按钮才会出现（2026-12-05 实测）。
+    await this.d.clickAt(card.c, { delayMs: 60 })
+    await this.d.sleep(600)
+
+    let del = await this.d.call<{ ok: boolean; c?: Rect; reason?: string }>('findTaskDelete', index)
+    if (!del.ok || !del.c) {
+      // 再试一次（选中后的重渲染有延迟）
+      await this.d.sleep(600)
+      del = await this.d.call<{ ok: boolean; c?: Rect; reason?: string }>('findTaskDelete', index)
+    }
+    if (!del.ok || !del.c) {
+      this.onLog(`删除第 ${index + 1} 张卡片失败：${del.reason || '找不到删除按钮'}`)
+      return false
+    }
+    await this.d.clickAt(del.c, { delayMs: 80 })
+    const confirm = await this.d.waitFor(
+      async () => {
+        const r = await this.d.call<{ ok: boolean; c?: Rect }>('findDeleteConfirm')
+        return r.ok && r.c ? r : null
+      },
+      { timeoutMs: 5000, intervalMs: 250 }
+    )
+    if (confirm?.c) await this.d.clickAt(confirm.c, { delayMs: 80 })
+    await this.d.sleep(700)
+    this.onLog(`已删除卡片「${card.name || index + 1}」`)
+    return true
+  }
+
+  /**
+   * 清空页面上所有视频卡片（每个视频开跑前用）。
+   *
+   * 这些卡片不是本地草稿 —— 清 indexeddb/local_storage 之后仍会出现，
+   * 说明是 B站 账号侧记住的上次投稿留下的任务。只能一个个删。
+   * 每个视频现在都开全新页面，正常情况下这里应该是 0 张；这道清理只是最后的安全网，
+   * 目的仍然是「一个视频 = 一个稿件 = 一张卡片」，绝不允许带着多余卡片上传。
+   */
+  private async cleanupAllCards(): Promise<void> {
+    for (let round = 1; round <= 20; round++) {
+      const before = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+      if (before.count === 0) return
+      if (round === 1) this.onLog(`清理残留卡片：${before.count} 张（${before.texts.join(' / ')}）`)
+      const ok = await this.deleteTaskCard(0)
+      if (!ok) throw new Error('残留视频卡片删除失败，为避免投出重复视频，已中止')
+      const after = await this.d.call<{ count: number }>('countTaskCards')
+      if (after.count >= before.count) {
+        throw new Error(`删除后卡片数没有减少（${before.count} → ${after.count}），已中止`)
+      }
+    }
+    const rest = await this.d.call<{ count: number }>('countTaskCards')
+    if (rest.count > 0) throw new Error(`残留卡片删不干净（还剩 ${rest.count} 张），已中止`)
+  }
+
   /**
    * 开跑前保证页面是「0 卡片」的干净状态。
    *
-   * 残留卡片的来源是**标签复用**：CDP 接管一个还带着上次上传任务的标签，
-   * 新上传叠上去就成了「3 个一模一样的视频」（2026-12-05 12:51 真实事故）。
-   *
-   * 已实测 Page.reload 清不掉（B站 会把未完成的上传任务恢复回来，reload 后仍是 1 张），
-   * 只有**新标签页**才是干净的 0 卡片。所以 openUploadPage 现在每次都开新标签、关掉旧标签。
-   * 这里只当一道 tripwire：真残留了就中止，绝不在脏页面上继续上传。
+   * 残留卡片的来源有两个：
+   *   1. 标签复用（CDP 接管一个还带着上次任务的标签）
+   *   2. B站 账号侧记住的上次投稿任务 —— 清 indexeddb/local_storage、开新标签都挡不住
+   *      （2026-12-05 实测：清完存储 + 新标签，上传稳定 1 张；但 App 那次仍出现 3 张 / 6 张）
+   * 所以这里直接删干净；删不掉就中止，绝不在脏页面上继续上传。
    */
   private async ensureCleanPage(): Promise<void> {
     const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
     if (cards.count === 0) return
-    throw new Error(
-      `上传前页面上已有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}）。` +
-        '继续上传会和它们混成重复分P，已中止。请关掉浏览器里多余的投稿页标签后重试'
-    )
+    await this.cleanupAllCards()
+    const rest = await this.d.call<{ count: number }>('countTaskCards')
+    if (rest.count > 0) {
+      throw new Error(`上传前页面仍有 ${rest.count} 个视频卡片，清理失败，已中止`)
+    }
+    this.onLog('页面已清空，从干净状态开始')
   }
 
-  /** 上传后校验分P 卡片数：本次上传被重复入队时立即中止，绝不能把重复视频一起投出去 */
-  private async assertSingleTaskCard(): Promise<void> {
+  /**
+   * 校验页面卡片数 == 期望数量（一个视频一个稿件，期望恒为 1）。
+   *
+   * 多了就尝试**删掉多余的**（保留本次上传那张，按文件名匹配），
+   * 因为 B站 会在上传之后、甚至填表过程中把历史投稿任务恢复出来；
+   * 删不掉才中止 —— 绝不允许带着多余卡片去投稿。
+   */
+  private async assertSingleTaskCard(expected: number, keepName?: string): Promise<void> {
     const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-    if (cards.count <= 1) return
-    throw new Error(
-      `页面存在 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}）—— 本次上传被重复入队了。` +
-        '继续投稿会产出多个一模一样的视频，已中止'
-    )
+    if (cards.count === expected) return
+
+    if (cards.count > expected) {
+      this.onLog(`卡片数 ${cards.count} 多于期望 ${expected}（${cards.texts.join(' / ')}），清理多余卡片...`)
+      await this.cleanupExtraCards(expected, keepName)
+      return
+    }
+
+    throw new Error(`页面只有 ${cards.count} 个视频卡片，期望 ${expected} 个（上传可能没生效），已中止`)
+  }
+
+  /** 只保留本次上传的卡片，其余删掉；删完仍不等于期望数就抛错 */
+  private async cleanupExtraCards(expected: number, keepName?: string): Promise<void> {
+    const norm = (s: string) => s.replace(/\.mp4$/i, '').trim().toLowerCase()
+    const target = keepName ? norm(keepName) : ''
+    const before = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+
+    // 找出「本次上传」那张：名字包含我们的文件名。找不到就不敢乱删，直接中止
+    let keepIdx = -1
+    if (target) {
+      for (let i = 0; i < before.texts.length; i++) {
+        if (norm(before.texts[i]).includes(target)) { keepIdx = i; break }
+      }
+    }
+    if (keepIdx < 0) {
+      throw new Error(
+        `页面有 ${before.count} 个卡片，但找不到本次上传的「${keepName || '?'}」（${before.texts.join(' / ')}）。` +
+          '不敢盲目删除，已中止'
+      )
+    }
+
+    // 从后往前删，避免下标错位
+    for (let i = before.count - 1; i >= 0; i--) {
+      if (i === keepIdx) continue
+      await this.deleteTaskCard(i)
+    }
+
+    const after = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+    if (after.count !== expected) {
+      throw new Error(
+        `清理后仍有 ${after.count} 个视频卡片（${after.texts.join(' / ')}），期望 ${expected} 个，已中止`
+      )
+    }
+    this.onLog(`已清理多余卡片，当前 ${after.count} 张`)
   }
 
   /**
@@ -675,7 +761,7 @@ export class BiliUploader {
    * 终检：投稿前把四项设置读回来核对。
    * 这是旧方案最大的缺口 —— 现在任何一项不符都不会投稿。
    */
-  private async verifyBeforeSubmit(expectedTitle: string, checkTitle: boolean): Promise<void> {
+  private async verifyBeforeSubmit(expectedTitle: string, checkTitle: boolean, expectedCards: number): Promise<void> {
     if (!this.opts.strictVerify) {
       this.onLog('终检已关闭（strictVerify=false），跳过')
       return
@@ -683,12 +769,11 @@ export class BiliUploader {
     this.onLog('投稿前终检...')
     const problems: string[] = []
 
-    // 分P 卡片数最后一道关：正常 1 个视频 = 1 张卡片。
-    // >1 说明本次上传被重复入队（伪造 change 事件那条老路的后果），
-    // 一旦 >1 就绝对不能点投稿，否则会把同一个视频投成 N 个分P（2026-12-05 真实事故）。
+    // 卡片数必须等于期望值（一个视频一个稿件，期望恒为 1）。多了少了都不能投：
+    // 多了会把历史任务一起投成重复视频，少了说明上传没生效。
     const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-    if (cards.count > 1) {
-      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），本次上传被重复入队了`)
+    if (cards.count !== expectedCards) {
+      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），期望 ${expectedCards} 个`)
     }
 
     if (checkTitle) {

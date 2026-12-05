@@ -514,8 +514,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
     },
 
     /**
-     * 当前页面的分P 视频卡片数量。
-     * 正常情况：1 个视频 = 1 张卡片（真 file chooser 上传时实测稳定为 1）。
+     * 当前页面的视频卡片数量。
+     * 一个视频一个稿件 → 正常恒为 1 张（真 file chooser 上传时实测稳定为 1）。
      * >1 只有一种可能：本次上传被重复入队了（伪造 change 事件那条老路），
      * 继续投稿就会产出 N 个一模一样的视频 —— 必须中止。
      */
@@ -845,42 +845,63 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { ok: !!el && isVisible(el), text: el ? norm(el.textContent).slice(0, 120) : '' }
     },
 
-    // ---------- 分P ----------
-    findAddPartButton() {
-      var labels = ['添加分P', '+ 添加分P']
-      for (var i = 0; i < labels.length; i++) {
-        var el = findExactText(labels[i])
-        if (el) {
-          var b = toClickable(el)
-          if (b && isVisible(b)) {
-            // 同封面：先把目标滚进视口，避免负坐标点击
-            if (b.scrollIntoView) b.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-            return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
-          }
-        }
-      }
-      return { ok: false }
+    // ---------- 视频卡片 ----------
+    /**
+     * 第 index 张视频卡片的位置与名字。
+     * 卡片本身没有 id，只能按下标取；名字优先用 title 属性（= 文件名）。
+     */
+    findTaskCard(index) {
+      var cards = document.querySelectorAll('.task')
+      var i = typeof index === 'number' ? index : 0
+      if (i < 0 || i >= cards.length) return { ok: false, total: cards.length }
+      var c = cards[i]
+      var item = c.closest('.task-list-content-item') || c.parentElement || c
+      if (item.scrollIntoView) item.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      var r = (c.getBoundingClientRect().width > 0 ? c : item).getBoundingClientRect()
+      return { ok: true, total: cards.length, name: (c.getAttribute && c.getAttribute('title')) || norm(c.textContent).slice(0, 40), c: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 } }
     },
 
     /**
-     * 分P 的真正入口：任务列表右上角的「添加视频」按钮（.task-list-content-btn）。
-     *
-     * 2026-12-05 实测：进入分P 编辑态后 B站 把整个 .video-entrance 设成 display:none，
-     * 上传区 0x0（960x425 → 0x0），怎么点都点不到。
-     * 点「添加分P」也不会展开它。而「添加视频」**直接弹文件选择框**
-     * （fileChooserOpened → backendNodeId 设文件 → 新卡片 1 张，名字正确、无重复）。
+     * 第 index 张卡片的删除按钮（.task-delete）。
+     * 重要：B站 只给**当前选中的那张卡片**渲染删除按钮 ——
+     * 全页面只有一个 .task-delete，而且**不跟随鼠标悬停**（2026-12-05 实测）。
+     * 所以调用方必须先点一下卡片把它选中，等 500~600ms 再调本方法。
      */
-    findAddVideoButton() {
-      var all = document.querySelectorAll('.task-list-content-btn, button, [role="button"], div, span')
+    findTaskDelete(index) {
+      var cards = document.querySelectorAll('.task')
+      var i = typeof index === 'number' ? index : 0
+      if (i < 0 || i >= cards.length) return { ok: false }
+      var card = cards[i]
+      var item = card.closest('.task-list-content-item') || card.parentElement
+      var del = item ? item.querySelector('.task-delete') : null
+      // 兜底：全局那一个删除按钮，确认它属于这张卡片才认
+      if (!del) {
+        var all = document.querySelectorAll('.task-delete')
+        for (var k = 0; k < all.length; k++) {
+          var owner = all[k].closest('.task-list-content-item')
+          if (owner && owner.querySelector('.task') === card) { del = all[k]; break }
+        }
+      }
+      if (!del) return { ok: false, reason: '这张卡片还没被选中，删除按钮没渲染' }
+      var r = del.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return { ok: false, reason: '删除按钮不可见' }
+      return { ok: true, c: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), visible: true } }
+    },
+
+    /** 删除视频卡片的二次确认框「确定」（.delete-confirm-container） */
+    findDeleteConfirm() {
+      var box = document.querySelector('.delete-confirm-container')
+      if (!box) return { ok: false }
+      var br = box.getBoundingClientRect()
+      if (br.width <= 0 || br.height <= 0) return { ok: false }
+      var all = box.querySelectorAll('button, [class*="btn"], [role="button"], div, span')
       for (var i = 0; i < all.length; i++) {
-        var t = norm(all[i].textContent)
-        if (t !== '添加视频') continue
+        if (norm(all[i].textContent) !== '确定') continue
         var b = toClickable(all[i])
         if (!b || !isVisible(b)) continue
-        if (b.scrollIntoView) b.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-        return { ok: true, label: '添加视频', enabled: isBtnEnabled(b), c: centerOf(b) }
+        return { ok: true, c: centerOf(b) }
       }
-      return { ok: false }
+      return { ok: false, reason: '确认框里没找到「确定」' }
     },
 
     findCard(keyword) {

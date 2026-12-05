@@ -143,6 +143,18 @@ export class Driver {
     await this.clickRect(c, opts)
   }
 
+  /** 真实鼠标悬停（.task-delete 这类按钮只在 hover 时渲染，必须真的把指针移上去） */
+  async hover(c: Rect): Promise<void> {
+    if (!c) return
+    await this.conn.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: c.x,
+      y: c.y,
+      button: 'none',
+      clickCount: 0,
+    }, this.sessionId)
+  }
+
   /** 把浏览器窗口切到前台（验证码/人工确认时需要用户看得见） */  async bringToFront(): Promise<void> {
     await this.conn.send('Page.bringToFront', {}, this.sessionId).catch(() => { /* 个别内核不支持，忽略 */ })
   }
@@ -193,16 +205,11 @@ export class Driver {
       return { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2), w: Math.round(rr.width), h: Math.round(rr.height), visible: rr.width > 0 && rr.height > 0 }
     })()`)
 
-    // 分P 场景：B站 把整个 .video-entrance 设成 display:none，上传区 0x0，无处可点。
-    // 此时正确入口是列表右上角的「添加视频」（.task-list-content-btn），它直接开文件选择框
-    // （2026-12-05 实测：点它 → fileChooserOpened → 设置文件 → 卡片 2 张、名字正确、无重复）。
-    // 点「添加分P」是无效的，不会展开上传区。
-    let clickTarget: Rect | null = target && target.visible ? target : null
-    if (!clickTarget) {
-      const btn = await this.call<{ ok: boolean; c?: Rect }>('findAddVideoButton')
-      if (btn.ok && btn.c) clickTarget = btn.c
-    }
-    if (!clickTarget || !clickTarget.visible) return false
+    // 一个视频一个稿件 —— 上传区一定是可见的（.video-entrance 只在「同一稿件的分P 态」才被隐藏，
+    // 那条路已经整条删掉了）。找不到可见的点击目标就是页面没准备好，交给上层重试，
+    // 绝不能退到「添加视频」按钮去（那会往当前稿件里再塞一个视频，正是重复的源头）。
+    const clickTarget: Rect | null = target && target.visible ? target : null
+    if (!clickTarget) return false
     const target2 = clickTarget
 
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
@@ -214,7 +221,7 @@ export class Driver {
       await this.clickRect(target2)
       for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
       if (!chooser?.backendNodeId) return false
-      // 分P 入口的临时 input 会被 Vue 很快换掉，backendNodeId 偶发失效 —— 重试几次
+      // file chooser 拿到的临时 input 会被 Vue 很快换掉，backendNodeId 偶发失效 —— 重试几次
       let lastErr: Error | null = null
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
@@ -260,7 +267,7 @@ export class Driver {
       }
       throw new Error(
         `上传视频文件失败: ${lastErr}。` +
-          '已放弃「写 input + 伪造事件」兜底 —— 那条路会把同一个视频重复入队成多个分P。' +
+          '已放弃「写 input + 伪造事件」兜底 —— 那条路会把同一个视频重复入队成多个卡片。' +
           '请确认上传区可见且未被弹窗遮挡后重试'
       )
     }

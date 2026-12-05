@@ -26,6 +26,7 @@ export {
   isCdpEngine, resolveCdpOptions, DEFAULT_VISIBILITY, VISIBILITY_OPTIONS, DEFAULT_DEBUG_PORT,
 }
 export type { BatchResult, UploadOptions, UploadTask, UploadEngine, UploadConfigLike, ResolvedCdpOptions }
+export type { PageFactory } from './uploader'
 export { CdpConnection, fetchBrowserWsUrl, listTargets }
 
 const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
@@ -44,7 +45,38 @@ export interface RunOptions extends UploadOptions {
 }
 
 /**
+ * 等投稿页就绪 + 注入探针。
+ *
+ * 就绪判据 = 「在投稿页 + 已登录 + 视频上传入口已渲染」。
+ * 注意：不能拿「标题输入框存在」当判据 —— 落地页在文件上传前本来就没有标题框，
+ * 标题框是文件传上去之后才渲染的（2026-12-05 实测踩过这个坑，会必然超时）。
+ */
+async function waitPageReady(driver: Driver, onLog: (msg: string) => void): Promise<void> {
+  onLog('等待投稿页就绪...')
+  await driver.waitForOrThrow(
+    async () => {
+      await driver.ensureAgent()
+      const p = await driver.call<{ url: string; host?: string; isLoginPage?: boolean }>('probe')
+      if (p.isLoginPage) return null
+      if (!(p.host || '').includes('member.bilibili.com')) return null
+      // 必须等主上传入口 .bcc-upload-wrapper 渲染完成。
+      // 不能用页面上一直存在的 name="buploader" 备用 input 凑数 ——
+      // 它 accept 里也有 mp4，但它收文件不会触发上传（2026-12-05 踩坑）。
+      const input = await driver.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+      return input.ok && input.primary ? { ...p, input } : null
+    },
+    { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 主上传入口 .bcc-upload-wrapper 未渲染）' }
+  )
+  const vis = await driver.pageVisibility()
+  onLog(`页面状态: visibility=${vis.visibility}, focus=${vis.hasFocus}`)
+}
+
+/**
  * 跑一整批投稿。
+ *
+ * 策略：**每个视频单独投一个稿件**（2026-12-05 用户定调「一个一个上传」）。
+ * 所以每个视频都从 openUploadPage 拿一张全新的白纸，投完就丢掉那张页面 ——
+ * 复用页面是「第 2 个视频变成第 1 个稿件分P / 投出重复视频」的根源。
  *
  * 与旧方案（扩展 + autoFiles URL 参数）的对比：
  *   - 不再需要本地 HTTP 文件服务、不再需要 fetch blob
@@ -68,35 +100,40 @@ export async function runBiliUpload(
   })
   onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
 
-  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL)
-  const driver = new Driver(conn, sessionId, onLog)
+  const first = await openUploadPage(browser.port, UPLOAD_URL)
+  // conn / targetId 会随「换新页面」变化，收尾时要关最后一张
+  let conn: CdpConnection = first.conn
+  let targetId = first.targetId
+  let driver = new Driver(first.conn, first.sessionId, onLog)
+
+  /**
+   * 为下一个视频要一张全新的投稿页。
+   * 先关掉当前这张（投完稿它会跳走，未必还带 /platform/upload 前缀），
+   * 再让 openUploadPage 清场 + 开新标签，保证任何时刻只有一个投稿页在跑。
+   */
+  const freshPage = async (): Promise<Driver> => {
+    try { await conn.send('Target.closeTarget', { targetId }) } catch { /* 关不掉就让 openUploadPage 兜 */ }
+    const next = await openUploadPage(browser.port, UPLOAD_URL)
+    const nd = new Driver(next.conn, next.sessionId, onLog)
+    try {
+      await waitPageReady(nd, onLog)
+    } catch (err) {
+      // 新页面没就绪就别把连接留在外面，否则每失败一次漏一条 websocket
+      try { next.conn.close() } catch { /* ignore */ }
+      throw err
+    }
+    // 上一条连接对应的标签已经关了，这里只回收 websocket
+    try { conn.close() } catch { /* ignore */ }
+    conn = next.conn
+    targetId = next.targetId
+    driver = nd
+    return nd
+  }
 
   try {
-    // 等页面就绪 + 注入探针。
-    //
-    // 就绪判据 = 「在投稿页 + 已登录 + 视频上传入口已渲染」。
-    // 注意：不能拿「标题输入框存在」当判据 —— 落地页在文件上传前本来就没有标题框，
-    // 标题框是文件传上去之后才渲染的（2026-12-05 实测踩过这个坑，会必然超时）。
-    onLog('等待投稿页就绪...')
-    await driver.waitForOrThrow(
-      async () => {
-        await driver.ensureAgent()
-        const p = await driver.call<{ url: string; host?: string; isLoginPage?: boolean }>('probe')
-        if (p.isLoginPage) return null
-        if (!(p.host || '').includes('member.bilibili.com')) return null
-        // 必须等主上传入口 .bcc-upload-wrapper 渲染完成。
-        // 不能用页面上一直存在的 name="buploader" 备用 input 凑数 ——
-        // 它 accept 里也有 mp4，但它收文件不会触发上传（2026-12-05 踩坑）。
-        const input = await driver.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
-        return input.ok && input.primary ? { ...p, input } : null
-      },
-      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 主上传入口 .bcc-upload-wrapper 未渲染）' }
-    )
+    await waitPageReady(driver, onLog)
 
-    const vis = await driver.pageVisibility()
-    onLog(`页面状态: visibility=${vis.visibility}, focus=${vis.hasFocus}`)
-
-    const uploader = new BiliUploader(driver, opts, onLog)
+    const uploader = new BiliUploader(driver, opts, onLog, freshPage)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 
