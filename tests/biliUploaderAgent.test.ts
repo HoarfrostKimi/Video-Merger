@@ -95,9 +95,9 @@ describe('pageAgent 源码完整性', () => {
     expect(idx).toContain('投稿中断')
   })
 
-  it('DOM.setFileInputFiles 后必须补派发 input/change 事件', () => {
-    // CDP 只写 files 不派发事件，B站 Vue 组件收不到通知 → 一直等表单到超时。
-    // 旧扩展方案用 dispatchEvent，移植时漏掉过（2026-12-05 真实投稿踩坑）。
+  it('封面路径：setFileInputFiles 后补派发 input/change（视频路径严禁这么做）', () => {
+    // 封面弹窗里是普通 input，收不到事件就不预览；这条补派发只对封面成立。
+    // 视频上传绝不能走这条路 —— 见下面「伪造事件会重复入队」那条用例。
     const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
     expect(drv).toContain('DOM.setFileInputFiles')
     expect(drv).toContain(`new Event('input', opts)`)
@@ -105,6 +105,56 @@ describe('pageAgent 源码完整性', () => {
     expect(drv).toContain('composed: true')
     // 事件派发必须在 setFileInputFiles 之后
     expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf(`new Event('change'`))
+  })
+
+  it('遇到 B站 风控验证码会暂停等人工完成，而不是硬跑成超时', () => {
+    // 2026-12-05 12:40 实测：频繁打开投稿页后 <body> 变成 risk-captcha-adapt-pc，
+    // 整页只剩验证码，所有探针都取不到表单。硬跑只会等 600s 报「未找到主上传入口」。
+    expect(PAGE_AGENT_SOURCE).toContain('findRiskCaptcha')
+    // 判据必须是「真有可见的验证码面板」，绝不能只看 body 的 risk-captcha 样式钩子类
+    // （2026-12-05 12:43 自己踩过：那个类在正常投稿页也一直挂着，误判成验证码白等 10 分钟）
+    expect(PAGE_AGENT_SOURCE).toContain('[class*="risk-captcha"]:not(body)')
+    expect(PAGE_AGENT_SOURCE).not.toContain('/risk-captcha/.test(cls)')
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('waitRiskCaptchaCleared')
+    expect(up).toContain('请在窗口里完成验证')
+    // 三个关键位置都要检查：上传前 / 添加分P前 / 投稿前
+    const hits = up.split('waitRiskCaptchaCleared(').length - 1
+    expect(hits).toBeGreaterThanOrEqual(4) // 含定义本身
+    expect(up).toContain("waitRiskCaptchaCleared('上传前')")
+    expect(up).toContain("waitRiskCaptchaCleared('分P上传前')")
+    expect(up).toContain("waitRiskCaptchaCleared('投稿前')")
+    // 要把窗口拉到前台，否则用户根本看不见验证码
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('Page.bringToFront')
+  })
+
+  it('分P 上传走「添加视频」按钮（分P 态 B站 把上传区隐藏成 0x0）', () => {
+    // 2026-12-05 实测：进分P 编辑态后 .video-entrance 被设成 display:none，
+    // .bcc-upload-wrapper 从 960x425 变成 0x0，真实点击无处可落。
+    // 点「添加分P」不会展开它；点列表右上角「添加视频」直接弹文件选择框。
+    expect(PAGE_AGENT_SOURCE).toContain('findAddVideoButton')
+    expect(PAGE_AGENT_SOURCE).toContain("t !== '添加视频'")
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain("'findAddVideoButton'")
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    // 不再点「添加分P」
+    expect(up).not.toContain('已点击「添加分P」')
+  })
+
+  it('视频上传严禁「写 input + 伪造事件」兜底（会让 B站 把同一个视频重复入队）', () => {
+    // 2026-12-05 受控实验（scripts/probe-dispatch-count.ts，同一个测试视频读 .task 卡片数）：
+    //   真 file chooser（isTrusted 的 change）→ 1 张
+    //   伪造 change ×1                        → 2 张
+    //   伪造 input + change                   → 0 张（根本不上传）
+    //   伪造 (input+change) ×2                → 5 张
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).not.toContain('回退到直接写 input')
+    // 视频分支脚本体内不允许出现任何 dispatchEvent
+    const videoPart = drv.slice(drv.indexOf("if (picker === 'video')"), drv.indexOf('// 以下只剩封面路径'))
+    expect(videoPart).toContain('setVideoViaFileChooser(files)')
+    expect(videoPart).toContain('throw new Error')
+    expect(videoPart).not.toContain('dispatchEvent')
   })
 
   it('findVideoInput 严格模式只认主上传入口，不退回 buploader 备用 input', () => {
@@ -156,12 +206,14 @@ describe('pageAgent 源码完整性', () => {
     }
   })
 
-  it('就绪判据与两个上传步骤都走 findVideoInput(true)', () => {
+  it('就绪判据与首视频上传都走 findVideoInput(true)', () => {
     const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
     expect(idx).toContain("findVideoInput', true")
     expect(idx).toContain('input.primary')
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up.match(/findVideoInput', true/g)?.length).toBeGreaterThanOrEqual(2)
+    // 首视频必须先确认主上传入口；分P 走的是「添加视频」按钮，不再等这个 input
+    expect(up).toMatch(/findVideoInput', true/)
+    expect(up).not.toContain('找到分P输入框')
   })
 
   it('事件派发必须在 setFileInputFiles 的同一个 objectId 上', () => {
@@ -201,22 +253,20 @@ describe('pageAgent 源码完整性', () => {
     expect(fn).toMatch(/round <= 3|for \(let round/)
   })
 
-  it('上传后校验分P 卡片数，混入旧草稿时中止而不是把重复视频投出去', () => {
-    // 2026-12-05 12:05 真实事故：三次失败留下的 3 个草稿分P 被一起投出去
+  it('上传后校验分P 卡片数，被重复入队时中止而不是把重复视频投出去', () => {
+    // 2026-12-05 12:05 真实事故：稿件里出现了 3 个一模一样的视频
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('assertSingleTaskCard')
-    expect(up).toContain('重复分P')
+    expect(up).toContain('本次上传被重复入队了')
     // 必须在「表单已就绪」之后立刻校验
     expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard()'))
   })
 
-  it('投稿前终检也要拦分P 卡片数（草稿卡片是陆续渲染的，上传后那一次会漏）', () => {
-    // 2026-12-05 12:17 真实投稿：表单刚就绪时只有 1 个卡片 → assertSingleTaskCard 通过，
-    // 之后旧草稿卡片陆续渲染出来。终检时再查一次才是最终数量。
+  it('投稿前终检也要拦分P 卡片数（最后一道关，宁可失败也不投重复视频）', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     const fn = up.slice(up.indexOf('private async verifyBeforeSubmit'), up.indexOf('private async submitStrict'))
     expect(fn).toContain("'countTaskCards'")
-    expect(fn).toContain('混入了旧草稿分P')
+    expect(fn).toContain('本次上传被重复入队了')
     // 卡片数检查必须排在标题/声明/可见范围之前，最早失败最早提示
     expect(fn.indexOf('countTaskCards')).toBeLessThan(fn.indexOf("'readTitle'"))
   })

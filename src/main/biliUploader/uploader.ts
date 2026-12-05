@@ -77,6 +77,7 @@ export const TIMEOUTS = {
   addPartBtn: 15000,
   submitBtnReady: 60000,   // 等「立即投稿」可用（上传+封面处理完）
   submitVerify: 10000,
+  captcha: 600000,         // 风控验证码：等人工完成，最长 10 分钟
 }
 
 /** 从文件名解析投稿标题：保留日期并前置（与旧方案 title.js 一致） */
@@ -183,6 +184,46 @@ export class BiliUploader {
     }
   }
 
+  /**
+   * B站 风控验证码：整页验证或弹层验证。
+   *
+   * 实测（2026-12-05 12:40）：短时间内反复打开投稿页 + 反复上传，
+   * B站 会把 <body> 加上 risk-captcha-adapt-pc，整页变成验证码，
+   * 此时所有 DOM 探针都拿不到投稿表单 —— 硬跑下去只会等 600s 超时然后报「未找到主上传入口」，
+   * 用户完全不知道该干什么。
+   *
+   * 处理方式：把窗口拉到前台，明确提示「请在浏览器窗口里完成验证」，
+   * 然后轮询等它消失（最长 10 分钟）。这是唯一需要人工介入的环节。
+   */
+  private async waitRiskCaptchaCleared(stage: string): Promise<void> {
+    const cap = await this.d.call<{ ok: boolean; kind?: string }>('findRiskCaptcha')
+    if (!cap.ok) return
+
+    this.onLog(`⚠ 检测到 B站 风控验证码（${cap.kind || '未知'}，阶段: ${stage}）`)
+    this.onLog('   已把浏览器窗口切到前台 —— 请在窗口里完成验证，程序会自动继续（最长等 10 分钟）')
+    await this.d.bringToFront()
+
+    let lastNotice = Date.now()
+    const cleared = await this.d.waitFor(
+      async () => {
+        const c = await this.d.call<{ ok: boolean }>('findRiskCaptcha')
+        if (!c.ok) return { ok: true }
+        if (Date.now() - lastNotice > 60000) {
+          lastNotice = Date.now()
+          this.onLog('   仍在等待验证码完成...')
+        }
+        return null
+      },
+      { timeoutMs: TIMEOUTS.captcha, intervalMs: 2000 }
+    )
+    if (!cleared) {
+      throw new Error('等待人工完成 B站 风控验证码超时（10 分钟），本次已中止。请重新发起投稿')
+    }
+    // 验证通过后页面通常会重新加载，给表单一点时间
+    this.onLog('验证码已通过，继续投稿')
+    await this.d.sleep(1500)
+  }
+
   // ===================== 第 1 个视频：完整 7 步 =====================
   private async runFirstVideo(task: UploadTask, res: TaskResult): Promise<void> {
     const name = res.name
@@ -190,6 +231,8 @@ export class BiliUploader {
     // Step 1: 上传文件
     await this.step('上传文件', res, async () => {
       await this.d.ensureAgent()
+      // 风控验证码会整页接管，先等人工过验证，否则后面全是超时误报
+      await this.waitRiskCaptchaCleared('上传前')
       // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
       await this.dismissDraftRecovery()
       const input = await this.d.waitForOrThrow(
@@ -256,27 +299,11 @@ export class BiliUploader {
     const name = res.name
     const keyword = name.replace(/\.mp4$/i, '')
 
-    await this.step('点击添加分P', res, async () => {
-      const btn = await this.d.waitForOrThrow(
-        async () => {
-          const r = await this.d.call<{ ok: boolean; enabled?: boolean; c?: Rect }>('findAddPartButton')
-          return r.ok && r.enabled ? r : null
-        },
-        { timeoutMs: TIMEOUTS.addPartBtn, intervalMs: 400, timeoutMessage: '未找到可用的「添加分P」按钮' }
-      )
-      await this.d.clickAt(btn.c)
-      this.onLog('已点击「添加分P」')
-    })
-
+    // 分P 的真正入口是「添加视频」按钮，它直接弹文件选择框，由 setFileToInput 内部处理。
+    // 不要再点「添加分P」—— 它不会展开上传区（B站 此时把 .video-entrance 设成 display:none）。
     await this.step('上传分P文件', res, async () => {
-      const input = await this.d.waitForOrThrow(
-        async () => {
-          const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
-          return r.ok && r.primary ? r : null
-        },
-        { timeoutMs: 20000, intervalMs: 400, timeoutMessage: '未找到分P主上传入口 .bcc-upload-wrapper' }
-      )
-      this.onLog(`找到分P输入框: ${input.selector}`)
+      await this.d.ensureAgent()
+      await this.waitRiskCaptchaCleared('分P上传前')
       await this.d.setFileToInput([task.path], 'video')
       this.onLog('分P文件已交给浏览器')
     })
@@ -448,13 +475,13 @@ export class BiliUploader {
     }
   }
 
-  /** 上传后校验分P 卡片数：混入旧草稿时立即中止，绝不能把重复视频一起投出去 */
+  /** 上传后校验分P 卡片数：本次上传被重复入队时立即中止，绝不能把重复视频一起投出去 */
   private async assertSingleTaskCard(): Promise<void> {
     const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
     if (cards.count <= 1) return
     throw new Error(
-      `页面存在 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），其中混入了 B站 本地草稿的分P。` +
-      '继续投稿会把旧视频一起投成重复分P，已中止。请到投稿页点「不用了」或手动删除旧分P 后重试'
+      `页面存在 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}）—— 本次上传被重复入队了。` +
+        '继续投稿会产出多个一模一样的视频，已中止'
     )
   }
 
@@ -633,12 +660,12 @@ export class BiliUploader {
     this.onLog('投稿前终检...')
     const problems: string[] = []
 
-    // 分P 卡片数最后一道关：B站 的旧草稿卡片是在上传之后**陆续**渲染出来的，
-    // 表单刚就绪时可能只有 1 个（所以 assertSingleTaskCard 会漏），到这里才是最终数量。
-    // 一旦 >1 就绝对不能点投稿，否则旧草稿会被一起投成重复分P（2026-12-05 真实事故）。
+    // 分P 卡片数最后一道关：正常 1 个视频 = 1 张卡片。
+    // >1 说明本次上传被重复入队（伪造 change 事件那条老路的后果），
+    // 一旦 >1 就绝对不能点投稿，否则会把同一个视频投成 N 个分P（2026-12-05 真实事故）。
     const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
     if (cards.count > 1) {
-      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），混入了旧草稿分P`)
+      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），本次上传被重复入队了`)
     }
 
     if (checkTitle) {
@@ -668,6 +695,8 @@ export class BiliUploader {
 
   /** 投稿：等按钮可用 → 真实点击 → 验证生效。不允许「点不动就跳过」 */
   private async submitStrict(): Promise<void> {
+    // 点投稿是被风控盯得最紧的一步，最容易弹验证码
+    await this.waitRiskCaptchaCleared('投稿前')
     this.onLog('准备投稿...')
 
     const btn = await this.d.waitFor(

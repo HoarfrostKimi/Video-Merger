@@ -143,6 +143,11 @@ export class Driver {
     await this.clickRect(c, opts)
   }
 
+  /** 把浏览器窗口切到前台（验证码/人工确认时需要用户看得见） */
+  async bringToFront(): Promise<void> {
+    await this.conn.send('Page.bringToFront', {}, this.sessionId).catch(() => { /* 个别内核不支持，忽略 */ })
+  }
+
   /** 把元素滚到视口中央（真实点击依赖坐标） */
   async scrollTo(selector: string): Promise<void> {
     // behavior:'instant' 覆盖页面 CSS 的 scroll-behavior:smooth ——
@@ -169,7 +174,6 @@ export class Driver {
   private async setVideoViaFileChooser(files: string[]): Promise<boolean> {
     const target = await this.eval<Rect | null>(`(() => {
       var wrap = document.querySelector('.bcc-upload-wrapper')
-      if (!wrap) return null
       function pick(root) {
         var all = root.querySelectorAll('button, [class*="btn"], [class*="upload"], [class*="drop"], div, span')
         for (var i = 0; i < all.length; i++) {
@@ -182,13 +186,25 @@ export class Driver {
         return null
       }
       // 「上传视频」按钮可能是 teleport 到 wrap 外面的，先 wrap 内再全文档
-      var best = pick(wrap) || pick(document)
-      if (!best) best = wrap
+      var best = wrap ? (pick(wrap) || pick(document)) : pick(document)
+      if (!best && wrap) best = wrap
+      if (!best) return null
       best.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
       var rr = best.getBoundingClientRect()
       return { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2), w: Math.round(rr.width), h: Math.round(rr.height), visible: rr.width > 0 && rr.height > 0 }
     })()`)
-    if (!target || !target.visible) return false
+
+    // 分P 场景：B站 把整个 .video-entrance 设成 display:none，上传区 0x0，无处可点。
+    // 此时正确入口是列表右上角的「添加视频」（.task-list-content-btn），它直接开文件选择框
+    // （2026-12-05 实测：点它 → fileChooserOpened → 设置文件 → 卡片 2 张、名字正确、无重复）。
+    // 点「添加分P」是无效的，不会展开上传区。
+    let clickTarget: Rect | null = target && target.visible ? target : null
+    if (!clickTarget) {
+      const btn = await this.call<{ ok: boolean; c?: Rect }>('findAddVideoButton')
+      if (btn.ok && btn.c) clickTarget = btn.c
+    }
+    if (!clickTarget || !clickTarget.visible) return false
+    const target2 = clickTarget
 
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
     let chooser: { backendNodeId?: number; frameId?: string } | null = null
@@ -196,11 +212,21 @@ export class Driver {
       if (!sid || sid === this.sessionId) chooser = p
     })
     try {
-      await this.clickRect(target)
+      await this.clickRect(target2)
       for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
       if (!chooser?.backendNodeId) return false
-      await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
-      return true
+      // 分P 入口的临时 input 会被 Vue 很快换掉，backendNodeId 偶发失效 —— 重试几次
+      let lastErr: Error | null = null
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
+          return true
+        } catch (err) {
+          lastErr = err as Error
+          await this.sleep(120)
+        }
+      }
+      throw lastErr ?? new Error('设置文件失败')
     } finally {
       off()
       await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: false }, this.sessionId).catch(() => { /* ignore */ })
@@ -209,26 +235,46 @@ export class Driver {
 
   async setFileToInput(files: string[], picker: 'video' | 'cover', index = 0): Promise<void> {
     if (picker === 'video') {
-      try {
-        const viaChooser = await this.setVideoViaFileChooser(files)
-        if (viaChooser) {
-          this.onLog('文件已通过 file chooser 交给浏览器（isTrusted，未进内存）')
-          return
+      // ===================== 视频只走 file chooser，绝不伪造事件 =====================
+      // 2026-12-05 受控实验（scripts/probe-dispatch-count.ts，同一个 50KB 测试视频，读 `.task` 卡片数）：
+      //   真 file chooser（浏览器派发 isTrusted 的 change） → 1 张卡片 ✅
+      //   伪造 change ×1                                  → 2 张卡片
+      //   伪造 input + change                             → 0 张（上传根本不启动）
+      //   伪造 (input+change) ×2                          → 5 张卡片
+      //   只 setFileInputFiles 不派发                      → 0 张
+      // 结论：B站 对「不可信的 change」有一层自己的兜底分支，会把同一个文件多入队一份。
+      // 这就是「一次上传变成一堆一模一样的视频」的真正原因 —— 不是草稿恢复。
+      // 所以这里彻底删掉「写 input + 伪造事件」的兜底，宁可报错也不重复上传。
+      let lastErr = ''
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          if (await this.setVideoViaFileChooser(files)) {
+            this.onLog('文件已通过 file chooser 交给浏览器（isTrusted，未进内存）')
+            return
+          }
+          lastErr = '点击上传区后未触发 file chooser'
+        } catch (err) {
+          lastErr = (err as Error).message
         }
-        this.onLog('file chooser 方式未触发，回退到直接写 input')
-      } catch (err) {
-        this.onLog(`file chooser 方式失败: ${(err as Error).message}，回退到直接写 input`)
+        this.onLog(`第 ${attempt} 次 file chooser 上传失败: ${lastErr}`)
+        if (attempt < 2) await this.sleep(600)
       }
+      throw new Error(
+        `上传视频文件失败: ${lastErr}。` +
+          '已放弃「写 input + 伪造事件」兜底 —— 那条路会把同一个视频重复入队成多个分P。' +
+          '请确认上传区可见且未被弹窗遮挡后重试'
+      )
     }
 
+    // 以下只剩封面路径（视频在上面已 return 或 throw）。
     const registered = await this.eval<boolean>(`(() => {
-      const list = ${picker === 'video' ? '[window.__biliAgentInput]' : '(window.__biliAgentCoverInputs || [])'}
+      const list = (window.__biliAgentCoverInputs || [])
       const el = list[${index}]
       if (!el || !document.body.contains(el)) return false
       window.__biliAgentTarget = el
       return true
     })()`)
-    if (!registered) throw new Error(`未登记 ${picker} file input（index=${index}）`)
+    if (!registered) throw new Error(`未登记 cover file input（index=${index}）`)
 
     // 拿 objectId
     const { result } = await this.conn.send<{ result: { objectId: string } }>(

@@ -461,10 +461,12 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /**
      * B站「本地浏览器存在 N 个未提交的视频 / 继续编辑 / 不用了」询问框。
      *
-     * 这是「一次上传出现两个视频」的真正来源：上次失败留下的草稿会被 B站 记住，
-     * 下次打开投稿页时弹框询问是否恢复。选「继续编辑」→ 旧草稿和本次上传并存，
-     * 投稿就变成多个分P 一起投；不处理的话弹框还会挡住上传，页面毫无反应。
-     * 自动化必须选「不用了」，从干净页面开始。
+     * 留着作为一道保险：如果 B站 以后真的开始在本 profile 里持久化草稿，
+     * 这个框会挡住上传入口。自动化统一选「不用了」，从干净页面开始。
+     *
+     * 注意（2026-12-05 实测纠正）：**它不是重复视频的来源**。
+     * 重新打开投稿页时卡片数是 0，也没有弹框 —— 之前那些「等待上传」的同名卡片，
+     * 是伪造 change 事件让 B站 把同一个文件多入队了几份（见 driver.setFileToInput 的注释）。
      */
     findDraftResumeDialog() {
       var text = norm(document.body.innerText || '')
@@ -485,11 +487,46 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { ok: true, present: true, text: norm(btn.textContent), c: centerOf(btn) }
     },
 
-    /** 当前页面的分P 视频卡片数量（>1 说明混入了旧草稿） */
+    /**
+     * B站 风控验证码（整页 / 弹层）。
+     *
+     * 反面教材（2026-12-05 12:43 自己踩的）：body 上的 risk-captcha-adapt-pc
+     * 只是 B站 的**样式钩子类**，正常投稿页也一直带着它。
+     * 一开始拿它当判据，结果每次都被误判成「弹验证码」，白等 10 分钟。
+     * 所以判据必须是「真的有可见的验证码面板」，或者「整页已经没有上传表单了」。
+     */
+    findRiskCaptcha() {
+      var boxes = document.querySelectorAll('[class*="risk-captcha"]:not(body), [class*="geetest_panel"], [class*="captcha-container"], iframe[src*="captcha"], iframe[src*="verify"]')
+      for (var i = 0; i < boxes.length; i++) {
+        var r = boxes[i].getBoundingClientRect()
+        if (r.width > 100 && r.height > 100) return { ok: true, kind: 'overlay' }
+      }
+      // 整页接管：既没有上传入口，也没有任何视频卡片，正文才出现验证文案
+      var noForm = !document.querySelector('.bcc-upload-wrapper input[type="file"]')
+      var noCards = document.querySelectorAll('.task').length === 0
+      if (noForm && noCards) {
+        var t = norm(document.body.innerText || '')
+        if (t.indexOf('请完成验证') >= 0 || t.indexOf('拖动滑块') >= 0 || t.indexOf('请先完成验证') >= 0) {
+          return { ok: true, kind: 'page' }
+        }
+      }
+      return { ok: false }
+    },
+
+    /**
+     * 当前页面的分P 视频卡片数量。
+     * 正常情况：1 个视频 = 1 张卡片（真 file chooser 上传时实测稳定为 1）。
+     * >1 只有一种可能：本次上传被重复入队了（伪造 change 事件那条老路），
+     * 继续投稿就会产出 N 个一模一样的视频 —— 必须中止。
+     */
     countTaskCards() {
       var cards = document.querySelectorAll('.task')
       var texts = []
-      for (var i = 0; i < cards.length && i < 10; i++) texts.push(norm(cards[i].textContent).slice(0, 40))
+      for (var i = 0; i < cards.length && i < 10; i++) {
+        var name = (cards[i].getAttribute && cards[i].getAttribute('title')) || ''
+        var t = norm(cards[i].textContent)
+        texts.push((name || t).slice(0, 40))
+      }
       return { count: cards.length, texts: texts }
     },
 
@@ -821,6 +858,27 @@ export const PAGE_AGENT_SOURCE = String.raw`
             return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
           }
         }
+      }
+      return { ok: false }
+    },
+
+    /**
+     * 分P 的真正入口：任务列表右上角的「添加视频」按钮（.task-list-content-btn）。
+     *
+     * 2026-12-05 实测：进入分P 编辑态后 B站 把整个 .video-entrance 设成 display:none，
+     * 上传区 0x0（960x425 → 0x0），怎么点都点不到。
+     * 点「添加分P」也不会展开它。而「添加视频」**直接弹文件选择框**
+     * （fileChooserOpened → backendNodeId 设文件 → 新卡片 1 张，名字正确、无重复）。
+     */
+    findAddVideoButton() {
+      var all = document.querySelectorAll('.task-list-content-btn, button, [role="button"], div, span')
+      for (var i = 0; i < all.length; i++) {
+        var t = norm(all[i].textContent)
+        if (t !== '添加视频') continue
+        var b = toClickable(all[i])
+        if (!b || !isVisible(b)) continue
+        if (b.scrollIntoView) b.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+        return { ok: true, label: '添加视频', enabled: isBtnEnabled(b), c: centerOf(b) }
       }
       return { ok: false }
     },
