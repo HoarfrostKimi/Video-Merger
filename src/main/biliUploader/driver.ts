@@ -145,7 +145,9 @@ export class Driver {
 
   /** 把元素滚到视口中央（真实点击依赖坐标） */
   async scrollTo(selector: string): Promise<void> {
-    await this.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el) el.scrollIntoView({block:'center',inline:'center'}); return !!el })()`)
+    // behavior:'instant' 覆盖页面 CSS 的 scroll-behavior:smooth ——
+    // 平滑滚动还没结束就取 rect，坐标会落在滚动途中，真实点击必定点空（2026-12-05 踩坑）
+    await this.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el) el.scrollIntoView({block:'center',inline:'center',behavior:'instant'}); return !!el })()`)
   }
 
   /**
@@ -155,7 +157,70 @@ export class Driver {
    *   - 不受下载失败影响
    *   - 不需要 30 分钟过期清理
    */
+  /**
+   * 视频文件注入的首选路径：拦截 file chooser + 真实点击上传区。
+   *
+   * 为什么不用「DOM.setFileInputFiles + 手动派发 Event」作为主路径：
+   *   伪造的 change 事件 isTrusted=false，B站 上传组件会时灵时不灵
+   *   （2026-12-05 复现：同样代码有时出表单、有时完全没反应，input.files 有值但页面不动）。
+   *   拦截 file chooser 后，通过 backendNodeId 设置文件是 Chrome 认可的「用户选了文件」，
+   *   change 事件由浏览器自己派发（isTrusted=true），稳定且更接近真人。
+   */
+  private async setVideoViaFileChooser(files: string[]): Promise<boolean> {
+    const target = await this.eval<Rect | null>(`(() => {
+      var wrap = document.querySelector('.bcc-upload-wrapper')
+      if (!wrap) return null
+      function pick(root) {
+        var all = root.querySelectorAll('button, [class*="btn"], [class*="upload"], [class*="drop"], div, span')
+        for (var i = 0; i < all.length; i++) {
+          var t = (all[i].textContent || '').replace(/\\s+/g, '')
+          if (t !== '上传视频' && t !== '点击上传') continue
+          var r = all[i].getBoundingClientRect()
+          if (r.width <= 0 || r.height <= 0) continue
+          return all[i]
+        }
+        return null
+      }
+      // 「上传视频」按钮可能是 teleport 到 wrap 外面的，先 wrap 内再全文档
+      var best = pick(wrap) || pick(document)
+      if (!best) best = wrap
+      best.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      var rr = best.getBoundingClientRect()
+      return { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2), w: Math.round(rr.width), h: Math.round(rr.height), visible: rr.width > 0 && rr.height > 0 }
+    })()`)
+    if (!target || !target.visible) return false
+
+    await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
+    let chooser: { backendNodeId?: number; frameId?: string } | null = null
+    const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
+      if (!sid || sid === this.sessionId) chooser = p
+    })
+    try {
+      await this.clickRect(target)
+      for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
+      if (!chooser?.backendNodeId) return false
+      await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
+      return true
+    } finally {
+      off()
+      await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: false }, this.sessionId).catch(() => { /* ignore */ })
+    }
+  }
+
   async setFileToInput(files: string[], picker: 'video' | 'cover', index = 0): Promise<void> {
+    if (picker === 'video') {
+      try {
+        const viaChooser = await this.setVideoViaFileChooser(files)
+        if (viaChooser) {
+          this.onLog('文件已通过 file chooser 交给浏览器（isTrusted，未进内存）')
+          return
+        }
+        this.onLog('file chooser 方式未触发，回退到直接写 input')
+      } catch (err) {
+        this.onLog(`file chooser 方式失败: ${(err as Error).message}，回退到直接写 input`)
+      }
+    }
+
     const registered = await this.eval<boolean>(`(() => {
       const list = ${picker === 'video' ? '[window.__biliAgentInput]' : '(window.__biliAgentCoverInputs || [])'}
       const el = list[${index}]
@@ -190,6 +255,10 @@ export class Driver {
       'Runtime.callFunctionOn',
       {
         objectId: result.objectId,
+        // userGesture 必须为 true：B站 上传组件会检查用户激活状态，
+        // 没有用户手势时 change 事件被无视 —— 表现为 input.files 有值但页面毫无反应
+        // （2026-12-05 复现：普通派发 8s 无反应，补 userGesture 后立即出表单）。
+        userGesture: true,
         functionDeclaration: `function () {
           if (!this.files || this.files.length === 0) return { ok: false, reason: 'input.files 为空' }
           var opts = { bubbles: true, cancelable: true, composed: true }
@@ -204,6 +273,24 @@ export class Driver {
     const info = dispatched.result?.value
     if (!info?.ok) {
       throw new Error(`文件已写入但未派发事件（${info?.reason || '未知'}），B站 不会响应`)
+    }
+
+    // 关键补充：B站 上传组件会检查用户激活状态（user activation）。
+    // Runtime.callFunctionOn 的 userGesture 在部分 Chromium 版本上不生效，
+    // 表现为 input.files 有文件、事件也派发了，但页面毫无反应（不出表单、不上传）。
+    // 这里再用 Runtime.evaluate（固定 userGesture: true）对当前主 input 补派发一次：
+    // 既覆盖「节点被 Vue 替换」的情况，也保证事件带着用户手势。
+    // 重复派发 change 是无害的（同一份 FileList）。
+    const kicked = await this.eval<boolean>(`(() => {
+      var inp = document.querySelector('.bcc-upload-wrapper input[type="file"]')
+      if (!inp || !inp.files || inp.files.length === 0) return false
+      var opts = { bubbles: true, cancelable: true, composed: true }
+      inp.dispatchEvent(new Event('input', opts))
+      inp.dispatchEvent(new Event('change', opts))
+      return true
+    })()`).catch(() => false)
+    if (!kicked) {
+      this.onLog('注意: 未能对主上传入口补派发 change（可能已被 Vue 替换），继续等待页面响应')
     }
   }
 

@@ -458,7 +458,154 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { ok: true, text: norm(el.textContent) }
     },
 
+    /**
+     * B站「本地浏览器存在 N 个未提交的视频 / 继续编辑 / 不用了」询问框。
+     *
+     * 这是「一次上传出现两个视频」的真正来源：上次失败留下的草稿会被 B站 记住，
+     * 下次打开投稿页时弹框询问是否恢复。选「继续编辑」→ 旧草稿和本次上传并存，
+     * 投稿就变成多个分P 一起投；不处理的话弹框还会挡住上传，页面毫无反应。
+     * 自动化必须选「不用了」，从干净页面开始。
+     */
+    findDraftResumeDialog() {
+      var text = norm(document.body.innerText || '')
+      var hasPrompt = text.indexOf('未提交的视频') >= 0
+      if (!hasPrompt) return { ok: false, present: false }
+      var el = findExactText('不用了')
+      if (!el) {
+        // 兜底：按钮文案可能在「不用了」前后带了空格/括号
+        var all = document.querySelectorAll('button, .bcc-button, [class*="btn"], [role="button"]')
+        for (var i = 0; i < all.length; i++) {
+          var t = norm(all[i].textContent)
+          if (t && t.length <= 6 && /不用了|放弃|不恢复|新建/.test(t)) { el = all[i]; break }
+        }
+      }
+      if (!el) return { ok: false, present: true, reason: '有草稿提示但未找到「不用了」按钮' }
+      var btn = toClickable(el)
+      if (btn.scrollIntoView) btn.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      return { ok: true, present: true, text: norm(btn.textContent), c: centerOf(btn) }
+    },
+
     // ---------- 可见范围 ----------
+    /**
+     * 「更多设置」折叠区的展开按钮。
+     * B站 新版投稿页把可见范围 / 定时发布 / 水印 全部收进 div.setting，
+     * 默认 display:none。不展开的话 querySelector 能拿到节点，但 rect 全是 0x0，
+     * 真实鼠标点击必然报「点击目标不可见」（2026-12-05 实测踩坑）。
+     * 展开按钮是 .setting 前一个 .title 里的 .label（文案「更多设置（含声明与权益…）」）。
+     */
+    findMoreSettingsToggle() {
+      var setting = document.querySelector('.setting')
+      if (setting) {
+        var st = window.getComputedStyle(setting)
+        if (st.display !== 'none' && st.visibility !== 'hidden') {
+          return { ok: true, expanded: true }
+        }
+      }
+      var label = null
+      if (setting && setting.previousElementSibling) {
+        label = setting.previousElementSibling.querySelector('.label')
+      }
+      if (!label) {
+        // 结构改版兜底：按文案找（「更多设置」后面还会跟一段说明，不能用精确匹配）
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+        var node
+        while ((node = walker.nextNode())) {
+          var t = norm(node.nodeValue)
+          if (!t || t.indexOf('更多设置') === -1) continue
+          var el = node.parentElement
+          if (!el || isSelfPanel(el)) continue
+          label = el
+          break
+        }
+      }
+      if (!label) return { ok: false, expanded: false, reason: '未找到「更多设置」展开按钮' }
+      // 真实点击用视口坐标，必须先滚进视口
+      if (label.scrollIntoView) label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      return { ok: true, expanded: false, text: norm(label.textContent).slice(0, 12), c: centerOf(label) }
+    },
+
+    /**
+     * 直接对「更多设置」标签派发完整鼠标事件序列（不依赖坐标）。
+     * 为什么不用真实鼠标点击：见 clickVisibility 的说明。
+     */
+    clickMoreSettingsToggle() {
+      var setting = document.querySelector('.setting')
+      if (setting) {
+        var st = window.getComputedStyle(setting)
+        if (st.display !== 'none' && st.visibility !== 'hidden') return { ok: true, expanded: true }
+      }
+      var label = null
+      if (setting && setting.previousElementSibling) {
+        label = setting.previousElementSibling.querySelector('.label')
+      }
+      if (!label) {
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+        var node
+        while ((node = walker.nextNode())) {
+          var t = norm(node.nodeValue)
+          if (!t || t.indexOf('更多设置') === -1) continue
+          var el = node.parentElement
+          if (!el || isSelfPanel(el)) continue
+          label = el
+          break
+        }
+      }
+      if (!label) return { ok: false, reason: '未找到「更多设置」展开按钮' }
+      var r = label.getBoundingClientRect()
+      var opts = {
+        bubbles: true, cancelable: true, view: window, composed: true,
+        clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2),
+      }
+      var pOpts = { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+      try { label.dispatchEvent(new PointerEvent('pointerdown', pOpts)) } catch (e) { /* ignore */ }
+      label.dispatchEvent(new MouseEvent('mousedown', opts))
+      try { label.dispatchEvent(new PointerEvent('pointerup', pOpts)) } catch (e) { /* ignore */ }
+      label.dispatchEvent(new MouseEvent('mouseup', opts))
+      label.dispatchEvent(new MouseEvent('click', opts))
+      return { ok: true, expanded: false }
+    },
+
+    /**
+     * 直接对可见范围 radio 派发完整鼠标事件序列（不依赖坐标）。
+     *
+     * 为什么不用真实鼠标：可见范围在页面底部，「更多设置」展开后页面高度/滚动位置会变，
+     * 探针取到的坐标和真正落点经常差几十像素，真实点击会点空 ——
+     * 2026-12-05 实测：同一份代码时而生效、时而完全不响应，靠 sleep 猜滚动延迟治不了。
+     * DOM 事件直接派发到组件根节点，Vue 的监听器照样收到，与创作声明下拉同一套解法。
+     */
+    clickVisibility(text) {
+      var target = norm(text || '仅自己可见')
+      var spans = document.querySelectorAll('.check-radio-v2-name')
+      var container = null
+      for (var i = 0; i < spans.length; i++) {
+        if (norm(spans[i].textContent) !== target) continue
+        container = spans[i].closest('.check-radio-v2-container')
+        if (container) break
+      }
+      if (!container) {
+        var all = document.querySelectorAll('div, span, label')
+        for (var j = 0; j < all.length; j++) {
+          if (norm(directTextOf(all[j])) !== target) continue
+          container = all[j].closest('.check-radio-v2-container') || all[j].parentElement
+          if (container) break
+        }
+      }
+      if (!container) return { ok: false, reason: '未找到可见范围「' + target + '」' }
+      var rr = container.getBoundingClientRect()
+      if (rr.width <= 0 || rr.height <= 0) return { ok: false, hidden: true, reason: '可见范围在折叠区（先展开「更多设置」）' }
+      var opts = {
+        bubbles: true, cancelable: true, view: window, composed: true,
+        clientX: Math.round(rr.left + rr.width / 2), clientY: Math.round(rr.top + rr.height / 2),
+      }
+      var pOpts = { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+      try { container.dispatchEvent(new PointerEvent('pointerdown', pOpts)) } catch (e) { /* ignore */ }
+      container.dispatchEvent(new MouseEvent('mousedown', opts))
+      try { container.dispatchEvent(new PointerEvent('pointerup', pOpts)) } catch (e) { /* ignore */ }
+      container.dispatchEvent(new MouseEvent('mouseup', opts))
+      container.dispatchEvent(new MouseEvent('click', opts))
+      return { ok: true }
+    },
+
     findVisibility(text) {
       var target = norm(text || '仅自己可见')
       var spans = document.querySelectorAll('.check-radio-v2-name')
@@ -467,8 +614,20 @@ export const PAGE_AGENT_SOURCE = String.raw`
         var container = spans[i].closest('.check-radio-v2-container')
         if (!container) continue
         var box = container.querySelector('.check-radio-v2-box')
-        var active = container.classList.contains('active') || container.classList.contains('checked') ||
-          (box && box.classList.contains('checked'))
+        // 注意：选中态类名是 check-radio-v2-box-checked，不是独立的 checked 类。
+        // 旧写法 classList.contains('checked') 永远 false —— 点击明明生效也会被判「未选中」
+        // （2026-12-05 实测：box 已带 -checked，流程却报点击后未生效）。
+        var boxCls = box ? (box.className || '').toString() : ''
+        var active = container.classList.contains('active') ||
+          container.classList.contains('checked') ||
+          /(^|[\s-])checked(\s|$)|box-checked/.test(boxCls)
+        // 命中 ≠ 可点：整块藏在「更多设置」里时 rect 是 0x0。
+        // 这里明确区分「没找到」和「找到了但没展开」，避免 Node 侧报含糊的「点击目标不可见」。
+        var rect = container.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) {
+          return { ok: false, hidden: true, reason: '可见范围区域在折叠区（未展开「更多设置」）' }
+        }
+        if (container.scrollIntoView) container.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
         return { ok: true, active: !!active, c: centerOf(container) }
       }
       // 兜底：直接文本节点匹配
@@ -477,8 +636,13 @@ export const PAGE_AGENT_SOURCE = String.raw`
         if (norm(directTextOf(all[j])) !== target) continue
         var clickable = all[j].closest('.check-radio-v2-container') || all[j].parentElement
         if (!clickable) continue
-        var cls = (clickable.className || '').toString()
+        var cls = (clickable.className || '').toString() + ' ' + ((clickable.querySelector('.check-radio-v2-box') || {}).className || '')
         var act = /active|checked/.test(cls)
+        var r2 = clickable.getBoundingClientRect()
+        if (r2.width <= 0 || r2.height <= 0) {
+          return { ok: false, hidden: true, reason: '可见范围区域在折叠区（未展开「更多设置」）' }
+        }
+        if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
         return { ok: true, active: act, c: centerOf(clickable), fallback: true }
       }
       return { ok: false }
@@ -622,7 +786,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 滚动到指定坐标附近（确保目标在视口内，真实鼠标点击才命中） */
     scrollIntoView(selector) {
       var el = document.querySelector(selector)
-      if (el) el.scrollIntoView({ block: 'center', inline: 'center' })
+      if (el) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
       return { ok: !!el }
     },
 

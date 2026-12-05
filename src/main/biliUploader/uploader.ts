@@ -67,6 +67,7 @@ export const TIMEOUTS = {
   declarationOpen: 8000,
   declarationApply: 6000,
   visibilityApply: 5000,
+  settingsExpand: 6000,    // 展开「更多设置」折叠区
   coverDialog: 20000,
   coverInput: 10000,
   coverUploaded: 20000,
@@ -189,6 +190,8 @@ export class BiliUploader {
     // Step 1: 上传文件
     await this.step('上传文件', res, async () => {
       await this.d.ensureAgent()
+      // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
+      await this.dismissDraftRecovery()
       const input = await this.d.waitForOrThrow(
         async () => {
           const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
@@ -412,15 +415,65 @@ export class BiliUploader {
     )
   }
 
-  /** 可见范围：点容器 → 读回 active 状态。失败即中止（隐私相关，绝不静默跳过） */
+  /**
+   * 关闭「本地浏览器存在 N 个未提交的视频」询问框，选「不用了」。
+   * 不处理会导致：旧草稿与本次上传并存（投稿变多分P）+ 弹框挡住上传。
+   */
+  private async dismissDraftRecovery(): Promise<void> {
+    const dlg = await this.d.call<{ ok: boolean; present?: boolean; reason?: string; text?: string; c?: Rect }>('findDraftResumeDialog')
+    if (!dlg.present) return
+    if (!dlg.ok) {
+      this.onLog(`检测到草稿恢复提示，但无法点击「不用了」（${dlg.reason || '未知'}）`)
+      return
+    }
+    this.onLog(`检测到上次未提交的草稿，选择「${dlg.text}」从干净页面开始`)
+    await this.d.clickAt(dlg.c, { delayMs: 60 })
+    await this.d.waitFor(
+      async () => {
+        const r = await this.d.call<{ present: boolean }>('findDraftResumeDialog')
+        return r.present ? null : r
+      },
+      { timeoutMs: 5000, intervalMs: 250 }
+    )
+    this.onLog('草稿提示已关闭')
+  }
+
+  /**
+   * 展开「更多设置」折叠区。
+   * B站 新版投稿页把「可见范围 / 定时发布 / 水印」全收进 div.setting，默认 display:none。
+   * 不展开时 querySelector 能拿到节点但 rect 是 0x0，真实点击必然报「点击目标不可见」。
+   */
+  private async expandMoreSettings(): Promise<void> {
+    const state = await this.d.call<{ ok: boolean; expanded?: boolean; reason?: string }>('findMoreSettingsToggle')
+    if (!state.ok) throw new Error(state.reason || '未找到「更多设置」展开按钮')
+    if (state.expanded) return
+
+    this.onLog('展开「更多设置」...')
+    const clicked = await this.d.call<{ ok: boolean; expanded?: boolean; reason?: string }>('clickMoreSettingsToggle')
+    if (!clicked.ok) throw new Error(clicked.reason || '「更多设置」点击失败')
+
+    const ok = await this.d.waitFor(
+      async () => {
+        const r = await this.d.call<{ ok: boolean; expanded?: boolean }>('findMoreSettingsToggle')
+        return r.ok && r.expanded ? r : null
+      },
+      { timeoutMs: TIMEOUTS.settingsExpand, intervalMs: 250 }
+    )
+    if (!ok) throw new Error('「更多设置」展开失败，可见范围无法操作')
+    this.onLog('「更多设置」已展开')
+  }
+
+  /** 可见范围：展开更多设置 → 点容器 → 读回 active 状态。失败即中止（隐私相关，绝不静默跳过） */
   private async setVisibilityStrict(): Promise<void> {
     const text = this.opts.visibility
     this.onLog(`设置可见范围为「${text}」...`)
 
-    const before = await this.d.call<{ ok: boolean; active?: boolean; c?: Rect }>('findVisibility', text)
+    await this.expandMoreSettings()
+
+    const before = await this.d.call<{ ok: boolean; active?: boolean; hidden?: boolean; reason?: string; c?: Rect }>('findVisibility', text)
     if (!before.ok) {
       throw new Error(
-        `未找到可见范围「${text}」。可选值: ${VISIBILITY_OPTIONS.join(' / ')}。` +
+        `未找到可见范围「${text}」${before.hidden ? '（区域仍在折叠状态）' : ''}。可选值: ${VISIBILITY_OPTIONS.join(' / ')}。` +
         '旧方案此时会静默跳过 —— 稿件可能意外变为「公开可见」，因此这里必须中止'
       )
     }
@@ -429,7 +482,10 @@ export class BiliUploader {
       return
     }
 
-    await this.d.clickAt(before.c, { delayMs: 50 })
+    // 用 DOM 事件序列而不是真实坐标点击：可见范围在页面底部，展开「更多设置」后
+    // 页面高度变化会让坐标偏移几十像素，真实点击时灵时不灵（2026-12-05 实测）。
+    const clicked = await this.d.call<{ ok: boolean; hidden?: boolean; reason?: string }>('clickVisibility', text)
+    if (!clicked.ok) throw new Error(clicked.reason || `点击可见范围「${text}」失败`)
 
     const ok = await this.d.waitFor(
       async () => {

@@ -173,6 +173,47 @@ describe('pageAgent 源码完整性', () => {
     expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf("'Runtime.callFunctionOn'"))
   })
 
+  it('可见范围必须先展开「更多设置」，且选中判据认 box-checked', () => {
+    // B站 新版把可见范围收进 div.setting（默认 display:none），不展开 rect 全是 0x0，
+    // 真实点击必然报「点击目标不可见」。另外选中态类名是 check-radio-v2-box-checked，
+    // 用 classList.contains('checked') 永远读成未选中（2026-12-05 两次实测踩坑）。
+    expect(PAGE_AGENT_SOURCE).toContain('findMoreSettingsToggle')
+    expect(PAGE_AGENT_SOURCE).toContain('clickMoreSettingsToggle')
+    expect(PAGE_AGENT_SOURCE).toContain('clickVisibility')
+    expect(PAGE_AGENT_SOURCE).toContain('box-checked')
+    // 不能只认容器上的独立 checked 类（选中态实际落在 box 的 -checked 上）
+    expect(PAGE_AGENT_SOURCE).toMatch(/box-checked\/\.test\(boxCls\)/)
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('expandMoreSettings')
+    expect(up).toContain("'clickVisibility'")
+  })
+
+  it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
+    expect(PAGE_AGENT_SOURCE).toContain('findDraftResumeDialog')
+    expect(PAGE_AGENT_SOURCE).toContain('未提交的视频')
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('dismissDraftRecovery')
+    // 必须在设置文件之前调用
+    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+  })
+
+  it('视频上传走 file chooser 拦截（isTrusted），旧路径仅作兜底', () => {
+    // 伪造 Event 的 isTrusted=false，B站 上传时灵时不灵；
+    // 拦截 file chooser + backendNodeId 设置文件才是浏览器认可的用户选文件。
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('Page.setInterceptFileChooserDialog')
+    expect(drv).toContain('Page.fileChooserOpened')
+    expect(drv).toContain('backendNodeId')
+    expect(drv).toContain('setVideoViaFileChooser')
+    // 调用点必须在「直接写 input」分支之前
+    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeGreaterThan(0)
+    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(drv.indexOf('const registered = await this.eval'))
+  })
+
+  it('滚动定位统一用 behavior:instant（页面有 smooth 滚动，否则坐标会偏）', () => {
+    expect(PAGE_AGENT_SOURCE).toContain("behavior: 'instant'")
+  })
+
   it('创作声明成功判据只看显示值，不看菜单是否收起', () => {
     // bcc-select 选项常驻 DOM（h=0 也算命中），菜单收起后 findDeclarationOption 仍返回 ok。
     // 2026-12-05 11:09 真实投稿：显示已是「内容无需标注」、菜单已收起，却被判失败连点三次。
