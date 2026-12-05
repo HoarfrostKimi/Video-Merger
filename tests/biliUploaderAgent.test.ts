@@ -283,8 +283,11 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('waitAllUploadsDone')
     expect(up).toContain('cp.settled')
-    // 每个 P 加完都要等它传完（B站 串行上传，后面的卡会一直「排队」）
-    expect(up).toContain('await this.waitCardUploaded(nth)')
+    // 2026-12-05 改：加 P 时**不再**阻塞等它传完（B站 串行上传，后面的卡会一直「排队」，
+    // 等下去表单就一直空着，用户反馈「没有帮我完成表单」）。
+    // 改为：表单先填好 → 所有 P 加完 → 统一等一次上传完成。
+    expect(up).not.toContain('await this.waitCardUploaded(nth)')
+    expect(up).toContain("await this.step('等待上传完成'")
     // 投稿前再等一次：没传完就点投稿会让页面进「等待自动提交」态
     expect(up).toContain("await this.waitAllUploadsDone('投稿前')")
     // 进度必须打进日志（含卡片状态 / 百分比），不能只有计数

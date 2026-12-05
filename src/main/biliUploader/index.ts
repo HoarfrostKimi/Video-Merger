@@ -113,7 +113,7 @@ export async function runBiliUpload(
     })
   }
 
-  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL)
+  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL, onLog)
   const driver = new Driver(conn, sessionId, onLog)
 
   try {

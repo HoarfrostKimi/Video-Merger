@@ -97,19 +97,62 @@ describe('driver.waitFor 遇到断连必须立刻失败（2026-12-05 卡死事�
   })
 })
 
-describe('openUploadPage 保底标签页（防止 Chrome 最后一个标签被关就退出）', () => {
+describe('openUploadPage 只开一个投稿页（用户明确不要多开页面）', () => {
   const src = readFileSync(resolve(__dirname, '../src/main/biliUploader/browser.ts'), 'utf8')
 
   it('先建新标签、再关旧投稿页标签', () => {
-    const firstCreate = src.indexOf("Target.createTarget")
+    const firstCreate = src.indexOf('Target.createTarget')
     const closeLoop = src.indexOf('Target.closeTarget')
     expect(firstCreate).toBeGreaterThan(-1)
     expect(closeLoop).toBeGreaterThan(firstCreate)
   })
 
-  it('除投稿页外还额外建一个 about:blank 保底标签', () => {
+  it('只建一个标签，不再多开 about:blank 保底标签', () => {
     const matches = src.match(/Target\.createTarget/g) || []
-    expect(matches.length).toBeGreaterThanOrEqual(2)
+    expect(matches.length).toBe(1)
+  })
+
+  it('改用 background_mode 让浏览器「标签全关也不退出」', () => {
+    expect(src).toMatch(/background_mode/)
+    expect(src).toMatch(/enableBackgroundMode/)
+  })
+
+  it('订阅标签被关 / 崩溃事件，浏览器退出前能拿到原因', () => {
+    expect(src).toMatch(/Target\.targetDestroyed/)
+    expect(src).toMatch(/Inspector\.targetCrashed/)
+    expect(src).toMatch(/Inspector\.detached/)
+  })
+})
+
+describe('表单提前填 + 事后复核（2026-12-05 用户反馈「没有帮我完成表单」）', () => {
+  const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf8')
+  const agent = readFileSync(resolve(__dirname, '../src/main/biliUploader/pageAgent.ts'), 'utf8')
+
+  it('标题 / 声明 / 可见范围 / 封面 都排在「添加分P」之前', () => {
+    const addPartLoop = up.indexOf("await this.step('添加分P'")
+    for (const name of ['填写标题', '创作声明', '可见范围', '设置封面']) {
+      const at = up.indexOf(`await this.step('${name}'`)
+      expect(at, `${name} 应在添加分P 之前`).toBeGreaterThan(-1)
+      expect(at, `${name} 应在添加分P 之前`).toBeLessThan(addPartLoop)
+    }
+  })
+
+  it('加完所有 P 之后有「表单复核」步骤，缺项会补填', () => {
+    const review = up.indexOf("await this.step('表单复核'")
+    const addPartLoop = up.indexOf("await this.step('添加分P'")
+    const submit = up.indexOf("await this.step('投稿'")
+    expect(review).toBeGreaterThan(addPartLoop)
+    expect(review).toBeLessThan(submit)
+    expect(up).toMatch(/ensureFormFilled/)
+  })
+
+  it('addPart 不再阻塞等这个 P 传完（统一在后面等）', () => {
+    expect(up).not.toMatch(/await this\.waitCardUploaded\(nth\)/)
+    expect(up).toMatch(/await this\.step\('等待上传完成'/)
+  })
+
+  it('页面探针提供 coverFormState（弹窗关闭后判断封面还在不在）', () => {
+    expect(agent).toMatch(/coverFormState\(\)/)
   })
 })
 

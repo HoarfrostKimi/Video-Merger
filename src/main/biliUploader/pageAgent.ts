@@ -283,6 +283,37 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { ok: true, count: n }
     },
 
+    /**
+     * 表单上的封面是否已经设置（**封面弹窗关闭之后**用）。
+     *
+     * 为什么需要它：表单改成「趁第 1 个视频还在上传就先填好」之后，
+     * 后面「添加视频」加第 2~N 个 P 会重渲染任务列表与表单，封面可能被清掉。
+     * 弹窗已经关了，coverPreviewCount / coverUploaded 都查不到，只能回到表单项上判断：
+     *   - 还写着「添加封面 / 添加主封面」→ 没设置
+     *   - 表单项里有大尺寸 img/canvas → 已设置
+     */
+    coverFormState() {
+      var all = document.querySelectorAll('div, span, label')
+      var item = null
+      for (var i = 0; i < all.length; i++) {
+        var dt = directTextOf(all[i])
+        if (dt === '封面' || dt === '*封面' || dt === '* 封面') {
+          item = all[i].closest('.el-form-item') || all[i].closest('.form-item') || all[i].parentElement
+          if (item) break
+        }
+      }
+      if (!item) return { ok: false, reason: '未找到「封面」表单项' }
+      var txt = norm(item.textContent)
+      var placeholder = txt.indexOf('添加封面') >= 0 || txt.indexOf('添加主封面') >= 0
+      var imgs = item.querySelectorAll('img, canvas')
+      var n = 0
+      for (var j = 0; j < imgs.length; j++) {
+        var r = imgs[j].getBoundingClientRect()
+        if (r.width > 60 && r.height > 40) n++
+      }
+      return { ok: true, hasImage: n > 0, count: n, placeholder: placeholder }
+    },
+
     /** 标题输入框：返回第一个可用的（优先精确 placeholder） */
     findTitleInput() {
       var precise = ['input[placeholder*="输入标题"]', 'textarea[placeholder*="输入标题"]', 'input[placeholder*="填写标题"]', 'textarea[placeholder*="填写标题"]', 'input[placeholder*="作品标题"]', 'textarea[placeholder*="作品标题"]']

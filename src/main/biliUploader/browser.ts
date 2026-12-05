@@ -8,7 +8,7 @@
 //   3. 用 --remote-debugging-port 让 App 以 CDP 接管页面
 
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { CdpConnection, fetchBrowserWsUrl, listTargets, type CdpTarget } from './cdp'
@@ -98,6 +98,34 @@ export async function isDebugPortAlive(port: number): Promise<boolean> {
 }
 
 /**
+ * 让 Chrome「关掉最后一个标签/窗口之后也不退出」（后台常驻）。
+ *
+ * 2026-12-05 事故：加完第 2 个 P 之后 Chrome 干净退出（code=0、exited_cleanly=true、无崩溃转储），
+ * 典型原因就是最后一个标签/窗口被关 —— Chrome 默认此时整体退出，CDP 一起没了。
+ * 之前用「多开一个 about:blank 保底标签」来挡，用户明确反对多开页面，所以改成这个：
+ * 写 Local State 的 `background_mode.enabled = true`（等同设置里的「关闭 Chrome 后继续运行后台应用」），
+ * 窗口全关也只缩到托盘，调试端口与 CDP 连接都还在，App 能继续跑 / 明确报错。
+ *
+ * 只改一个布尔开关，不动 cookies / 登录态；失败就静默降级（靠断连立刻报错兜底）。
+ */
+function enableBackgroundMode(userDataDir: string): boolean {
+  const file = join(userDataDir, 'Local State')
+  try {
+    if (!existsSync(userDataDir)) mkdirSync(userDataDir, { recursive: true })
+    let state: Record<string, any> = {}
+    if (existsSync(file)) {
+      try { state = JSON.parse(readFileSync(file, 'utf8')) || {} } catch { state = {} }
+    }
+    if (state.background_mode?.enabled === true) return true
+    state.background_mode = { ...(state.background_mode || {}), enabled: true }
+    writeFileSync(file, JSON.stringify(state))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 启动（或复用）一个带调试端口的浏览器实例。
  * 注意：Chrome/Edge 同一 user-data-dir 只能有一个实例在跑。
  * 如果用户的浏览器已经开着且不是调试模式，这里会启动失败 —— 需提示用户先关掉浏览器，
@@ -119,10 +147,16 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
   const userDataDir = opts.userDataDir || detected.userDataDir
   const profileDirectory = opts.profileDirectory || 'Default'
 
+  // 关键：不让「最后一个标签被关」把整个浏览器带走（不需要多开一个页面）
+  enableBackgroundMode(userDataDir)
+
   const args = [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${userDataDir}`,
     `--profile-directory=${profileDirectory}`,
+    // 打开 Chrome 自己的日志，浏览器异常退出时能查到原因（写到 <userDataDir>/chrome_debug.log）
+    '--enable-logging',
+    `--log-file=${join(userDataDir, 'chrome_debug.log')}`,
     ...ANTI_THROTTLE_FLAGS,
     opts.startUrl || 'about:blank',
   ]
@@ -159,10 +193,27 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
 /** 建立 CDP 连接并打开/复用一个投稿页 target */
 export async function openUploadPage(
   port: number,
-  url: string
+  url: string,
+  onLog: (msg: string) => void = () => {}
 ): Promise<{ conn: CdpConnection; sessionId: string; targetId: string }> {
   const wsUrl = await fetchBrowserWsUrl(port)
   const conn = await CdpConnection.connect(wsUrl)
+
+  // 诊断：记录「哪个标签被关 / 崩溃」，浏览器整体退出前能看出是谁动的手
+  // （2026-12-05 两次事故都是加完第 2 个 P 后 Chrome 干净退出，一直没拿到原因）
+  await conn.send('Target.setDiscoverTargets', { discover: true }).catch(() => { /* 不支持就少一条诊断 */ })
+  const known = new Map<string, string>()
+  conn.on('Target.targetCreated', (p: any) => {
+    const t = p?.targetInfo
+    if (t?.targetId) known.set(t.targetId, `${t.type} ${t.url || ''}`.slice(0, 120))
+  })
+  conn.on('Target.targetDestroyed', (p: any) => {
+    const id = p?.targetId
+    if (!id) return
+    onLog(`⚠ 标签被关闭: ${known.get(id) || id}`)
+  })
+  conn.on('Inspector.targetCrashed', () => onLog('⚠ 投稿页崩溃（Inspector.targetCrashed）'))
+  conn.on('Inspector.detached', (p: any) => onLog(`⚠ 会话被剥离（Inspector.detached: ${p?.reason || '未知'}）`))
 
   // 每次都开**新标签**，并关掉所有旧投稿页标签。
   //
@@ -171,15 +222,13 @@ export async function openUploadPage(
   // 只有全新的标签页才是真正的 0 卡片 —— 实测新标签恒为 0。
   // 顺带解决「同时存在两个投稿页」：旧标签全部关掉，CDP 只会接管自己新建的那个。
   //
-  // ⚠ 顺序与保底标签（2026-12-05 事故后加）：
-  //   1) **先建新标签，再关旧标签** —— 先关后建会有一瞬间页面数为 0，
-  //      Chrome 在最后一个标签被关时会直接退出（干净退出，profile 里 exited_cleanly=true），
-  //      CDP 连接随之消失，App 侧表现为「上传永远无法完成」。
-  //   2) 额外常驻一个 about:blank 保底标签：即使投稿页被 B站 自己 window.close() 掉，
-  //      浏览器也不会整体退出，App 还能感知到「页面没了」并明确报错，而不是静默卡死。
+  // ⚠ 顺序（2026-12-05 事故后改）：**先建新标签，再关旧标签** —— 先关后建会有一瞬间页面数为 0，
+  // Chrome 在最后一个标签被关时会直接退出（干净退出，profile 里 exited_cleanly=true），
+  // CDP 连接随之消失，App 侧表现为「上传永远无法完成」。
+  // 不再多开一个保底标签（用户明确不接受多一个页面）：改为 launchBrowser 里打开
+  // background_mode，窗口/标签全关也只缩到托盘，浏览器不会整体退出。
   const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
   const targetId = created.targetId
-  await conn.send('Target.createTarget', { url: 'about:blank' }).catch(() => { /* 建不了保底标签也不致命 */ })
 
   let targets: CdpTarget[] = []
   try { targets = await listTargets(port) } catch { /* 忽略，直接用刚建好的新标签 */ }

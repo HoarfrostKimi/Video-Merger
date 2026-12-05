@@ -248,7 +248,30 @@ export class BiliUploader {
       await this.assertCardCount(1, '上传第 1 个视频后')
     })
 
-    // Step 3: 第 2~N 个视频：同一个稿件里「添加视频」逐个加 P
+    // Step 3: 表单**提前填**（趁第 1 个视频还在上传）
+    //
+    // 2026-12-05 用户反馈：「投稿后你没有帮我完成表单啊」—— 旧顺序是等所有 P 都传完才填表，
+    // 483MB + 1GB 的视频要传十几分钟，这期间表单一直是空的，看着像没干活。
+    // 现在第 1 个视频的表单一出现就把标题 / 声明 / 可见范围 / 封面全部填好。
+    // 「添加视频」重渲染可能把表单冲掉，所以 Step 6 会**复核 + 补填**。
+    await this.step('填写标题', r0, async () => {
+      await this.setTitleStrict(r0.title)
+    })
+
+    await this.step('创作声明', r0, async () => {
+      await this.setDeclarationStrict()
+    })
+
+    await this.step('可见范围', r0, async () => {
+      await this.setVisibilityStrict()
+    })
+
+    let frames: FrameResult | null = null
+    await this.step('设置封面', r0, async () => {
+      frames = await this.setCoverStrict(first.path, r0.name)
+    })
+
+    // Step 4: 第 2~N 个视频：同一个稿件里「添加视频」逐个加 P（只等卡片出现，不等传完）
     for (let i = 1; i < tasks.length; i++) {
       const res = results[i]
       this.onLog('')
@@ -258,39 +281,75 @@ export class BiliUploader {
       })
     }
 
-    // Step 4: 标题（稿件级）
-    await this.step('填写标题', r0, async () => {
-      await this.setTitleStrict(r0.title)
+    // Step 5: 等所有 P 都传完（B站 分P 是串行上传的，后面的会一直「等待上传」）
+    await this.step('等待上传完成', r0, async () => {
+      await this.waitAllUploadsDone('投稿前')
     })
 
-    // Step 5: 创作声明
-    await this.step('创作声明', r0, async () => {
-      await this.setDeclarationStrict()
+    // Step 6: 表单复核 + 补填（「添加视频」重渲染可能把前面填的东西冲掉）
+    await this.step('表单复核', r0, async () => {
+      frames = await this.ensureFormFilled(r0.title, first.path, r0.name, frames)
     })
 
-    // Step 6: 可见范围
-    await this.step('可见范围', r0, async () => {
-      await this.setVisibilityStrict()
-    })
-
-    // Step 7: 封面（稿件级，4:3 与 16:9 各传一张）
-    let frames: FrameResult | null = null
-    await this.step('设置封面', r0, async () => {
-      frames = await this.setCoverStrict(first.path, r0.name)
-    })
-
-    // Step 8: 终检 —— 卡片数必须正好等于视频数
+    // Step 7: 终检 —— 卡片数必须正好等于视频数
     await this.step('终检', r0, async () => {
       await this.assertCardCount(tasks.length, '投稿前')
       await this.verifyBeforeSubmit(r0.title, tasks.length)
     })
 
-    // Step 9: 投稿（一次，投出 1 个稿件 N 个 P）
+    // Step 8: 投稿（一次，投出 1 个稿件 N 个 P）
     await this.step('投稿', r0, async () => {
       await this.submitStrict()
     })
 
     cleanupFrames(frames?.ratio43, frames?.ratio169)
+  }
+
+  /**
+   * 加完所有 P 之后复核表单，缺哪项补哪项。
+   *
+   * 「添加视频」会重渲染任务列表和表单，标题 / 声明 / 可见范围 / 封面都可能被清掉
+   * （2026-12-05 之前就是因为这个才把填表放到最后）。现在改成提前填 + 事后复核，
+   * 既让用户马上看到表单被填好，又不会因为重渲染漏项。
+   */
+  private async ensureFormFilled(
+    expectedTitle: string,
+    videoPath: string,
+    name: string,
+    frames: FrameResult | null
+  ): Promise<FrameResult | null> {
+    let out = frames
+
+    const t = await this.d.call<{ ok: boolean; value: string }>('readTitle')
+    if (!t.ok || t.value.trim() !== expectedTitle.trim()) {
+      this.onLog(`表单复核：标题被重置（当前「${t.value || '(空)'}」）→ 重新填写`)
+      await this.setTitleStrict(expectedTitle)
+    }
+
+    const decl = await this.d.call<{ ok: boolean; value: string }>('readDeclaration')
+    if (!decl.ok) {
+      this.onLog(`表单复核：创作声明被重置（当前「${decl.value || '(空)'}」）→ 重新设置`)
+      await this.setDeclarationStrict()
+    }
+
+    const vis = await this.d.call<{ ok: boolean; active?: boolean }>('findVisibility', this.opts.visibility)
+    if (!vis.ok || !vis.active) {
+      this.onLog('表单复核：可见范围被重置 → 重新设置')
+      await this.setVisibilityStrict()
+    }
+
+    const cov = await this.d.call<{ ok: boolean; hasImage?: boolean; placeholder?: boolean; reason?: string }>('coverFormState')
+    if (cov.ok && !cov.hasImage) {
+      this.onLog('表单复核：封面被清空 → 重新上传封面')
+      if (out) cleanupFrames(out.ratio43, out.ratio169)
+      out = await this.setCoverStrict(videoPath, name)
+    } else if (!cov.ok) {
+      this.onLog(`表单复核：封面状态查不到（${cov.reason || '未知'}），跳过封面复核`)
+    } else {
+      this.onLog('表单复核：标题 / 声明 / 可见范围 / 封面都还在')
+    }
+
+    return out
   }
 
   /**
@@ -318,8 +377,9 @@ export class BiliUploader {
       }
     )
     this.onLog(`第 ${nth} 个 P 的卡片已出现（当前 ${after.count} 张: ${after.texts.join(' / ')}）`)
-    // 这一个 P 也必须传完，否则投稿时 B站 会拦「还有视频未上传完成」
-    await this.waitCardUploaded(nth)
+    // 不在这里等它传完：B站 分P 是串行上传的，第 2 个 P 加进去后一直「等待上传」，
+    // 要等第 1 个传完才开始。统一放到所有 P 都加完之后的「等待上传完成」一步，
+    // 这样表单能先填好，用户不用盯着空表单干等十几分钟。
   }
 
   /**
