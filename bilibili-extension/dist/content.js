@@ -2003,7 +2003,7 @@
       urlParams.delete("autoFiles");
       const newSearch = urlParams.toString();
       history.replaceState(null, "", location.pathname + (newSearch ? "?" + newSearch : "") + location.hash);
-      const fileUrls = autoFilesParam.split(",").map((u) => decodeURIComponent(u.trim())).filter(Boolean);
+      const fileUrls = autoFilesParam.split(",").map((u) => u.trim()).filter(Boolean);
       if (fileUrls.length > 0) {
         console.log("[B站投稿助手] 检测到自动上传参数，文件数:", fileUrls.length);
         const serverBaseUrl = fileUrls[0].split("?")[0];

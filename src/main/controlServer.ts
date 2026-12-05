@@ -300,6 +300,47 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
+/**
+ * 发起投稿：重置完成状态 → 注册文件到本地文件服务器 → 打开 B站投稿页。
+ *
+ * 由 /api/upload 与「合并投稿」（/api/merge/batch 带 autoUpload）共用。
+ * 关键点：这一步跑在主进程里，不依赖手机端那条 HTTP 连接是否还活着。
+ */
+async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; error?: string }> {
+  if (!registerFileForServeFn) {
+    return { ok: false, error: '投稿服务未就绪' }
+  }
+
+  // 重置投稿完成状态（新一轮投稿开始）
+  if (resetUploadDoneFn) resetUploadDoneFn()
+  appStatus = 'uploading'; appStatusSince = Date.now()
+  // 记录投稿文件名（展示用手机端）
+  uploadFileNames = filePaths.map((f) => basename(f))
+
+  try {
+    const fileUrls: string[] = []
+    for (const fp of filePaths) {
+      const url = await registerFileForServeFn(fp)
+      fileUrls.push(url)
+    }
+
+    // 打开B站投稿页
+    let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
+    bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
+    if (!openExternalFn) {
+      appStatus = 'idle'; appStatusSince = Date.now()
+      uploadFileNames = []
+      return { ok: false, error: '未注册打开浏览器回调，投稿页未打开' }
+    }
+    openExternalFn(bilibiliUrl)
+    return { ok: true }
+  } catch (e: unknown) {
+    appStatus = 'idle'; appStatusSince = Date.now()
+    uploadFileNames = []
+    return { ok: false, error: '注册待投稿文件失败：' + String(e) }
+  }
+}
+
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost')
   const path = url.pathname
@@ -927,27 +968,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         return
       }
 
-      // 重置投稿完成状态（新一轮投稿开始）
-      if (resetUploadDoneFn) resetUploadDoneFn()
-
-      appStatus = 'uploading'; appStatusSince = Date.now()
-      // 记录投稿文件名（展示用手机端）
-      uploadFileNames = filePaths.map((f) => basename(f))
-
-      // 注册文件到本地服务器
-      if (registerFileForServeFn) {
-        const fileUrls: string[] = []
-        for (const fp of filePaths) {
-          const url = await registerFileForServeFn(fp)
-          fileUrls.push(url)
-        }
-
-        // 打开B站投稿页
-        let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
-        bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
-        if (openExternalFn) {
-          openExternalFn(bilibiliUrl)
-        }
+      const result = await startUploadByPaths(filePaths)
+      if (!result.ok) {
+        sendJson(res, 500, { error: result.error || '投稿失败' })
+        return
       }
 
       // 投稿状态保持为 uploading，等插件完成后再重置
@@ -1143,7 +1167,22 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         lastGroups = await doScan(inputFolder, maxInterval)
       }
 
-      sendJson(res, 200, { success: true, outputPaths: results, groups: lastGroups })
+      // 合并投稿：由电脑端直接发起投稿，不依赖手机端那条长连接是否还活着。
+      // （手机端等 8 个组的合并结果要挂好几十秒，锁屏/切后台很容易被系统掐断）
+      let uploaded = false
+      let uploadError: string | undefined
+      if (body.autoUpload && results.length > 0) {
+        const r = await startUploadByPaths(results)
+        uploaded = r.ok
+        uploadError = r.error
+        if (r.ok) {
+          console.log(`[ControlServer] 合并完成，已自动打开投稿页（${results.length} 个文件）`)
+        } else {
+          console.error('[ControlServer] 合并完成，但自动投稿失败:', r.error)
+        }
+      }
+
+      sendJson(res, 200, { success: true, outputPaths: results, groups: lastGroups, uploaded, uploadError })
     } catch (e: unknown) {
       appStatus = 'idle'; appStatusSince = Date.now()
       if (setIsMergingFn) setIsMergingFn(false)
@@ -1759,30 +1798,53 @@ async function doMergeAndUpload() {
   if (selectedKeys.size === 0) { toast('请先选择分组'); return; }
   if (!confirm('确定合并 ' + selectedKeys.size + ' 个分组并投稿？')) return;
 
-  // 先加载已有文件，记录合并前的文件名
+  // 记录合并前的文件名，作为兜底投稿的筛选依据
   await loadMergedFiles();
   var oldNames = new Set(serverMergedFiles.map(function(f) { return f.name; }));
 
   toast('正在合并...');
   try {
-    const data = await api('POST', '/api/merge/batch', { groupKeys: Array.from(selectedKeys) });
+    // autoUpload：合并完成后由电脑端自己打开投稿页。
+    // 这样即使手机中途锁屏/切后台导致这条请求断掉，电脑端也会照常投稿。
+    const data = await api('POST', '/api/merge/batch', {
+      groupKeys: Array.from(selectedKeys),
+      autoUpload: true
+    });
+
+    // data 为 null = 请求在网络层断掉了（合并本身已在电脑端跑完，见下方兜底）
+    if (!data) {
+      toast('合并已完成，但连接中断，请到投稿页手动投稿');
+      await loadMergedFiles();
+      switchTab('upload');
+      return;
+    }
     if (data.error) { toast(data.error); return; }
     groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
 
     // 合并完成后，重新加载已合并文件
     await loadMergedFiles();
 
-    // 只筛选本次合并新增的文件
-    var newFiles = serverMergedFiles.filter(function(f) { return !oldNames.has(f.name); });
-    if (newFiles.length === 0) { toast('没有新增文件可投稿'); return; }
+    // 电脑端已自动投稿并打开投稿页
+    if (data.uploaded) {
+      toast('已打开B站投稿页面');
+      switchTab('upload');
+      return;
+    }
+    if (data.uploadError) {
+      toast('合并完成，但投稿失败：' + data.uploadError);
+      switchTab('upload');
+      return;
+    }
 
-    // 自动投稿新增文件
+    // 兜底：电脑端没有自动投稿（旧版本），按本次新增文件手动投稿
+    var newFiles = serverMergedFiles.filter(function(f) { return !oldNames.has(f.name); });
+    if (newFiles.length === 0) { toast('合并完成，未发现新增文件'); switchTab('upload'); return; }
+
     toast('正在投稿 ' + newFiles.length + ' 个文件...');
     var uploadRes = await api('POST', '/api/upload', { fileNames: newFiles.map(function(f) { return f.name; }) });
-    if (uploadRes && uploadRes.error) { toast(uploadRes.error); return; }
+    if (!uploadRes || uploadRes.error) { toast('合并完成，投稿失败，请到投稿页手动投稿'); switchTab('upload'); return; }
     toast('已打开B站投稿页面');
     switchTab('upload');
-    await loadMergedFiles();
   } catch (e) { toast('操作失败'); }
 }
 

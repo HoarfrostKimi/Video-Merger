@@ -44,7 +44,9 @@ import { batchUpload } from './flow.js'
     const newSearch = urlParams.toString()
     history.replaceState(null, '', location.pathname + (newSearch ? '?' + newSearch : '') + location.hash)
 
-    const fileUrls = autoFilesParam.split(',').map((u) => decodeURIComponent(u.trim())).filter(Boolean)
+    // 不再二次 decodeURIComponent：URLSearchParams.get('autoFiles') 已经解码一层。
+    // 再解一次会把 %23（#）还原成裸 #，被 new URL() 当 fragment 截断，name 参数变空。
+    const fileUrls = autoFilesParam.split(',').map((u) => u.trim()).filter(Boolean)
     if (fileUrls.length > 0) {
       console.log('[B站投稿助手] 检测到自动上传参数，文件数:', fileUrls.length)
 
