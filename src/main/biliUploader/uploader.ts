@@ -386,11 +386,13 @@ export class BiliUploader {
         continue
       }
 
-      // 校验：菜单收起 + 显示区出现目标值
+      // 校验：以「显示区读回目标值」为唯一成功信号。
+      // 绝不能用 findDeclarationOption() 是否命中来判断菜单是否收起 ——
+      // bcc-select 的选项常驻 DOM，上一轮为了兼容 h=0 放宽了命中条件，
+      // 结果菜单收起后选项照样命中，导致「值已经设好却连点三次都判失败」
+      // （2026-12-05 11:09 真实投稿截图：显示"内容无需标注"、菜单已收起，流程却报错）。
       const applied = await this.d.waitFor(
         async () => {
-          const optStill = await this.d.call<{ ok: boolean }>('findDeclarationOption')
-          if (optStill.ok) return null // 菜单还开着 = 没选中
           const r = await this.d.call<{ ok: boolean; value: string }>('readDeclaration')
           return r.ok ? r : null
         },
@@ -403,8 +405,9 @@ export class BiliUploader {
       this.onLog('点击后未生效，尝试下一个触发区域')
     }
 
+    const final = await this.d.call<{ ok: boolean; value: string }>('readDeclaration')
     throw new Error(
-      `创作声明设置失败（当前显示: ${(await this.d.call<{ value: string }>('readDeclaration')).value || '(空)'}）。` +
+      `创作声明设置失败（读回 ok=${final.ok}, 值: ${final.value || '(空)'}）。` +
       '旧方案此时会静默跳过，但该项已是必填，跳过会导致投稿失败或声明错误'
     )
   }

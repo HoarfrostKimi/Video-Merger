@@ -158,6 +158,16 @@ describe('pageAgent 源码完整性', () => {
     expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf("'Runtime.callFunctionOn'"))
   })
 
+  it('创作声明成功判据只看显示值，不看菜单是否收起', () => {
+    // bcc-select 选项常驻 DOM（h=0 也算命中），菜单收起后 findDeclarationOption 仍返回 ok。
+    // 2026-12-05 11:09 真实投稿：显示已是「内容无需标注」、菜单已收起，却被判失败连点三次。
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    const block = up.slice(up.indexOf('const applied = await this.d.waitFor('), up.indexOf("'点击后未生效，尝试下一个触发区域'"))
+    expect(block).toContain("'readDeclaration'")
+    expect(block).not.toMatch(/this\.d\.call[^\n]*findDeclarationOption/)
+    expect(up).toContain('读回 ok=${final.ok}')
+  })
+
   it('创作声明必须用精确 .bcc-select，不能用 [class*="select"]', () => {
     // 页面上 task-selected / hot-tag-selected 会先命中，点它们完全无效
     // （2026-12-05 真实投稿连点 4 个无关区域全失败）
