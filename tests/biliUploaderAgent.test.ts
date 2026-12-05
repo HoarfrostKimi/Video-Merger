@@ -78,14 +78,16 @@ describe('pageAgent 源码完整性', () => {
 
   it('CDP 投稿不弹旧插件进度浮层，且日志落盘', () => {
     // 旧 UploadModal 文案是「B站插件正在投稿 / 请勿关闭B站投稿页面」——
-    // CDP 方案既不是插件、也允许黑屏，弹出来只误导并遮挡实时日志。
+    // CDP 方案既不是插件、也允许黑屏，弹出来只误导。
     const home = readFileSync(resolve(__dirname, '../src/renderer/src/pages/Home.tsx'), 'utf-8')
     const handler = home.slice(home.indexOf('const handleUpload'), home.indexOf('setUploading(true)'))
     expect(handler).toContain("uploadEngine === 'cdp'")
     expect(handler).toContain('setShowUploadModal(false)')
-    expect(handler).toContain('setBiliLogs([])')
+    // 2026-12-05 用户要求：界面上不再有日志面板，也不再订阅日志
+    expect(home).not.toContain('setBiliLogs')
+    expect(home).not.toContain('onBiliLog')
 
-    // 报错必须能从文件读回，不能只留在被遮挡的浮层里
+    // 报错必须能从文件读回，不能只留在界面上
     const main = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf-8')
     expect(main).toContain('bili-cdp.log')
     expect(main).toContain('appendFileSync(logFile')
