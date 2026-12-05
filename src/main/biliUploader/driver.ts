@@ -22,6 +22,36 @@ export interface Rect {
 
 export type Logger = (msg: string) => void
 
+/**
+ * 致命错误：CDP 连接断了 / 页面 target 没了。
+ *
+ * 这类错误**继续轮询永远不会有结果**，必须立刻抛出去。
+ * 2026-12-05 事故：浏览器在第 2 个 P 加进去之后退出（profile 里 exited_cleanly=true，无崩溃转储），
+ * 而 waitFor 把「CDP 连接已关闭」当成普通探针异常吞掉，照旧轮询到 uploadComplete（30 分钟），
+ * 日志一行都不打 —— 用户看到的就是「上传永远无法完成」。
+ */
+const FATAL_CDP_PATTERNS = [
+  /CDP 连接已关闭/,
+  /CDP 连接已主动关闭/,
+  /CDP 连接异常/,
+  /CDP 发送失败/,
+  /Target closed/i,
+  /Session with given id not found/i,
+  /Inspected target navigated or closed/i,
+  /No target with given id/i,
+  /Target crashed/i,
+]
+
+/** 这次异常是否意味着「浏览器/页面已经没了，再等也没用」 */
+export function isFatalCdpError(err: unknown): boolean {
+  const msg = (err as Error)?.message || ''
+  return FATAL_CDP_PATTERNS.some((p) => p.test(msg))
+}
+
+export const CONNECTION_LOST_MESSAGE =
+  'CDP 连接已断开：浏览器已退出或投稿页被关闭，投稿无法继续。' +
+  '请重新发起投稿，上传过程中不要关闭浏览器窗口（可以最小化/黑屏，但不能关窗口）'
+
 export interface WaitOptions {
   timeoutMs: number
   intervalMs?: number
@@ -78,6 +108,11 @@ export class Driver {
   /**
    * Node 侧轮询等待 —— 替代页面内 setTimeout。
    * 关键：timeout 用 Node 的墙钟判定，不受页面节流影响。
+   *
+   * 异常分两类：
+   *   - 致命（连接断开 / target 没了）→ 立刻抛，不再浪费几十分钟
+   *   - 其它（页面导航中、元素被重建）→ 继续轮询，但每 15s 把异常打进日志，
+   *     绝不出现「日志一行不动、不知道程序在干什么」的黑盒等待
    */
   async waitFor<T>(
     probe: () => Promise<T | null | false | undefined>,
@@ -85,14 +120,28 @@ export class Driver {
   ): Promise<T | null> {
     const interval = opts.intervalMs ?? 300
     const start = Date.now()
+    let lastErr: Error | null = null
+    let lastErrNotice = Date.now()
     for (;;) {
+      if (this.conn.isClosed) {
+        throw new Error(`${opts.timeoutMessage || '等待失败'}：${CONNECTION_LOST_MESSAGE}`)
+      }
       let res: T | null | false | undefined
       try {
         res = await probe()
+        lastErr = null
       } catch (err) {
+        if (isFatalCdpError(err)) {
+          throw new Error(`${opts.timeoutMessage || '等待失败'}：${(err as Error).message}。${CONNECTION_LOST_MESSAGE}`)
+        }
         // 探针本身抛错（页面导航中、元素被重建等）视为「条件未满足」，继续轮询
+        lastErr = err as Error
+        if (Date.now() - lastErrNotice > 15000) {
+          lastErrNotice = Date.now()
+          this.onLog(`   探针异常，仍在等待: ${lastErr.message}`)
+        }
         if (Date.now() - start >= opts.timeoutMs) {
-          throw new Error(`${opts.timeoutMessage || '等待超时'}（最后一次探针异常: ${(err as Error).message}）`)
+          throw new Error(`${opts.timeoutMessage || '等待超时'}（最后一次探针异常: ${lastErr.message}）`)
         }
         await this.sleep(interval)
         continue

@@ -100,6 +100,19 @@ export async function runBiliUpload(
   })
   onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
 
+  // 浏览器进程退出要**立刻**打进日志：否则 App 侧只会看到「连接断开」，不知道是谁退的。
+  // 2026-12-05 事故：浏览器在第 2 个 P 加进去后干净退出（exited_cleanly=true，无崩溃转储），
+  // 而旧代码把连接异常吞掉静默轮询 30 分钟，用户只看到「上传永远无法完成」。
+  if (browser.process) {
+    browser.process.on('exit', (code, signal) => {
+      onLog(
+        `⚠ 浏览器进程已退出（code=${code}${signal ? `, signal=${signal}` : ''}）—— ` +
+          '投稿无法继续。常见原因：浏览器窗口被关闭、或最后一个标签被关导致 Chrome 自行退出。' +
+          '请重新发起投稿，上传期间不要关闭浏览器窗口（可以最小化/黑屏）'
+      )
+    })
+  }
+
   const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL)
   const driver = new Driver(conn, sessionId, onLog)
 

@@ -170,14 +170,24 @@ export async function openUploadPage(
   // Page.reload 之后它们会原样恢复（2026-12-05 实测：reload 后仍是 1 张卡片）。
   // 只有全新的标签页才是真正的 0 卡片 —— 实测新标签恒为 0。
   // 顺带解决「同时存在两个投稿页」：旧标签全部关掉，CDP 只会接管自己新建的那个。
-  let targets: CdpTarget[] = []
-  try { targets = await listTargets(port) } catch { /* 忽略，直接新建 */ }
-  for (const t of targets) {
-    if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
-    await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
-  }
+  //
+  // ⚠ 顺序与保底标签（2026-12-05 事故后加）：
+  //   1) **先建新标签，再关旧标签** —— 先关后建会有一瞬间页面数为 0，
+  //      Chrome 在最后一个标签被关时会直接退出（干净退出，profile 里 exited_cleanly=true），
+  //      CDP 连接随之消失，App 侧表现为「上传永远无法完成」。
+  //   2) 额外常驻一个 about:blank 保底标签：即使投稿页被 B站 自己 window.close() 掉，
+  //      浏览器也不会整体退出，App 还能感知到「页面没了」并明确报错，而不是静默卡死。
   const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
   const targetId = created.targetId
+  await conn.send('Target.createTarget', { url: 'about:blank' }).catch(() => { /* 建不了保底标签也不致命 */ })
+
+  let targets: CdpTarget[] = []
+  try { targets = await listTargets(port) } catch { /* 忽略，直接用刚建好的新标签 */ }
+  for (const t of targets) {
+    if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
+    if (t.id === targetId) continue
+    await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+  }
 
   const { sessionId } = await conn.send<{ sessionId: string }>('Target.attachToTarget', {
     targetId,
