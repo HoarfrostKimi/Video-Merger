@@ -84,10 +84,13 @@ export async function runBiliUpload(
         const p = await driver.call<{ url: string; host?: string; isLoginPage?: boolean }>('probe')
         if (p.isLoginPage) return null
         if (!(p.host || '').includes('member.bilibili.com')) return null
-        const input = await driver.call<{ ok: boolean }>('findVideoInput')
-        return input.ok ? { ...p, input } : null
+        // 必须等主上传入口 .bcc-upload-wrapper 渲染完成。
+        // 不能用页面上一直存在的 name="buploader" 备用 input 凑数 ——
+        // 它 accept 里也有 mp4，但它收文件不会触发上传（2026-12-05 踩坑）。
+        const input = await driver.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+        return input.ok && input.primary ? { ...p, input } : null
       },
-      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 上传入口未渲染）' }
+      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 主上传入口 .bcc-upload-wrapper 未渲染）' }
     )
 
     const vis = await driver.pageVisibility()

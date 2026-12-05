@@ -189,8 +189,13 @@ export class BiliUploader {
     // Step 1: 上传文件
     await this.step('上传文件', res, async () => {
       await this.d.ensureAgent()
-      const input = await this.d.call<{ ok: boolean; selector?: string }>('findVideoInput')
-      if (!input.ok) throw new Error('未找到视频上传入口（页面可能未加载完或未登录）')
+      const input = await this.d.waitForOrThrow(
+        async () => {
+          const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+          return r.ok && r.primary ? r : null
+        },
+        { timeoutMs: TIMEOUTS.pageReady, intervalMs: 400, timeoutMessage: '未找到主上传入口 .bcc-upload-wrapper' }
+      )
       this.onLog(`找到上传入口: ${input.selector}`)
       await this.d.setFileToInput([task.path], 'video')
       this.onLog('文件已交给浏览器（走磁盘路径，未进内存）')
@@ -261,10 +266,10 @@ export class BiliUploader {
     await this.step('上传分P文件', res, async () => {
       const input = await this.d.waitForOrThrow(
         async () => {
-          const r = await this.d.call<{ ok: boolean; selector?: string }>('findVideoInput')
-          return r.ok ? r : null
+          const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+          return r.ok && r.primary ? r : null
         },
-        { timeoutMs: 20000, intervalMs: 400, timeoutMessage: '未找到分P视频输入框' }
+        { timeoutMs: 20000, intervalMs: 400, timeoutMessage: '未找到分P主上传入口 .bcc-upload-wrapper' }
       )
       this.onLog(`找到分P输入框: ${input.selector}`)
       await this.d.setFileToInput([task.path], 'video')

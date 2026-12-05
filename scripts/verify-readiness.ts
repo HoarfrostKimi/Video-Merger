@@ -57,14 +57,17 @@ async function main() {
   const probe = await ev(`__biliAgent.probe()`)
   console.log('probe():', JSON.stringify(probe))
 
-  const input = await ev(`__biliAgent.findVideoInput()`)
-  console.log('findVideoInput():', JSON.stringify(input))
+  const input = await ev(`__biliAgent.findVideoInput(true)`)
+  const loose = await ev(`__biliAgent.findVideoInput(false)`)
+  console.log('findVideoInput(true): ', JSON.stringify(input))
+  console.log('findVideoInput(false):', JSON.stringify(loose))
 
-  // 复刻 index.ts 的就绪判据
+  // 复刻 index.ts 的就绪判据（必须命中主上传入口，不能用备用 buploader）
   const ready =
     !probe.isLoginPage &&
     String(probe.host || '').includes('member.bilibili.com') &&
-    input.ok === true
+    input.ok === true &&
+    input.primary === true
 
   console.log('')
   console.log('--- 就绪判据逐项 ---')

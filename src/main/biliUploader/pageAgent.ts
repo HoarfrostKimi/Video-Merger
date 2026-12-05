@@ -194,29 +194,47 @@ export const PAGE_AGENT_SOURCE = String.raw`
       }
     },
 
-    /** 找视频上传 file input，返回其 objectId 索引信息（Node 侧用 DOM.setFileInputFiles） */
-    findVideoInput() {
-      var sels = [
-        '.bcc-upload-wrapper input[type="file"]',
-        'input[type="file"][accept*="video"]',
-        'input[type="file"][accept*="mp4"]',
-        '.upload-area input[type="file"]',
-        '[class*="upload"] input[type="file"]',
-        '[class*="drop"] input[type="file"]',
-        'input[type="file"]',
-      ]
-      for (var i = 0; i < sels.length; i++) {
-        var list = document.querySelectorAll(sels[i])
-        for (var j = 0; j < list.length; j++) {
-          var inp = list[j]
-          var accept = (inp.getAttribute('accept') || '').toLowerCase()
-          if (accept.indexOf('image') >= 0) continue
-          if (accept && accept.indexOf('video') === -1 && accept.indexOf('mp4') === -1 && accept.indexOf('.flv') === -1) continue
+    /**
+     * 找视频上传 file input，返回登记信息（Node 侧用 DOM.setFileInputFiles）。
+     *
+     * 严格模式（默认，requirePrimary !== false）：
+     *   只认 B站 真正的主上传入口 .bcc-upload-wrapper input[type="file]。
+     *   绝不退回 name="buploader" 的隐藏备用 input —— 它一直挂在页面上、
+     *   accept 里也有 mp4，很容易被通用选择器命中，但给它塞文件 B站 完全不响应
+     *   （2026-12-05 实测：日志显示 "input[type=file][accept*=\"mp4\"]"，上传直接卡死）。
+     *   页面刚落地时 wrapper 可能还没渲染，此时应继续等，而不是退而求其次。
+     */
+    findVideoInput(requirePrimary) {
+      var strict = requirePrimary !== false
+      var all = document.querySelectorAll('input[type="file"]')
+      var spare = null
+      for (var i = 0; i < all.length; i++) {
+        var inp = all[i]
+        if (isSelfPanel(inp)) continue
+        var accept = (inp.getAttribute('accept') || '').toLowerCase()
+        if (accept.indexOf('image') >= 0) continue
+        if (accept && accept.indexOf('video') === -1 && accept.indexOf('mp4') === -1 && accept.indexOf('.flv') === -1) continue
+        var name = (inp.getAttribute('name') || '').toLowerCase()
+        var wrapped = !!(inp.closest && inp.closest('.bcc-upload-wrapper'))
+        if (name === 'buploader') spare = spare || inp
+        if (wrapped) {
           window.__biliAgentInput = inp
-          return { ok: true, selector: sels[i], accept: accept, index: j }
+          return {
+            ok: true,
+            selector: '.bcc-upload-wrapper input[type="file"]',
+            primary: true,
+            accept: accept,
+            name: name,
+            index: i,
+          }
         }
       }
-      return { ok: false }
+      // 仅显式传 false 时才允许备用入口（诊断脚本用），正式流程永远走严格模式
+      if (!strict && spare) {
+        window.__biliAgentInput = spare
+        return { ok: true, selector: 'input[type="file"][name="buploader"]', primary: false, accept: (spare.getAttribute('accept') || '').toLowerCase(), name: 'buploader', index: -1 }
+      }
+      return { ok: false, reason: strict ? '主上传入口 .bcc-upload-wrapper 尚未渲染' : '未找到视频上传 input' }
     },
 
     /** 找封面 image file input（可能有多个比例），全部登记到 window.__biliAgentCoverInputs */

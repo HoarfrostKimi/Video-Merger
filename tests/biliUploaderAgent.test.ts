@@ -92,6 +92,72 @@ describe('pageAgent 源码完整性', () => {
     expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf(`new Event('change'`))
   })
 
+  it('findVideoInput 严格模式只认主上传入口，不退回 buploader 备用 input', () => {
+    // 2026-12-05 真实投稿踩坑：页面落地瞬间 .bcc-upload-wrapper 还没渲染，
+    // 旧选择器退而求其次命中了一直挂着的 name="buploader" input（accept 里也有 mp4）。
+    // 给它塞文件后 B站 完全不响应，日志却显示「找到上传入口」。
+    function fakeInput(name: string, accept: string, wrapped: boolean) {
+      return {
+        name,
+        accept,
+        getAttribute(k: string) {
+          if (k === 'name') return name
+          if (k === 'accept') return accept
+          return null
+        },
+        closest(sel: string) {
+          if (sel === '.bcc-upload-wrapper') return wrapped ? { className: 'bcc-upload-wrapper' } : null
+          return null
+        },
+      }
+    }
+    const prevWin = (globalThis as any).window
+    const prevDoc = (globalThis as any).document
+    function loadAgent(inputs: unknown[]) {
+      const win: any = {}
+      ;(globalThis as any).window = win
+      // 探针是运行时查 DOM 的，stub 必须一直保留到断言结束
+      ;(globalThis as any).document = { querySelectorAll: () => inputs }
+      new Function('return (' + PAGE_AGENT_SOURCE + ')')()
+      return win
+    }
+    try {
+      const spare = fakeInput('buploader', 'video/*,.mp4,.flv', false)
+      const primary = fakeInput('', 'video/*,.mp4', true)
+
+      // 只有备用 input 时，严格模式必须继续等（就绪判据就靠这个）
+      const early = loadAgent([spare])
+      expect(early.__biliAgent.findVideoInput(true)).toMatchObject({ ok: false })
+      expect(early.__biliAgent.findVideoInput(false)).toMatchObject({ ok: true, primary: false })
+
+      // 两者都在时，必须选 wrapper 里的那个
+      const ready = loadAgent([spare, primary])
+      const r = ready.__biliAgent.findVideoInput(true)
+      expect(r).toMatchObject({ ok: true, primary: true, selector: '.bcc-upload-wrapper input[type="file"]' })
+      expect(ready.__biliAgentInput).toBe(primary)
+    } finally {
+      ;(globalThis as any).window = prevWin
+      ;(globalThis as any).document = prevDoc
+    }
+  })
+
+  it('就绪判据与两个上传步骤都走 findVideoInput(true)', () => {
+    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
+    expect(idx).toContain("findVideoInput', true")
+    expect(idx).toContain('input.primary')
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up.match(/findVideoInput', true/g)?.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('事件派发必须在 setFileInputFiles 的同一个 objectId 上', () => {
+    // 回到 window.__biliAgentInput 引用会因 Vue 重渲染「脱离 DOM」（2026-12-05 第二次踩坑）。
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain("'Runtime.callFunctionOn'")
+    expect(drv).toContain('objectId: result.objectId')
+    expect(drv).toContain('functionDeclaration')
+    expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf("'Runtime.callFunctionOn'"))
+  })
+
   it('创作声明必须用精确 .bcc-select，不能用 [class*="select"]', () => {
     // 页面上 task-selected / hot-tag-selected 会先命中，点它们完全无效
     // （2026-12-05 真实投稿连点 4 个无关区域全失败）

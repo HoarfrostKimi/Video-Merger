@@ -182,19 +182,28 @@ export class Driver {
     // 关键：DOM.setFileInputFiles 只是把文件写进 input.files，**不会派发事件**。
     // B站 的 Vue 上传组件监听 change/input，收不到通知就完全不动 ——
     // 表现为「文件已设置但一直停在等待表单直到超时」（2026-12-05 实测）。
-    // 旧扩展方案用 dispatchEvent 手动派发，移植到 CDP 时漏了这一步。
-    const dispatched = await this.eval<{ ok: boolean; reason?: string; fileName?: string; size?: number }>(`(() => {
-      const list = ${picker === 'video' ? '[window.__biliAgentInput]' : '(window.__biliAgentCoverInputs || [])'}
-      const el = list[${index}]
-      if (!el || !document.body.contains(el)) return { ok: false, reason: 'input 已脱离 DOM' }
-      if (!el.files || el.files.length === 0) return { ok: false, reason: 'input.files 为空' }
-      const opts = { bubbles: true, cancelable: true, composed: true }
-      el.dispatchEvent(new Event('input', opts))
-      el.dispatchEvent(new Event('change', opts))
-      return { ok: true, fileName: el.files[0].name, size: el.files[0].size }
-    })()`)
-    if (!dispatched.ok) {
-      throw new Error(`文件已写入但未派发事件（${dispatched.reason || '未知'}），B站 不会响应`)
+    //
+    // 事件必须在**同一个 objectId** 上派发，不能回到 window.__biliAgentInput 引用：
+    // 设置文件会触发 Vue 重渲染、替换 input 节点，旧引用会脱离 DOM（2026-12-05 第二次踩坑）。
+    // Runtime.callFunctionOn 的 this 就是那个 objectId 指向的节点，绝对不会错。
+    const dispatched = await this.conn.send<{ result: { value?: { ok: boolean; reason?: string; fileName?: string; size?: number } } }>(
+      'Runtime.callFunctionOn',
+      {
+        objectId: result.objectId,
+        functionDeclaration: `function () {
+          if (!this.files || this.files.length === 0) return { ok: false, reason: 'input.files 为空' }
+          var opts = { bubbles: true, cancelable: true, composed: true }
+          this.dispatchEvent(new Event('input', opts))
+          this.dispatchEvent(new Event('change', opts))
+          return { ok: true, fileName: this.files[0].name, size: this.files[0].size }
+        }`,
+        returnByValue: true,
+      },
+      this.sessionId
+    )
+    const info = dispatched.result?.value
+    if (!info?.ok) {
+      throw new Error(`文件已写入但未派发事件（${info?.reason || '未知'}），B站 不会响应`)
     }
   }
 
