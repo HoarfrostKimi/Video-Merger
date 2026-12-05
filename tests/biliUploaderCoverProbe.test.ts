@@ -11,6 +11,8 @@
 //   3) 任何情况下都不许抛异常，失败必须带诊断信息。
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { PAGE_AGENT_SOURCE } from '../src/main/biliUploader/pageAgent'
 
 // ---------------- 最小 DOM 桩 ----------------
@@ -260,6 +262,29 @@ describe('封面探针：残留弹窗 + 新弹窗（2026-12-05 第 2 个视频�
     expect(api.coverRatioPanel('169').active).toBe(false)
   })
 
+  it('两个弹窗都「可见」（残留没被隐藏）时，必须认快照之外的新弹窗', () => {
+    // 2026-12-05 第 2 个视频的真实情况：第 1 个视频的封面弹窗并没有被隐藏，
+    // 只是叠在下面 —— 光看可见性分不出新旧，必须靠「打开前快照」区分身份。
+    const body = new El('body', '')
+    const stale = coverDialog({ hidden: false, withClassNames: true })
+    body.append(stale.dlg)
+    const api = run(body)
+    api.snapshotCoverHeads() // 打开新弹窗之前拍快照
+
+    const fresh = coverDialog({ hidden: false, withClassNames: true })
+    // 让新旧两个弹窗的画布坐标不同，才能验证取到的是哪一个
+    stale.b43.setRect({ left: 10, top: 10, width: 300, height: 225 })
+    fresh.b43.setRect({ left: 400, top: 200, width: 400, height: 300 })
+    body.append(fresh.dlg)
+
+    const a = api.coverRatioPanel('43')
+    expect(a.ok).toBe(true)
+    expect(a.canvas.y).toBe(350) // 新弹窗 4:3 画布的中心 y
+    const st = api.coverDialogState()
+    expect(st.heads).toBe(2)
+    expect(st.snapshot).toBe(1)
+  })
+
   it('真的没有画布时不许抛异常，必须回 ok:false + 诊断', () => {
     const body = new El('body', '')
     body.append(coverDialog({ hidden: true, withClassNames: true }).dlg) // 只有残留弹窗
@@ -282,9 +307,26 @@ describe('封面探针：源码层面的硬约束', () => {
   })
 
   it('coverRatioPanel 必须包在 try/catch 里（抛异常会被 waitFor 吞成一句超时）', () => {
-    const start = PAGE_AGENT_SOURCE.indexOf('coverRatioPanel(ratio)')
+    const start = PAGE_AGENT_SOURCE.indexOf('function coverPanelState(ratio)')
     const body = PAGE_AGENT_SOURCE.slice(start, start + 2500)
     expect(body).toContain('try {')
     expect(body).toContain('catch')
+  })
+
+  it('封面身份靠「打开前快照」区分，不靠可见性猜', () => {
+    expect(PAGE_AGENT_SOURCE).toContain('snapshotCoverHeads()')
+    expect(PAGE_AGENT_SOURCE).toContain('function currentCoverRoot()')
+    // 所有封面探针都必须走 currentCoverRoot，不能再出现裸的 visibleCoverRoot 调用
+    const calls = PAGE_AGENT_SOURCE.match(/visibleCoverRoot\(\)/g) || []
+    // 只允许：函数定义本身 + currentCoverRoot 里的兜底 + coverDiag 的诊断
+    expect(calls.length).toBeLessThanOrEqual(4)
+  })
+
+  it('真实鼠标点击必须有视口保护（点在视口外会落到浏览器标签栏，把页面关掉）', () => {
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    const fn = drv.slice(drv.indexOf('async clickRect'), drv.indexOf('async clickAt'))
+    expect(fn).toContain("'viewport'")
+    expect(fn).toContain('点击坐标在视口外')
+    expect(PAGE_AGENT_SOURCE).toContain('viewport()')
   })
 })

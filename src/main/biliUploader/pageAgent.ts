@@ -90,7 +90,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
   /** 封面弹窗：以 .cover-editor-head 为锚点取最外层 dialog（含 footer） */
   function findCoverDialog() {
     // 优先「可见的最后一个」：第 2 个视频投稿时，第 1 个视频的弹窗可能还留在 DOM 里
-    var vis = visibleCoverRoot()
+    var vis = currentCoverRoot()
     if (vis) return vis
     var heads = document.querySelectorAll('.cover-editor-head')
     for (var i = 0; i < heads.length; i++) {
@@ -178,6 +178,49 @@ export const PAGE_AGENT_SOURCE = String.raw`
     return best
   }
 
+  /**
+   * 打开封面弹窗**之前**调用：把页面上已有的弹窗头记下来。
+   *
+   * 2026-12-05 第 2 个视频事故：第 1 个视频的封面弹窗并没有被隐藏，只是叠在下面
+   * （display/visibility 都正常、rect 也非 0），光靠「可见性」根本分不出新旧 ——
+   * 于是画布、「上传封面」入口、「完成」按钮全都取到了第 1 个视频那个弹窗，
+   * 点击落空 → 激活失败 → 重试耗时间 → 最后点「完成」时坐标错乱，浏览器直接退出。
+   * 所以身份判定改成：**快照之外的那个 head 才是本次新打开的弹窗**。
+   */
+  function snapshotCoverHeads() {
+    var heads = document.querySelectorAll('.cover-editor-head')
+    var list = []
+    for (var i = 0; i < heads.length; i++) list.push(heads[i])
+    window.__biliAgentCoverHeads = list
+    return { ok: true, count: list.length }
+  }
+
+  /** 本次新打开的封面弹窗根节点（快照之外的那个 head）；拿不到就退回「可见的最后一个」 */
+  function currentCoverRoot() {
+    var snap = window.__biliAgentCoverHeads || []
+    var heads = document.querySelectorAll('.cover-editor-head')
+    var fresh = null
+    for (var i = heads.length - 1; i >= 0; i--) {
+      var h = heads[i]
+      if (isSelfPanel(h)) continue
+      var seen = false
+      for (var j = 0; j < snap.length; j++) {
+        if (snap[j] === h) { seen = true; break }
+      }
+      if (!seen) { fresh = h; break }
+    }
+    if (!fresh) return visibleCoverRoot()
+    var node = fresh.parentElement
+    var root = null
+    while (node && node !== document.body) {
+      if (node.id === PANEL_ID) break
+      var cls = (node.className || '').toString().toLowerCase()
+      if (cls.indexOf('dialog') >= 0 || cls.indexOf('modal') >= 0) root = node
+      node = node.parentElement
+    }
+    return root || fresh.parentElement
+  }
+
   /** 在候选里挑「可见的最后一个」；一个可见的都没有就返回 null */
   function pickLastVisible(list) {
     var best = null
@@ -199,7 +242,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
     var suffix = is169 ? '.editor_16_9' : '.editor_4_3'
     var want = is169 ? '16:9' : '4:3'
     var roots = []
-    var dlg = visibleCoverRoot()
+    var dlg = currentCoverRoot()
     if (dlg) roots.push(dlg)
     roots.push(document)
 
@@ -268,19 +311,59 @@ export const PAGE_AGENT_SOURCE = String.raw`
     return box ? box.parentElement : null
   }
 
+  /**
+   * 指定比例画布的状态（独立函数，api.coverRatioPanel 与 activateCoverPanel 共用）。
+   * 绝不抛异常：抛出去会被 Node 侧轮询吞掉，只剩一句没有信息量的超时。
+   */
+  function coverPanelState(ratio) {
+    try {
+      var hit = findCoverPanel(ratio)
+      if (!hit || !hit.box) {
+        return {
+          ok: false,
+          reason: '没找到 ' + (ratio === '169' ? '16:9' : '4:3') + ' 画布',
+          diag: coverDiag(),
+        }
+      }
+      var panel = hit.panel || panelOf(hit.box)
+      var cls = panel ? (panel.className || '').toString() : ''
+      // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
+      var tokens = cls.split(/\s+/)
+      var active = false
+      for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
+
+      var title = panel && panel.querySelector ? panel.querySelector('.cover-editor-panel-canvas-title') : null
+      return {
+        ok: true,
+        how: hit.how,
+        active: active,
+        /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
+        canvas: centerOf(hit.box),
+        title: title ? centerOf(title) : null,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        reason: 'coverPanelState 异常: ' + String(err && err.message ? err.message : err),
+        diag: coverDiag(),
+      }
+    }
+  }
+
   /** 封面定位失败时的诊断信息（写进日志，下次不用猜） */
   function coverDiag() {
     var out = { dialogHeads: 0, visibleDialog: false, canvasImage: 0, canvasClasses: [], panels: 0, titles: [] }
     try {
       out.dialogHeads = document.querySelectorAll('.cover-editor-head').length
       out.visibleDialog = !!visibleCoverRoot()
+      out.currentDialog = !!currentCoverRoot()
       var all = document.querySelectorAll('.cover-editor-panel-canvas-image')
       out.canvasImage = all.length
       for (var i = 0; i < all.length && i < 6; i++) {
         out.canvasClasses.push((all[i].className || '').toString().slice(0, 80))
       }
       out.panels = document.querySelectorAll('.cover-editor-panel').length
-      var scope = visibleCoverRoot() || document
+      var scope = currentCoverRoot() || document
       var cand = scope.querySelectorAll('div, span, label, p')
       for (var j = 0; j < cand.length && out.titles.length < 8; j++) {
         var txt = norm(cand[j].textContent)
@@ -370,7 +453,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
     findCoverInputs() {
       var found = []
       // 1) 最准：当前**可见**封面弹窗自己的上传区（不能读到第 1 个视频的残留弹窗）
-      var dlg = visibleCoverRoot()
+      var dlg = currentCoverRoot()
       var scopes = []
       if (dlg) scopes.push(dlg)
       scopes.push(document)
@@ -403,7 +486,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
      * 打开这个开关后，一张图会同时应用到两个比例 —— 这是 B站 自己的正规做法。
      */
     findCoverSync() {
-      var dlg = visibleCoverRoot()
+      var dlg = currentCoverRoot()
       var box = dlg ? pickLastVisible(dlg.querySelectorAll('.sync-checkbox-wrapper')) : null
       if (!box) box = pickLastVisible(document.querySelectorAll('.sync-checkbox-wrapper'))
       if (!box) {
@@ -438,7 +521,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 封面弹窗里已经出图的数量（用于确认 4:3 / 16:9 都填上了） */
     coverPreviewCount() {
       // 同样只认可见弹窗：第 1 个视频的残留弹窗里还挂着旧封面图，数出来会骗人
-      var dlg = visibleCoverRoot() || pickLastVisible(document.querySelectorAll('.cover-editor-panel'))
+      var dlg = currentCoverRoot() || pickLastVisible(document.querySelectorAll('.cover-editor-panel'))
       if (!dlg) return { ok: false, count: 0 }
       var imgs = dlg.querySelectorAll('img, canvas')
       var n = 0
@@ -988,7 +1071,46 @@ export const PAGE_AGENT_SOURCE = String.raw`
 
     coverDialogState() {
       var dlg = findCoverDialog()
-      return { open: !!dlg, closed: isCoverDialogClosed() }
+      return {
+        open: !!dlg,
+        closed: isCoverDialogClosed(),
+        heads: document.querySelectorAll('.cover-editor-head').length,
+        snapshot: (window.__biliAgentCoverHeads || []).length,
+      }
+    },
+
+    /** 打开封面弹窗**之前**调用：记下已有的弹窗头，之后用它区分「新弹窗」和「残留弹窗」 */
+    snapshotCoverHeads() {
+      return snapshotCoverHeads()
+    },
+
+    /** 视口尺寸（真实鼠标点击前必须校验坐标在视口内，否则会点到浏览器标签栏把页面关掉） */
+    viewport() {
+      return { w: window.innerWidth || 0, h: window.innerHeight || 0 }
+    },
+
+    /**
+     * 兜底激活指定比例的封面面板：真实鼠标点不中时，用元素级 click() 再试一次。
+     * 只在当前弹窗里操作，只点面板容器 / 画布，不碰任何删除类按钮。
+     */
+    activateCoverPanel(ratio) {
+      try {
+        var hit = findCoverPanel(ratio)
+        if (!hit || !hit.box) return { ok: false, reason: '没找到画布' }
+        var targets = [hit.box, hit.panel, hit.box.parentElement]
+        for (var i = 0; i < targets.length; i++) {
+          var el = targets[i]
+          if (!el || isSelfPanel(el)) continue
+          if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+          if (el.click) el.click()
+          var st = coverPanelState(ratio)
+          if (st && st.ok && st.active) return { ok: true, how: 'dom-click-' + i, active: true }
+        }
+        var last = coverPanelState(ratio)
+        return { ok: false, reason: '元素级点击后仍不是激活态', active: !!(last && last.active) }
+      } catch (err) {
+        return { ok: false, reason: 'activateCoverPanel 异常: ' + String(err && err.message ? err.message : err) }
+      }
     },
 
     /** 封面上传是否完成（无「上传中」提示 + 出现本地 blob/data 预览图） */
@@ -1053,7 +1175,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
     /** 封面弹窗关闭按钮（跳过封面时用） */
     findCoverClose() {
       var sel = '.cover-editor-head-close, .bcc-dialog__header [class*="close"], [class*="dialog"] [class*="close"], [class*="close-btn"]'
-      var dlg = visibleCoverRoot()
+      var dlg = currentCoverRoot()
       var el = dlg ? pickLastVisible(dlg.querySelectorAll(sel)) : pickLastVisible(document.querySelectorAll(sel))
       if (el) return { ok: true, c: centerOf(el) }
       return { ok: false }
@@ -1279,48 +1401,17 @@ export const PAGE_AGENT_SOURCE = String.raw`
      */
     coverRatioPanel(ratio) {
       // 2026-12-05 第 2 个视频踩坑：旧实现是全局 querySelector 取第一个匹配，
-      // 第 1 个视频的残留弹窗会让它读到 0x0 的画布；而且 parentElement 为 null 时会抛异常，
-      // 异常被 Node 侧 waitFor 吞掉 → 日志只剩一句「未找到 4:3 / 16:9 两块封面画布」。
-      // 现在：只在可见弹窗里找、类名→文案→顺序三级兜底、绝不抛异常、失败带诊断。
-      try {
-        var hit = findCoverPanel(ratio)
-        if (!hit || !hit.box) {
-          return {
-            ok: false,
-            reason: '没找到 ' + (ratio === '169' ? '16:9' : '4:3') + ' 画布',
-            diag: coverDiag(),
-          }
-        }
-        var panel = hit.panel || panelOf(hit.box)
-        var cls = panel ? (panel.className || '').toString() : ''
-        // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
-        var tokens = cls.split(/\s+/)
-        var active = false
-        for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
-
-        var title = panel && panel.querySelector ? panel.querySelector('.cover-editor-panel-canvas-title') : null
-        return {
-          ok: true,
-          how: hit.how,
-          active: active,
-          /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
-          canvas: centerOf(hit.box),
-          title: title ? centerOf(title) : null,
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          reason: 'coverRatioPanel 异常: ' + String(err && err.message ? err.message : err),
-          diag: coverDiag(),
-        }
-      }
+      // 第 1 个视频的残留弹窗会让它读到别的画布；parentElement 为 null 时还会抛异常被吞掉。
+      // 现在逻辑都在 coverPanelState 里：只认本次新打开的弹窗、类名→文案→顺序三级兜底、
+      // 绝不抛异常、失败带诊断。
+      return coverPanelState(ratio)
     },
 
     /** 全弹窗唯一的「上传封面」入口（图片只进当前 active 的那个比例画布） */
     findCoverUploadEntry() {
       // 同样只在**可见**弹窗里找，且多个候选取最后一个（避免读到第 1 个视频的残留弹窗）
       var roots = []
-      var dlg = visibleCoverRoot()
+      var dlg = currentCoverRoot()
       if (dlg) roots.push(dlg)
       roots.push(document)
       var sels = ['.cover-upload .upload-area', '.cover-upload .main-text', '.cover-upload']
@@ -1366,7 +1457,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
      * 所以只能读它、不能替用户打开。
      */
     coverSyncState() {
-      var dlg = visibleCoverRoot()
+      var dlg = currentCoverRoot()
       var boxes = dlg ? dlg.querySelectorAll('.sync-checkbox-wrapper') : document.querySelectorAll('.sync-checkbox-wrapper')
       var out = []
       for (var i = 0; i < boxes.length; i++) {

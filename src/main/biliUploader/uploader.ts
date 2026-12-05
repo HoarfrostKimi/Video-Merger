@@ -696,6 +696,13 @@ export class BiliUploader {
     const entry = await this.d.call<{ ok: boolean; label?: string; c?: Rect }>('findCoverEntry')
     if (!entry.ok) throw new Error('未找到封面入口按钮')
 
+    // 打开**之前**先给页面上已有的封面弹窗拍个快照：
+    // 第 2 个视频投稿时，第 1 个视频的封面弹窗还留在页面里（而且并没有被隐藏，
+    // 只是叠在下面），光看「可见性」分不出新旧 —— 之后所有封面定位都只认
+    // 「快照之外的那个弹窗」，也就是本次刚打开的这一个。
+    const snap = await this.d.call<{ ok: boolean; count: number }>('snapshotCoverHeads')
+    if (snap.count > 0) this.onLog(`页面上已有 ${snap.count} 个封面弹窗残留，本次只认新打开的那个`)
+
     let dialogOpen = false
     for (let attempt = 1; attempt <= 3 && !dialogOpen; attempt++) {
       if (attempt > 1) this.onLog(`封面弹窗未出现，重试(${attempt}/3)...`)
@@ -707,14 +714,16 @@ export class BiliUploader {
       await this.d.clickAt(fresh.c, { delayMs: 60 })
       dialogOpen = await this.d.waitFor(
         async () => {
-          const s = await this.d.call<{ open: boolean }>('coverDialogState')
-          return s.open ? s : null
+          const s = await this.d.call<{ open: boolean; heads?: number; snapshot?: number }>('coverDialogState')
+          // 必须比快照多出一个弹窗头，才算「本次新开的那个」真的打开了
+          return s.open && (s.heads ?? 0) > (s.snapshot ?? 0) ? s : null
         },
         { timeoutMs: TIMEOUTS.coverDialog, intervalMs: 300 }
       ) !== null
     }
-    if (!dialogOpen) throw new Error('封面弹窗三次尝试后仍未出现')
-    this.onLog(`封面弹窗已打开（入口: ${entry.label}）`)
+    if (!dialogOpen) throw new Error('封面弹窗三次尝试后仍未出现（或没能与残留弹窗区分开）')
+    const st = await this.d.call<{ heads?: number; snapshot?: number }>('coverDialogState')
+    this.onLog(`封面弹窗已打开（入口: ${entry.label}；弹窗头 ${st.snapshot ?? 0} → ${st.heads ?? 0}）`)
 
     // 3. 等两块比例画布都渲染出来（4:3 = 首页推荐，16:9 = 个人空间）
     //
@@ -871,7 +880,18 @@ export class BiliUploader {
       } catch (err) {
         this.onLog(`上传 ${label} 封面异常: ${(err as Error).message}`)
       }
-      await this.d.sleep(800)
+
+      // 真实鼠标点不中（多半是画布没切成激活态）→ 用元素级 click() 兜底激活一次再试。
+      // 2026-12-05 第 2 个视频：定位到残留弹窗时，真实点击全部落空，
+      // 两次重试都白等；这里把「激活」单独拎出来补救，能明显缩短封面这一步的耗时。
+      if (attempt === 1) {
+        const act = await this.d.call<{ ok: boolean; how?: string; reason?: string }>('activateCoverPanel', ratio)
+        if (act.ok) this.onLog(`${label} 画布已用元素级点击切成激活态（${act.how}）`)
+        else this.onLog(`元素级点击也没能激活 ${label} 画布（${act.reason || '未知'}）`)
+        await this.d.sleep(500)
+      } else {
+        await this.d.sleep(800)
+      }
     }
 
     if (ratio === '43') {
@@ -883,7 +903,14 @@ export class BiliUploader {
       await this.d.sleep(1200)
       return true
     }
-    return false
+    // 16:9 也给一次 input 兜底：先确保 16:9 是激活态，再写同一个 input
+    const act = await this.d.call<{ ok: boolean; how?: string; reason?: string }>('activateCoverPanel', ratio)
+    this.onLog(act.ok ? `16:9 已切成激活态（${act.how}），再写 input 兜底` : `16:9 仍非激活态（${act.reason || '未知'}），仍尝试写 input`)
+    await this.d.call('findCoverInputs')
+    await this.d.setFileToInput([file], 'cover', 0).catch((e) => this.onLog(`16:9 写 input 兜底失败: ${(e as Error).message}`))
+    await this.d.sleep(1200)
+    const p = await this.d.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio)
+    return !!(p.ok && p.active)
   }
 
   /**

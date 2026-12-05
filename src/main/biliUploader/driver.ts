@@ -177,6 +177,20 @@ export class Driver {
     if (!rect || !rect.visible) throw new Error('点击目标不可见')
     const x = rect.x
     const y = rect.y
+
+    // 视口保护（2026-12-05 第 2 个视频事故）：坐标在视口外时，真实鼠标事件会落到
+    // **浏览器自己的界面**上 —— 落在标签栏就等于替用户关了标签页，Chrome 随之干净退出，
+    // CDP 断开，日志只剩「连接已断开」。宁可这一步明确失败，也绝不能点出去。
+    const vp = await this.call<{ w: number; h: number }>('viewport').catch(() => null)
+    if (vp && vp.w > 0 && vp.h > 0) {
+      if (x < 0 || y < 0 || x >= vp.w || y >= vp.h) {
+        throw new Error(
+          `点击坐标在视口外（x=${x}, y=${y}，视口 ${vp.w}x${vp.h}）—— 已拒绝点击，` +
+            '避免点到浏览器标签栏把页面关掉。目标元素没有滚进视口，多半是定位到了残留弹窗。'
+        )
+      }
+    }
+
     const base = { x, y, button: 'left' as const, buttons: 0, clickCount: 1 }
 
     await this.conn.send('Input.dispatchMouseEvent', { ...base, type: 'mouseMoved', buttons: 0 }, this.sessionId)
