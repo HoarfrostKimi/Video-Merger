@@ -271,6 +271,26 @@ describe('pageAgent 源码完整性', () => {
     expect(body).toContain('candidates: cands.length')
   })
 
+  it('一稿多P 的上传等待按「状态」判定，不能只数「上传完成」四个字', () => {
+    // 2026-12-05 用户实测：507MB + 1GB 两个视频，卡片上只有「上传中 / 排队等待」，
+    // 用 done === total 判定会一直判「没完成」，日志只剩 0/2 这么个干数字，
+    // 用户看不出程序还在干活（追问「啥意思上传了两个视频也不处理」）。
+    expect(PAGE_AGENT_SOURCE).toContain('allCardsUploaded')
+    expect(PAGE_AGENT_SOURCE).toContain('settled')
+    expect(PAGE_AGENT_SOURCE).toContain('等待上传')
+    expect(PAGE_AGENT_SOURCE).toContain('上传失败')
+
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('waitAllUploadsDone')
+    expect(up).toContain('cp.settled')
+    // 每个 P 加完都要等它传完（B站 串行上传，后面的卡会一直「排队」）
+    expect(up).toContain('await this.waitCardUploaded(nth)')
+    // 投稿前再等一次：没传完就点投稿会让页面进「等待自动提交」态
+    expect(up).toContain("await this.waitAllUploadsDone('投稿前')")
+    // 进度必须打进日志（含卡片状态 / 百分比），不能只有计数
+    expect(up).toContain('仍在处理')
+  })
+
   it('投稿前必须先等上传完成，且投稿按钮在视口外时改元素级点击', () => {
     // 2026-12-05 13:26 真实投稿：483MB 的视频传到 23% 就点了「立即投稿」，
     // B站 进入「等待视频上传完成后自动提交」状态，页面结构全变，

@@ -501,21 +501,59 @@ export class BiliUploader {
    * 等某一张卡片（第 nth 个 P）显示「上传完成」。
    * 一稿多P 时只要有 P 没传完，B站 就不让提交（按钮保持禁用 / 弹提示）。
    */
-  private async waitCardUploaded(nth: number): Promise<void> {
+  /**
+   * 等所有 P 都不处在「上传中 / 等待上传 / 失败」状态。
+   *
+   * 为什么不能只看「上传完成」四个字：真机大文件（507MB）上传时卡片写的是
+   * 「上传中 xx%」，只数完成数会让日志剩下一个 0/2 的干数字，看不出还在不在干活
+   * （2026-12-05 用户实测就是这么卡住的 —— 其实只是还在传，没停）。
+   * 这里按状态判定（settled = 没有在传、没有排队、没有失败），标签文案变了也不会误判，
+   * 并且每 15s 把每张卡的进度打进日志。
+   */
+  private async waitAllUploadsDone(label: string): Promise<void> {
     let lastNotice = Date.now()
-    const ok = await this.d.waitFor(
+    const st = await this.d.waitFor(
       async () => {
-        const st = await this.d.call<{ total: number; done: number; all: boolean }>('allCardsUploaded')
-        if (st.all) return st
-        if (Date.now() - lastNotice > 30000) {
+        const cp = await this.d.call<{
+          total: number
+          done: number
+          uploading: number
+          waiting: number
+          failed: number
+          settled: boolean
+          detail: Array<{ state: string; pct: string; text: string }>
+        }>('allCardsUploaded')
+        if (cp.failed > 0) {
+          const bad = cp.detail.filter((d) => d.state === 'failed').map((d) => d.text)
+          throw new Error(`有视频上传失败：${bad.join(' / ')}`)
+        }
+        if (cp.settled) return cp
+        if (Date.now() - lastNotice > 15000) {
           lastNotice = Date.now()
-          this.onLog(`   视频还在上传（${st.done}/${st.total} 张卡片已完成），继续等...`)
+          // 卡片本身不一定带百分比，全局的「已上传 xx%」在页面别处，一起打出来更直观
+          const us = await this.d.call<{ progress: string }>('uploadStatus').catch(() => null)
+          const line = cp.detail
+            .map((d) => {
+              const tag =
+                d.state === 'uploading' ? `上传中${d.pct ? ' ' + d.pct : ''}`
+                  : d.state === 'waiting' ? '排队等待上传'
+                    : d.state === 'done' ? '已传完'
+                      : '处理中'
+              return `${(d.text || '').split(' ')[0]}：${tag}`
+            })
+            .join(' | ')
+          this.onLog(`   ${label} 仍在处理${us?.progress ? '（' + us.progress + '）' : ''} —— ${line}`)
         }
         return null
       },
-      { timeoutMs: TIMEOUTS.uploadComplete, intervalMs: 1000 }
+      { timeoutMs: TIMEOUTS.uploadComplete, intervalMs: 1500 }
     )
-    if (!ok) throw new Error(`第 ${nth} 个 P 上传超时（${TIMEOUTS.uploadComplete / 1000}s 内没传完）`)
+    if (!st) throw new Error(`${label} 上传超时（${TIMEOUTS.uploadComplete / 60000} 分钟），已中止`)
+  }
+
+  /** 新加了一个 P：等它（以及先前那些）都传完 */
+  private async waitCardUploaded(nth: number): Promise<void> {
+    await this.waitAllUploadsDone(`第 ${nth} 个 P`)
     this.onLog(`第 ${nth} 个 P 已上传完成`)
   }
 
@@ -814,20 +852,9 @@ export class BiliUploader {
    */
   private async waitUploadComplete(): Promise<void> {
     this.onLog('等待视频上传完成...')
-    let lastNotice = Date.now()
-    const st = await this.d.waitFor(
-      async () => {
-        const s = await this.d.call<{ done: boolean; waitAuto: boolean; progress: string }>('uploadStatus')
-        if (s.done) return s
-        if (Date.now() - lastNotice > 30000) {
-          lastNotice = Date.now()
-          this.onLog(`   上传中${s.progress ? ' ' + s.progress : ''}`)
-        }
-        return null
-      },
-      { timeoutMs: TIMEOUTS.uploadComplete, intervalMs: 2000 }
-    )
-    if (!st) throw new Error(`等待视频上传完成超时（${TIMEOUTS.uploadComplete / 60000} 分钟），已中止`)
+    // 一稿多P：必须所有 P 都传完才能点投稿，否则 B站 会进「等待自动提交」态，
+    // 卡片区收起、按钮消失，后面所有探针都会踩空。
+    await this.waitAllUploadsDone('投稿前')
     this.onLog('上传完成，可以投稿')
   }
 

@@ -918,16 +918,40 @@ export const PAGE_AGENT_SOURCE = String.raw`
     },
 
     /**
-     * 一稿多P：所有卡片是不是都「上传完成」。
-     * 只要有 P 还在传，B站 就不让投稿（按钮禁用 / 弹提示），所以必须逐张核对。
+     * 一稿多P：逐张卡片看上传状态，给「能不能继续」一个可判断、可展示的结果。
+     *
+     * 为什么不能只数「上传完成」四个字：真实大文件上传时卡片显示的是
+     * 「上传中 xx%」，而有的大文件卡在「等待上传」；只要还有卡在传，
+     * 用 done === total 就会一直判「没完成」，日志只剩一个 0/2 的干数字
+     * （2026-12-05 用户实测 507MB 视频时就是这么卡住的 —— 其实只是还在传）。
+     *
+     * 所以这里按状态分类，并把每张卡的进度一并返回，供 Node 侧打进日志：
+     *   uploading → 上传中 / 有百分比     waiting → 等待上传
+     *   failed    → 上传失败              done    → 上传完成
+     * settled = 没有卡在传、也没有失败（标签文案认不出来时也能正确收尾）
      */
     allCardsUploaded() {
       var cards = document.querySelectorAll('.task')
-      var done = 0
+      var out = { total: cards.length, done: 0, uploading: 0, waiting: 0, failed: 0, all: false, detail: [] }
       for (var i = 0; i < cards.length; i++) {
-        if (norm(cards[i].textContent).indexOf('上传完成') >= 0) done++
+        var raw = (cards[i].innerText || cards[i].textContent || '').replace(/\s+/g, ' ').trim()
+        var t = norm(cards[i].textContent)
+        var m = raw.match(/(\d{1,3})\s*%/)
+        var pct = m ? m[1] + '%' : ''
+        var state = 'unknown'
+        if (/上传失败|失败/.test(t)) state = 'failed'
+        else if (t.indexOf('上传中') >= 0 || pct) state = 'uploading'
+        else if (t.indexOf('等待上传') >= 0 || t.indexOf('排队') >= 0) state = 'waiting'
+        else if (t.indexOf('上传完成') >= 0 || t.indexOf('已完成') >= 0) state = 'done'
+        if (state === 'done') out.done++
+        else if (state === 'uploading') out.uploading++
+        else if (state === 'waiting') out.waiting++
+        else if (state === 'failed') out.failed++
+        out.detail.push({ i: i, state: state, pct: pct, text: raw.slice(0, 46) })
       }
-      return { total: cards.length, done: done, all: cards.length > 0 && done === cards.length }
+      out.all = out.total > 0 && out.done === out.total
+      out.settled = out.total > 0 && out.uploading === 0 && out.waiting === 0 && out.failed === 0
+      return out
     },
 
     findMessageBox() {
