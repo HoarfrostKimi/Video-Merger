@@ -164,18 +164,20 @@ export async function openUploadPage(
   const wsUrl = await fetchBrowserWsUrl(port)
   const conn = await CdpConnection.connect(wsUrl)
 
-  // 优先复用已经打开的投稿页，避免重复开标签
+  // 每次都开**新标签**，并关掉所有旧投稿页标签。
+  //
+  // 不能复用旧标签：B站 会把「未上传完的任务」留在页面状态里，
+  // Page.reload 之后它们会原样恢复（2026-12-05 实测：reload 后仍是 1 张卡片）。
+  // 只有全新的标签页才是真正的 0 卡片 —— 实测新标签恒为 0。
+  // 顺带解决「同时存在两个投稿页」：旧标签全部关掉，CDP 只会接管自己新建的那个。
   let targets: CdpTarget[] = []
-  try { targets = await listTargets(port) } catch { /* 忽略，退回新建 */ }
-
-  let targetId: string | null = null
-  const existing = targets.find((t) => t.type === 'page' && t.url.includes('member.bilibili.com/platform/upload'))
-  if (existing) targetId = existing.id
-
-  if (!targetId) {
-    const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
-    targetId = created.targetId
+  try { targets = await listTargets(port) } catch { /* 忽略，直接新建 */ }
+  for (const t of targets) {
+    if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
+    await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
   }
+  const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
+  const targetId = created.targetId
 
   const { sessionId } = await conn.send<{ sessionId: string }>('Target.attachToTarget', {
     targetId,

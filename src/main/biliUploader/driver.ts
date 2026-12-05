@@ -143,8 +143,7 @@ export class Driver {
     await this.clickRect(c, opts)
   }
 
-  /** 把浏览器窗口切到前台（验证码/人工确认时需要用户看得见） */
-  async bringToFront(): Promise<void> {
+  /** 把浏览器窗口切到前台（验证码/人工确认时需要用户看得见） */  async bringToFront(): Promise<void> {
     await this.conn.send('Page.bringToFront', {}, this.sessionId).catch(() => { /* 个别内核不支持，忽略 */ })
   }
 

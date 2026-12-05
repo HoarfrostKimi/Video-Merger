@@ -129,6 +129,23 @@ describe('pageAgent 源码完整性', () => {
     expect(drv).toContain('Page.bringToFront')
   })
 
+  it('开跑前必须保证页面 0 卡片，且每次开新标签并关掉旧投稿页', () => {
+    // 2026-12-05 12:51 真实事故：手动开的窗口 + App 自己开的窗口，两个投稿页并存，
+    // CDP 复用到不干净的那个（还带着上次的卡片），一上传就变成 3 个一模一样的视频。
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('ensureCleanPage')
+    // 必须在上传文件之前清场
+    expect(up.indexOf('ensureCleanPage()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+
+    const br = readFileSync(resolve(__dirname, '../src/main/biliUploader/browser.ts'), 'utf-8')
+    // 不再复用旧标签（复用会带进上次的上传任务）
+    expect(br).not.toContain('优先复用已经打开的投稿页')
+    expect(br).toContain("'Target.createTarget'")
+    expect(br).toContain("'Target.closeTarget'")
+    // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
+    expect(up).not.toContain('this.d.reload()')
+  })
+
   it('分P 上传走「添加视频」按钮（分P 态 B站 把上传区隐藏成 0x0）', () => {
     // 2026-12-05 实测：进分P 编辑态后 .video-entrance 被设成 display:none，
     // .bcc-upload-wrapper 从 960x425 变成 0x0，真实点击无处可落。

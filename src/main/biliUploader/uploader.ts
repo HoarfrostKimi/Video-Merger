@@ -235,6 +235,10 @@ export class BiliUploader {
       await this.waitRiskCaptchaCleared('上传前')
       // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
       await this.dismissDraftRecovery()
+      // 开跑前页面必须是 0 卡片。标签复用/上次运行残留都会把旧卡片带进来，
+      // 一上传就变成「3 个一模一样的视频」（2026-12-05 12:51 真实事故：
+      // 手动开的窗口 + App 自己开的窗口两个投稿页并存，复用到不干净的那个）。
+      await this.ensureCleanPage()
       const input = await this.d.waitForOrThrow(
         async () => {
           const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
@@ -473,6 +477,25 @@ export class BiliUploader {
       }
       if (round < 3) await this.d.sleep(800)
     }
+  }
+
+  /**
+   * 开跑前保证页面是「0 卡片」的干净状态。
+   *
+   * 残留卡片的来源是**标签复用**：CDP 接管一个还带着上次上传任务的标签，
+   * 新上传叠上去就成了「3 个一模一样的视频」（2026-12-05 12:51 真实事故）。
+   *
+   * 已实测 Page.reload 清不掉（B站 会把未完成的上传任务恢复回来，reload 后仍是 1 张），
+   * 只有**新标签页**才是干净的 0 卡片。所以 openUploadPage 现在每次都开新标签、关掉旧标签。
+   * 这里只当一道 tripwire：真残留了就中止，绝不在脏页面上继续上传。
+   */
+  private async ensureCleanPage(): Promise<void> {
+    const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+    if (cards.count === 0) return
+    throw new Error(
+      `上传前页面上已有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}）。` +
+        '继续上传会和它们混成重复分P，已中止。请关掉浏览器里多余的投稿页标签后重试'
+    )
   }
 
   /** 上传后校验分P 卡片数：本次上传被重复入队时立即中止，绝不能把重复视频一起投出去 */
