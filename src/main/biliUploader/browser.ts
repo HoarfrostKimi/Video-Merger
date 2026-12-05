@@ -194,7 +194,8 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
 export async function openUploadPage(
   port: number,
   url: string,
-  onLog: (msg: string) => void = () => {}
+  onLog: (msg: string) => void = () => {},
+  keepExistingUploadTabs = false
 ): Promise<{ conn: CdpConnection; sessionId: string; targetId: string }> {
   const wsUrl = await fetchBrowserWsUrl(port)
   const conn = await CdpConnection.connect(wsUrl)
@@ -230,12 +231,18 @@ export async function openUploadPage(
   const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
   const targetId = created.targetId
 
-  let targets: CdpTarget[] = []
-  try { targets = await listTargets(port) } catch { /* 忽略，直接用刚建好的新标签 */ }
-  for (const t of targets) {
-    if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
-    if (t.id === targetId) continue
-    await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+  // keepExistingUploadTabs = true 时**不关旧投稿页**：
+  // 2026-12-05 用户要求「点完投稿就继续下一个视频」，而点了「立即投稿」之后
+  // B站 是「等视频传完后自动提交」—— 关掉那个页面就等于取消自动投稿。
+  // 所以第 2 个视频起只开新标签，旧标签留着让它自己传完、提交。
+  if (!keepExistingUploadTabs) {
+    let targets: CdpTarget[] = []
+    try { targets = await listTargets(port) } catch { /* 忽略，直接用刚建好的新标签 */ }
+    for (const t of targets) {
+      if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
+      if (t.id === targetId) continue
+      await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+    }
   }
 
   const { sessionId } = await conn.send<{ sessionId: string }>('Target.attachToTarget', {

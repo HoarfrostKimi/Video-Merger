@@ -73,10 +73,11 @@ async function waitPageReady(driver: Driver, onLog: (msg: string) => void): Prom
 /**
  * 跑一整批投稿。
  *
- * 策略：**每个视频单独投一个稿件，全程只用一个投稿页**（2026-12-05 用户定调
- * 「就在一个页面就行」「一个一个投不需要删除」）。
- * 上一个稿件投完后，在同一个标签页里导航回上传页拿一张白纸，
- * 不新开标签、也不关标签 —— 关掉最后一个标签会让 Chrome 直接退出，连 CDP 一起没了。
+ * 策略：**全程只用一个投稿页，按顺序逐个视频投稿**（2026-12-05 用户定调
+ * 「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」）。
+ * 第 1 个视频走主上传区；第 2 个起点「添加视频」加进队列 → 点它自己的卡片
+ * → 填它自己的标题/封面/声明/可见范围 → 点「立即投稿」（不等上传完成）。
+ * B站 会按顺序自动提交，所以既不换页、也不关页。
  *
  * 与旧方案（扩展 + autoFiles URL 参数）的对比：
  *   - 不再需要本地 HTTP 文件服务、不再需要 fetch blob
@@ -114,35 +115,17 @@ export async function runBiliUpload(
   }
 
   const first = await openUploadPage(browser.port, UPLOAD_URL, onLog)
-  let conn = first.conn
-  let sessionId = first.sessionId
-  let targetId = first.targetId
-  let driver = new Driver(conn, sessionId, onLog)
-
-  /**
-   * 换一张全新的投稿页（第 2 个视频起每个视频都要）。
-   *
-   * 每个视频各投一个稿件（2026-12-05 用户定调），所以上一个稿件投完必须拿一张白纸：
-   * 关掉旧标签 + openUploadPage（新建标签 + 清 B站 本地未完成任务 + 导航）。
-   * 关标签不会让浏览器退出 —— launchBrowser 已打开 background_mode。
-   */
-  const freshPage = async (): Promise<Driver> => {
-    try { await conn.send('Target.closeTarget', { targetId }) } catch { /* 关不掉就算了 */ }
-    try { conn.close() } catch { /* ignore */ }
-    const next = await openUploadPage(browser.port, UPLOAD_URL, onLog)
-    conn = next.conn
-    sessionId = next.sessionId
-    targetId = next.targetId
-    driver = new Driver(conn, sessionId, onLog)
-    await waitPageReady(driver, onLog)
-    return driver
-  }
+  const conn = first.conn
+  const sessionId = first.sessionId
+  const targetId = first.targetId
+  const driver = new Driver(conn, sessionId, onLog)
 
   try {
     await waitPageReady(driver, onLog)
 
-    // 每个视频各自一个稿件：第 1 个用当前页，第 2 个起由 freshPage 换新页
-    const uploader = new BiliUploader(driver, opts, onLog, freshPage)
+    // 全程只用这一个页面：第 1 个走主上传区，第 2 个起点「添加视频」加进队列，
+    // 然后点它自己的卡片填表 → 点投稿 → 立刻回去填下一个（2026-12-05 用户定调）
+    const uploader = new BiliUploader(driver, opts, onLog)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 

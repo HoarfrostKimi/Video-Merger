@@ -145,11 +145,11 @@ describe('pageAgent 源码完整性', () => {
     // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
     expect(up).not.toContain('this.d.reload()')
 
-    // 2026-12-05 用户最终定调：每个视频各投一个稿件 → 第 2 个视频起必须换一张全新投稿页
-    // （关标签不会让 Chrome 退出：launchBrowser 已打开 background_mode）
+    // 2026-12-05 用户最终定调：**全程同一个页面**，不开新页、不关页
+    // （「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」）
     const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).toContain('freshPage')
-    expect(up).toContain('pageFactory')
+    expect(idx).not.toContain('freshPage')
+    expect(up).not.toContain('pageFactory')
 
     // B站 会把「未完成上传任务」存在本地，延迟恢复 —— 换页时仍从存储层清掉
     expect(br).toContain('Storage.clearDataForOrigin')
@@ -158,14 +158,16 @@ describe('pageAgent 源码完整性', () => {
     expect(br).not.toMatch(/storageTypes:\s*'[^']*cookies/)
   })
 
-  it('每个视频各自一个稿件：填完它自己的表单就点投稿（2026-12-05 用户最终定调）', () => {
-    // 用户原话：「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
+  it('全程同一个页面：第 2 个起点「添加视频」+ 点自己的卡片，填完就投稿（2026-12-05 用户最终定调）', () => {
+    // 用户原话：「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」
+    //          「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
     //          「每个 P 填完都点投稿」「声明每 P 都设，分区不动」
-    // B站 的「基本设置」跟着当前选中的卡片走（选中第 2 个视频时标题/分区都变成它的），
-    // 一稿多P 会让两个视频抢一套表单，所以改成逐个投稿。
+    // B站 的「基本设置」跟着当前选中的卡片走 → 第 2 个视频必须先点它自己的卡片再填表。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('runSingleVideo')
-    // 不再有「添加视频 / 分P」那套
+    expect(up).toContain('runSingleVideo(task, res, i)')
+    // 第 2 个起：不换页，点「添加视频」加进队列，再点那张卡片进它的表单
+    expect(up).toContain('setFileViaAddVideo')
+    expect(up).toContain("'findTaskCard', keyword")
     expect(up).not.toContain('await this.addPart(')
     expect(up).not.toContain("this.step('添加分P'")
     expect(up).not.toContain('buildSingleSubmission')
@@ -173,9 +175,9 @@ describe('pageAgent 源码完整性', () => {
     // 每个视频走完整流程，标题 / 封面都用它自己的
     expect(up).toContain('this.setTitleStrict(res.title)')
     expect(up).toContain('this.setCoverStrict(task.path, res.name)')
-    // 终检恒为 1 张卡片
-    expect(up).toContain('this.verifyBeforeSubmit(res.title, 1)')
-    expect(up).toContain("assertCardCount(1, '投稿前')")
+    // 终检：第 1 个视频硬断言卡片数，第 2 个起只记日志（上一个投稿后卡片区可能被收起）
+    expect(up).toContain('this.verifyBeforeSubmit(res.title, expectedCards)')
+    expect(up).toContain("assertCardCount(expectedCards, '投稿前')")
   })
 
   it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
@@ -213,7 +215,7 @@ describe('pageAgent 源码完整性', () => {
     expect(up).not.toContain('assertSingleTaskCard')
     expect(up).not.toContain('assertOnlyThisVideo')
     // 必须在「表单已就绪」之后立刻校验首卡
-    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(1, '上传视频后')"))
+    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(expectedCards, '上传视频后')"))
     // 断言失败时要说清楚「卡片多了、请人工关掉」，不能默默往下投
     expect(up).toContain('期望 ${expected} 个')
   })
@@ -224,8 +226,16 @@ describe('pageAgent 源码完整性', () => {
     expect(PAGE_AGENT_SOURCE).toContain('countTaskCards')
     expect(PAGE_AGENT_SOURCE).not.toContain('.task-delete')
     expect(PAGE_AGENT_SOURCE).not.toContain('delete-confirm-container')
-    expect(PAGE_AGENT_SOURCE).not.toContain('findTaskCard')
     expect(PAGE_AGENT_SOURCE).not.toContain('findDeleteConfirm')
+    // findTaskCard 只用来**选中**第 2 个视频的卡片（点它进它自己的表单），不做任何删除
+    const cardFn = PAGE_AGENT_SOURCE.slice(
+      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword)'),
+      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword)') + 900
+    )
+    expect(cardFn).toContain('.task')
+    expect(cardFn).not.toContain('removeChild')
+    expect(cardFn).not.toContain('outerHTML =')
+    expect(cardFn).not.toContain('.click()')
     // 卡片探针只读数量与名字，不做任何「选中 → 删」的动作
     const body = PAGE_AGENT_SOURCE.slice(PAGE_AGENT_SOURCE.indexOf('countTaskCards()'),
       PAGE_AGENT_SOURCE.indexOf('countTaskCards()') + 900)
@@ -274,23 +284,24 @@ describe('pageAgent 源码完整性', () => {
     // （点完必须守着页面等 B站 自动提交落地，关页会取消自动投稿）。
     expect(up).not.toContain('await this.waitCardUploaded(nth)')
     expect(up).not.toContain("await this.step('等待上传完成'")
-    expect(up).toContain('waitPostSubmitDone()')
+    // 点完投稿不等上传、不等落地，直接回去填下一个视频的表单（用户要求）
+    expect(up).not.toContain('waitPostSubmitDone')
     // 进度必须打进日志（含卡片状态 / 百分比），不能只有计数
     expect(up).toContain('仍在处理')
   })
 
-  it('表单填完就投稿（不等上传完成），点完守着页面等自动提交落地', () => {
-    // 2026-12-05 用户要求：「不需要等上传完成再投稿，表单填完就行」。
-    // B站 会在视频传完后自动提交（页面出现「等待视频上传完成后自动提交」），
-    // 但**点完之后绝不能关页/导航**，否则自动投稿会被取消 —— 所以点完必须等落地。
+  it('表单填完就投稿（不等上传完成），点完直接回去填下一个视频', () => {
+    // 2026-12-05 用户要求：「不需要等上传完成再投稿，表单填完就行」
+    // 「点击投稿后就能填下一个的表单了」——点完不等上传、不等落地、不换页。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('private async confirmSubmitted'))
     // 先找按钮直接点（提前投稿），按钮不可点才退回「等上传完成再点」
     expect(fn).toContain("this.onLog('准备投稿（不等上传完成，表单填完就投）...')")
     expect(fn).toContain('上传未完成也先点「立即投稿」')
     expect(fn).toContain('waitUploadComplete()')
-    // 点完之后：等视频传完 + 等提交真正落地
-    expect(fn).toContain('waitPostSubmitDone()')
+    // 点完之后：不等上传、不等落地
+    expect(fn).not.toContain('waitPostSubmitDone()')
+    // waitSubmissionLanded 只留给「等上传完成再点」的兜底路径
     expect(fn).toContain('waitSubmissionLanded()')
     // 「等待自动提交」是提交已被接受的第一信号
     expect(up).toContain('waitAuto')

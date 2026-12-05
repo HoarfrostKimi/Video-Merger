@@ -584,6 +584,41 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { count: cards.length, texts: texts }
     },
 
+    /**
+     * 按关键词（视频文件名，不带扩展名）找到对应的视频卡片，返回可真实点击的中心点。
+     *
+     * 2026-12-05 用户要求沿用插件逻辑：第 2 个视频起用「添加视频」加进队列后，
+     * 必须**点这张卡片**才会切到它的编辑表单（基本设置是跟着当前选中卡片走的）。
+     * 与插件 findCardByText 的差别：这里返回坐标，由 Node 侧发真实鼠标事件（isTrusted）。
+     */
+    findTaskCard(keyword) {
+      var kw = norm(keyword || '')
+      if (!kw) return { ok: false, reason: '关键词为空' }
+      var cards = document.querySelectorAll('.task')
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i]
+        var name = (card.getAttribute && card.getAttribute('title')) || ''
+        var t = norm(name || card.textContent)
+        if (t.indexOf(kw) < 0) continue
+        var target = toClickable(card) || card
+        target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+        var r = target.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) return { ok: false, reason: '卡片不可见（0x0）' }
+        return {
+          ok: true,
+          index: i,
+          c: {
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+            visible: true,
+          },
+        }
+      }
+      return { ok: false, reason: '未找到包含「' + kw.slice(0, 30) + '」的卡片' }
+    },
+
     // ---------- 可见范围 ----------
     /**
      * 「更多设置」折叠区的展开按钮。

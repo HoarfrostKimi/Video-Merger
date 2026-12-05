@@ -145,17 +145,18 @@ describe('每个视频各自一个稿件：表单提前填 + 事后复核（2026
     expect(up).toMatch(/ensureFormFilled/)
   })
 
-  it('不等上传完成就投稿（用户要求），点完再等自动提交落地', () => {
+  it('不等上传完成就投稿（用户要求），点完直接回去填下一个视频的表单', () => {
     expect(up).not.toMatch(/await this\.step\('等待上传完成'/)
-    expect(up).toMatch(/waitPostSubmitDone/)
+    expect(up).not.toMatch(/waitPostSubmitDone/)
+    // waitSubmissionLanded 只留给「等上传完成再点」的兜底路径
     expect(up).toMatch(/waitSubmissionLanded/)
-    // 投稿后卡片区会收起（.task 数量为 0），不能拿 settled 判据白等 30 分钟
-    expect(up).toMatch(/if \(cp\.total > 0 && cp\.settled\)/)
   })
 
-  it('每个视频走完整流程并各投一次（runSingleVideo + pageFactory 换页）', () => {
-    expect(up).toMatch(/private async runSingleVideo/)
-    expect(up).toMatch(/this\.d = await this\.pageFactory\(\)/)
+  it('全程同一个页面：第 2 个起走「添加视频」+ 点自己的卡片（不换页）', () => {
+    expect(up).toMatch(/private async runSingleVideo\(task: UploadTask, res: TaskResult, index: number\)/)
+    expect(up).not.toMatch(/pageFactory/)
+    expect(up).toMatch(/setFileViaAddVideo/)
+    expect(up).toMatch(/findTaskCard/)
     expect(up).not.toMatch(/await this\.addPart\(/)
   })
 
