@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import { PAGE_AGENT_SOURCE } from '../src/main/biliUploader/pageAgent'
 import { ANTI_THROTTLE_FLAGS } from '../src/main/biliUploader/browser'
 
@@ -49,6 +51,33 @@ describe('pageAgent 源码完整性', () => {
   it('排除助手面板自身，避免误判为封面弹窗', () => {
     expect(PAGE_AGENT_SOURCE).toContain('bili-helper-panel')
     expect(PAGE_AGENT_SOURCE).toContain('isSelfPanel')
+  })
+
+  it('登录态判定基于域名/登录表单，而非正文关键词', () => {
+    // 正文关键词会把已登录误判成未登录（创作中心页面文案里本来就有「登录」字样），
+    // 导致就绪等待永远超时 —— 2026-12-05 实测踩过。
+    expect(PAGE_AGENT_SOURCE).toContain('passport\\.bilibili\\.com')
+    expect(PAGE_AGENT_SOURCE).toContain('isLoginPage')
+    expect(PAGE_AGENT_SOURCE).not.toContain('loginHint')
+    // 不能再用 innerText 关键词判断登录
+    expect(PAGE_AGENT_SOURCE).not.toMatch(/扫码登录.*innerText|innerText.*扫码登录/)
+  })
+
+  it('就绪判据不依赖标题框（落地页上传前没有标题框）', () => {
+    // probe 仍返回 titleInputs 供诊断，但 index.ts 的就绪判据必须用 findVideoInput
+    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
+    expect(idx).toContain('findVideoInput')
+    expect(idx).toContain('isLoginPage')
+    // 就绪等待块里不能出现 titleInputs 判据
+    const readyBlock = idx.slice(idx.indexOf('等待投稿页就绪'), idx.indexOf('页面状态: visibility'))
+    expect(readyBlock).not.toContain('titleInputs')
+    expect(readyBlock).toContain('findVideoInput')
+  })
+
+  it('批量循环之外的失败也要截图留证', () => {
+    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
+    expect(idx).toContain("screenshot('fatal'")
+    expect(idx).toContain('投稿中断')
   })
 })
 

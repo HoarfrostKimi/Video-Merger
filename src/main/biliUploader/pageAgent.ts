@@ -177,12 +177,19 @@ export const PAGE_AGENT_SOURCE = String.raw`
   var api = {
     /** 页面基本信息 + 登录态探测 */
     probe() {
+      // 登录态只认域名与登录表单，不做正文关键词匹配 ——
+      // 创作中心正常页面的文案里也会出现「登录」（如「扫码登录」入口、账号安全提示），
+      // 用关键词判断会把已登录误判成未登录，导致永远等不到「就绪」。
+      var host = location.host || ''
+      var isLoginPage = /passport\.bilibili\.com/.test(host) ||
+        !!document.querySelector('input[type="password"], .login-panel, #login-panel')
       return {
         url: location.href,
+        host: host,
         hidden: document.hidden,
         visibility: document.visibilityState,
         hasFocus: document.hasFocus(),
-        loginHint: /登录|扫码登录/.test(document.body.innerText.slice(0, 3000)) && !document.querySelector('input[placeholder*="标题"]'),
+        isLoginPage: isLoginPage,
         titleInputs: document.querySelectorAll('input[placeholder*="标题"], textarea[placeholder*="标题"]').length,
       }
     },

@@ -72,16 +72,22 @@ export async function runBiliUpload(
   const driver = new Driver(conn, sessionId, onLog)
 
   try {
-    // 等页面就绪 + 注入探针
+    // 等页面就绪 + 注入探针。
+    //
+    // 就绪判据 = 「在投稿页 + 已登录 + 视频上传入口已渲染」。
+    // 注意：不能拿「标题输入框存在」当判据 —— 落地页在文件上传前本来就没有标题框，
+    // 标题框是文件传上去之后才渲染的（2026-12-05 实测踩过这个坑，会必然超时）。
     onLog('等待投稿页就绪...')
     await driver.waitForOrThrow(
       async () => {
         await driver.ensureAgent()
-        const p = await driver.call<{ url: string; loginHint?: boolean; titleInputs?: number }>('probe')
-        if (p.loginHint) return null
-        return p.titleInputs && p.titleInputs > 0 ? p : null
+        const p = await driver.call<{ url: string; host?: string; isLoginPage?: boolean }>('probe')
+        if (p.isLoginPage) return null
+        if (!(p.host || '').includes('member.bilibili.com')) return null
+        const input = await driver.call<{ ok: boolean }>('findVideoInput')
+        return input.ok ? { ...p, input } : null
       },
-      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（可能未登录 B站）' }
+      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 上传入口未渲染）' }
     )
 
     const vis = await driver.pageVisibility()
@@ -97,6 +103,18 @@ export async function runBiliUpload(
       onLog(`  ${r.ok ? '✓' : '✗'} ${r.name}${r.error ? ' — ' + r.error : ''}`)
     }
     return result
+  } catch (err) {
+    // 批量循环之外的失败（页面未就绪、浏览器启动后页面异常等）也要留证据。
+    // 之前这类失败只抛错不截图，排查时只能靠猜（2026-12-05 就是这样漏掉的）。
+    const msg = (err as Error).message
+    onLog(`✗ 投稿中断: ${msg}`)
+    try {
+      const shot = await driver.screenshot('fatal', opts.screenshotDir)
+      if (shot) onLog(`现场截图: ${shot}`)
+      const snap = await driver.call('snapshot')
+      onLog(`页面快照: ${JSON.stringify(snap).slice(0, 500)}`)
+    } catch { /* 取证失败不影响抛出原错误 */ }
+    throw err
   } finally {
     if (opts.closeTab) {
       try { await conn.send('Target.closeTarget', { targetId }) } catch { /* ignore */ }
