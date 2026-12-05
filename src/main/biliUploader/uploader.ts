@@ -25,6 +25,9 @@ export interface UploadTask {
   name?: string
 }
 
+/** 开一张全新的投稿页（每个视频各投一个稿件，第 2 个视频起要换页） */
+export type PageFactory = () => Promise<Driver>
+
 export interface UploadOptions {
   /** 可见范围，默认「仅自己可见」（隐私优先） */
   visibility?: string
@@ -110,16 +113,19 @@ const DECLARATION_TARGETS = ['内容无需标注', '无需标注', '不添加创
 const VISIBILITY_OPTIONS = ['公开可见', '仅自己可见', '仅互关可见']
 
 export class BiliUploader {
-  /** 当前视频所在的投稿页（全程只有这一个页面） */
+  /** 当前视频所在的投稿页（每个视频换一张新页） */
   private d: Driver
   private readonly onLog: Logger
   private readonly opts: Required<Pick<UploadOptions, 'visibility' | 'strictVerify'>> & UploadOptions
+  /** 开一张全新的投稿页（第 2 个视频起要用；由 index.ts 提供） */
+  private readonly pageFactory?: PageFactory
   /** 本批次已成功投稿的路径（重跑时跳过，防重复投稿触发风控） */
   private static submitted = new Set<string>()
 
-  constructor(driver: Driver, opts: UploadOptions, onLog: Logger) {
+  constructor(driver: Driver, opts: UploadOptions, onLog: Logger, pageFactory?: PageFactory) {
     this.d = driver
     this.onLog = onLog
+    this.pageFactory = pageFactory
     this.opts = {
       visibility: opts.visibility || '仅自己可见',
       strictVerify: opts.strictVerify !== false,
@@ -168,29 +174,39 @@ export class BiliUploader {
     }
 
     this.onLog('')
-    this.onLog(`===== 本次 ${tasks.length} 个视频 → 同一个稿件（${tasks.length} 个 P）=====`)
+    this.onLog(`===== 本次 ${tasks.length} 个视频 → 每个视频各投一个稿件 =====`)
 
-    try {
-      await this.buildSingleSubmission(tasks, results)
-      for (let i = 0; i < results.length; i++) {
-        results[i].ok = true
-        results[i].submitted = true
-        BiliUploader.submitted.add(tasks[i].path)
-      }
-      this.onLog(`《${results[0].title}》投稿完成（1 个稿件，${results.length} 个 P）`)
-    } catch (err) {
-      // 一稿多P 是原子操作：任何一个 P 没进去，整稿都不能投 —— 否则会投出一个
-      // 内容不全的稿件。这里如实报错，页面上的卡片保持原样，交给用户决定。
-      const msg = (err as Error).message
-      this.onLog(`✗ 投稿失败（整稿未提交）: ${msg}`)
-      for (const r of results) r.error = msg
-      const failedIdx = results.findIndex((r) => r.steps.length > 0 && r.steps[r.steps.length - 1].ok === false)
-      const shot = await this.d.screenshot(`fail-${failedIdx >= 0 ? failedIdx + 1 : 1}`, this.opts.screenshotDir)
-      if (shot && failedIdx >= 0) results[failedIdx].screenshots.push(shot)
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i]
+      const res = results[i]
+      this.onLog('')
+      this.onLog(`----- 第 ${i + 1}/${tasks.length} 个视频: ${res.name} -----`)
+
       try {
-        const snap = await this.d.call('snapshot')
-        this.onLog(`现场快照: ${JSON.stringify(snap).slice(0, 600)}`)
-      } catch { /* 快照失败不影响结果 */ }
+        if (i > 0) {
+          if (!this.pageFactory) {
+            throw new Error('缺少换页能力（pageFactory），无法为第 2 个及之后的视频开新投稿页')
+          }
+          this.onLog('开一张全新的投稿页（清掉 B站 本地未完成任务，避免上一稿的卡片残留）')
+          this.d = await this.pageFactory()
+        }
+        await this.runSingleVideo(task, res)
+        res.ok = true
+        res.submitted = true
+        BiliUploader.submitted.add(task.path)
+        this.onLog(`✓ 《${res.title}》投稿完成`)
+      } catch (err) {
+        // 每个视频是独立稿件，一个失败不阻断后面的；最后统一汇总。
+        const msg = (err as Error).message
+        res.error = msg
+        this.onLog(`✗ 第 ${i + 1} 个视频投稿失败: ${msg}`)
+        const shot = await this.d.screenshot(`fail-${i + 1}`, this.opts.screenshotDir).catch(() => null)
+        if (shot) res.screenshots.push(shot)
+        try {
+          const snap = await this.d.call('snapshot')
+          this.onLog(`现场快照: ${JSON.stringify(snap).slice(0, 600)}`)
+        } catch { /* 快照失败不影响结果 */ }
+      }
     }
 
     const succeeded = results.filter((r) => r.ok).length
@@ -204,23 +220,22 @@ export class BiliUploader {
   }
 
   /**
-   * 建一个稿件：第 1 个视频走上传区，第 2~N 个走「添加视频」，最后统一投稿。
+   * 单个视频走完整流程：上传 → 等表单 → 填标题/声明/可见范围/封面 → 等传完 → 复核 → 终检 → 投稿。
    *
-   * 顺序上把「标题 / 声明 / 可见范围 / 封面」放到所有 P 都加完之后：
-   * 添加视频会让任务列表和表单重新渲染，先填表再添加容易被滚走或覆盖。
+   * 2026-12-05 用户最终定调：「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
+   * 「每个 P 填完都点投稿」「声明每 P 都设，分区不动」。
+   * 也就是每个视频各自一个稿件：标题、封面都用**这个视频自己的**（封面由 ffmpeg 从它截帧）；
+   * 创作声明每个视频都设；分区沿用 B站 自动识别，程序不碰。
    */
-  private async buildSingleSubmission(tasks: UploadTask[], results: TaskResult[]): Promise<void> {
-    const first = tasks[0]
-    const r0 = results[0]
-
-    // Step 1: 上传第 1 个视频（稿件的主视频）
-    await this.step('上传文件', r0, async () => {
+  private async runSingleVideo(task: UploadTask, res: TaskResult): Promise<void> {
+    // Step 1: 上传这个视频
+    await this.step('上传文件', res, async () => {
       await this.d.ensureAgent()
       // 风控验证码会整页接管，先等人工过验证，否则后面全是超时误报
       await this.waitRiskCaptchaCleared('上传前')
       // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
       await this.dismissDraftRecovery()
-      // 开跑前页面必须是 0 卡片：只要有一张残留卡片，投出去就会多一个 P。
+      // 开跑前页面必须是 0 卡片：只要有一张残留卡片，投出去就会多一个视频。
       // 这里只做**断言**，不替用户删东西。
       await this.assertCardCount(0, '上传前')
       const input = await this.d.waitForOrThrow(
@@ -231,12 +246,12 @@ export class BiliUploader {
         { timeoutMs: TIMEOUTS.pageReady, intervalMs: 400, timeoutMessage: '未找到主上传入口 .bcc-upload-wrapper' }
       )
       this.onLog(`找到上传入口: ${input.selector}`)
-      await this.d.setFileToInput([first.path], 'video')
+      await this.d.setFileToInput([task.path], 'video')
       this.onLog('文件已交给浏览器（走磁盘路径，未进内存）')
     })
 
-    // Step 2: 等表单（主视频卡片渲染出来）
-    await this.step('等待表单', r0, async () => {
+    // Step 2: 等表单（视频卡片渲染出来）
+    await this.step('等待表单', res, async () => {
       await this.d.waitForOrThrow(
         async () => {
           const r = await this.d.call<{ ok: boolean }>('findTitleInput')
@@ -245,60 +260,47 @@ export class BiliUploader {
         { timeoutMs: TIMEOUTS.formReady, intervalMs: 500, timeoutMessage: '等待投稿表单超时（600s）' }
       )
       this.onLog('表单已就绪')
-      await this.assertCardCount(1, '上传第 1 个视频后')
+      await this.assertCardCount(1, '上传视频后')
     })
 
-    // Step 3: 表单**提前填**（趁第 1 个视频还在上传）
-    //
-    // 2026-12-05 用户反馈：「投稿后你没有帮我完成表单啊」—— 旧顺序是等所有 P 都传完才填表，
-    // 483MB + 1GB 的视频要传十几分钟，这期间表单一直是空的，看着像没干活。
-    // 现在第 1 个视频的表单一出现就把标题 / 声明 / 可见范围 / 封面全部填好。
-    // 「添加视频」重渲染可能把表单冲掉，所以 Step 6 会**复核 + 补填**。
-    await this.step('填写标题', r0, async () => {
-      await this.setTitleStrict(r0.title)
+    // Step 3: 趁视频还在上传，先把这个视频的表单填完
+    // （2026-12-05 用户反馈「投稿后你没有帮我完成表单」：大文件要传十几分钟，
+    //   等传完再填表，用户会一直盯着空表单）
+    await this.step('填写标题', res, async () => {
+      await this.setTitleStrict(res.title)
     })
 
-    await this.step('创作声明', r0, async () => {
+    await this.step('创作声明', res, async () => {
       await this.setDeclarationStrict()
     })
 
-    await this.step('可见范围', r0, async () => {
+    await this.step('可见范围', res, async () => {
       await this.setVisibilityStrict()
     })
 
     let frames: FrameResult | null = null
-    await this.step('设置封面', r0, async () => {
-      frames = await this.setCoverStrict(first.path, r0.name)
+    await this.step('设置封面', res, async () => {
+      frames = await this.setCoverStrict(task.path, res.name)
     })
 
-    // Step 4: 第 2~N 个视频：同一个稿件里「添加视频」逐个加 P（只等卡片出现，不等传完）
-    for (let i = 1; i < tasks.length; i++) {
-      const res = results[i]
-      this.onLog('')
-      this.onLog(`----- 往同一个稿件里加第 ${i + 1}/${tasks.length} 个 P: ${res.name} -----`)
-      await this.step('添加分P', res, async () => {
-        await this.addPart(tasks[i].path, i + 1, tasks.length)
-      })
-    }
-
-    // Step 5: 等所有 P 都传完（B站 分P 是串行上传的，后面的会一直「等待上传」）
-    await this.step('等待上传完成', r0, async () => {
+    // Step 4: 等这个视频传完
+    await this.step('等待上传完成', res, async () => {
       await this.waitAllUploadsDone('投稿前')
     })
 
-    // Step 6: 表单复核 + 补填（「添加视频」重渲染可能把前面填的东西冲掉）
-    await this.step('表单复核', r0, async () => {
-      frames = await this.ensureFormFilled(r0.title, first.path, r0.name, frames)
+    // Step 5: 表单复核 + 补填（填表期间页面可能重渲染，缺哪项补哪项）
+    await this.step('表单复核', res, async () => {
+      frames = await this.ensureFormFilled(res.title, task.path, res.name, frames)
     })
 
-    // Step 7: 终检 —— 卡片数必须正好等于视频数
-    await this.step('终检', r0, async () => {
-      await this.assertCardCount(tasks.length, '投稿前')
-      await this.verifyBeforeSubmit(r0.title, tasks.length)
+    // Step 6: 终检 —— 卡片数必须正好 1
+    await this.step('终检', res, async () => {
+      await this.assertCardCount(1, '投稿前')
+      await this.verifyBeforeSubmit(res.title, 1)
     })
 
-    // Step 8: 投稿（一次，投出 1 个稿件 N 个 P）
-    await this.step('投稿', r0, async () => {
+    // Step 7: 投稿（这个视频自己的稿件）
+    await this.step('投稿', res, async () => {
       await this.submitStrict()
     })
 
@@ -306,11 +308,10 @@ export class BiliUploader {
   }
 
   /**
-   * 加完所有 P 之后复核表单，缺哪项补哪项。
+   * 复核表单，缺哪项补哪项。
    *
-   * 「添加视频」会重渲染任务列表和表单，标题 / 声明 / 可见范围 / 封面都可能被清掉
-   * （2026-12-05 之前就是因为这个才把填表放到最后）。现在改成提前填 + 事后复核，
-   * 既让用户马上看到表单被填好，又不会因为重渲染漏项。
+   * 填表期间页面可能重渲染（上传进度刷新、封面弹窗开关），标题 / 声明 / 可见范围 / 封面
+   * 都可能被清掉。投稿前逐项读回来核对，缺了就补 —— 宁可重填一次，也不能投出半空的表单。
    */
   private async ensureFormFilled(
     expectedTitle: string,
@@ -350,36 +351,6 @@ export class BiliUploader {
     }
 
     return out
-  }
-
-  /**
-   * 把第 n 个视频作为分P 加进当前稿件：点「添加视频」→ 拦 file chooser → 塞文件 → 等卡片数 +1。
-   *
-   * 「添加视频」是任务列表右上角的 .task-list-content-btn，点它**直接弹文件选择框**
-   * （2026-12-05 实测）；不要点「添加分P」，那个只改文案、不展开上传区。
-   */
-  private async addPart(path: string, nth: number, total: number): Promise<void> {
-    const before = await this.d.call<{ count: number }>('countTaskCards')
-    // 表单刚出来时任务列表还在渲染，等一下再点「添加视频」，否则临时 input 会被 Vue 换掉
-    await this.d.sleep(800)
-    this.onLog(`点「添加视频」，把第 ${nth}/${total} 个视频加进同一个稿件`)
-    await this.d.setFileViaAddVideo([path])
-
-    const after = await this.d.waitForOrThrow(
-      async () => {
-        const c = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-        return c.count >= before.count + 1 ? c : null
-      },
-      {
-        timeoutMs: TIMEOUTS.cardAppear,
-        intervalMs: 500,
-        timeoutMessage: `第 ${nth} 个 P 的卡片没有出现（仍是 ${before.count} 张）`,
-      }
-    )
-    this.onLog(`第 ${nth} 个 P 的卡片已出现（当前 ${after.count} 张: ${after.texts.join(' / ')}）`)
-    // 不在这里等它传完：B站 分P 是串行上传的，第 2 个 P 加进去后一直「等待上传」，
-    // 要等第 1 个传完才开始。统一放到所有 P 都加完之后的「等待上传完成」一步，
-    // 这样表单能先填好，用户不用盯着空表单干等十几分钟。
   }
 
   /**
@@ -609,12 +580,6 @@ export class BiliUploader {
       { timeoutMs: TIMEOUTS.uploadComplete, intervalMs: 1500 }
     )
     if (!st) throw new Error(`${label} 上传超时（${TIMEOUTS.uploadComplete / 60000} 分钟），已中止`)
-  }
-
-  /** 新加了一个 P：等它（以及先前那些）都传完 */
-  private async waitCardUploaded(nth: number): Promise<void> {
-    await this.waitAllUploadsDone(`第 ${nth} 个 P`)
-    this.onLog(`第 ${nth} 个 P 已上传完成`)
   }
 
   /**

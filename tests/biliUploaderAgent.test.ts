@@ -130,66 +130,52 @@ describe('pageAgent 源码完整性', () => {
     expect(drv).toContain('Page.bringToFront')
   })
 
-  it('开跑前必须断言页面 0 卡片，且全程只用一个页面', () => {
+  it('开跑前必须断言页面 0 卡片，且每个视频都从干净页面开始', () => {
     // 2026-12-05 12:51 真实事故：手动开的窗口 + App 自己开的窗口，两个投稿页并存，复用到不干净的那个。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('assertCardCount')
     // 必须在设置文件之前断言
     expect(up.indexOf("assertCardCount(0, '上传前')")).toBeGreaterThan(0)
-    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeLessThan(up.indexOf("setFileToInput([first.path], 'video')"))
+    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
 
     const br = readFileSync(resolve(__dirname, '../src/main/biliUploader/browser.ts'), 'utf-8')
-    // 首屏仍然新建标签（并关掉所有旧投稿页），避免接管到脏页面
+    // 每次都新建标签（并关掉所有旧投稿页），避免接管到脏页面
     expect(br).toContain("'Target.createTarget'")
     expect(br).toContain("'Target.closeTarget'")
     // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
     expect(up).not.toContain('this.d.reload()')
 
-    // 视频之间不新开标签、也不关标签：同一个标签页内导航回去就行
-    // （关掉最后一个标签会让 Chrome 直接退出 → 「CDP 连接已关闭」）
-    // 一稿多P：全程连页面都不用重置，所有视频都在同一个稿件里
+    // 2026-12-05 用户最终定调：每个视频各投一个稿件 → 第 2 个视频起必须换一张全新投稿页
+    // （关标签不会让 Chrome 退出：launchBrowser 已打开 background_mode）
     const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).not.toContain('freshPage')
-    expect(idx).not.toContain('preparePage')
-    expect(idx).not.toContain('driver.navigate')
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('async navigate(')
-    expect(drv).toContain("'Page.navigate'")
+    expect(idx).toContain('freshPage')
+    expect(up).toContain('pageFactory')
 
-    // B站 会把「未完成上传任务」存在本地，延迟恢复 —— 首屏仍从存储层清掉
+    // B站 会把「未完成上传任务」存在本地，延迟恢复 —— 换页时仍从存储层清掉
     expect(br).toContain('Storage.clearDataForOrigin')
     expect(br).toContain('indexeddb,local_storage')
     // 只清 storage，不动 cookies：登录态在 cookie 里
     expect(br).not.toMatch(/storageTypes:\s*'[^']*cookies/)
   })
 
-  it('一稿多P：第 2 个起用「添加视频」加进同一个稿件，最后只投一次', () => {
-    // 2026-12-05 用户定调（第三次修正）：不要独立稿件 ——
-    // 「你投稿完一个视频后面不是可以添加视频吗」。
-    // 实测（scripts/probe-add-video.ts）：点「添加视频」直接弹 file chooser，
-    // 塞完文件卡片数 +1、主标题仍只有一个 → 同一个稿件多一个 P。
+  it('每个视频各自一个稿件：填完它自己的表单就点投稿（2026-12-05 用户最终定调）', () => {
+    // 用户原话：「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
+    //          「每个 P 填完都点投稿」「声明每 P 都设，分区不动」
+    // B站 的「基本设置」跟着当前选中的卡片走（选中第 2 个视频时标题/分区都变成它的），
+    // 一稿多P 会让两个视频抢一套表单，所以改成逐个投稿。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('buildSingleSubmission')
-    // 第 2~N 个走 addPart → driver.setFileViaAddVideo
-    expect(up).toContain('await this.addPart(')
-    expect(up).toContain("this.step('添加分P'")
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('async setFileViaAddVideo(')
-    expect(drv).toContain("'findAddVideoButton'")
-    expect(PAGE_AGENT_SOURCE).toContain('findAddVideoButton')
-    expect(PAGE_AGENT_SOURCE).toContain('.task-list-content-btn')
+    expect(up).toContain('runSingleVideo')
+    // 不再有「添加视频 / 分P」那套
+    expect(up).not.toContain('await this.addPart(')
+    expect(up).not.toContain("this.step('添加分P'")
+    expect(up).not.toContain('buildSingleSubmission')
 
-    // 不许再出现「每个视频一个稿件」的旧结构
-    expect(up).not.toContain('runAdditionalPart')
-    expect(up).not.toContain('runFirstVideo')
-    expect(up).not.toContain('runSingleVideo')
-    expect(up).not.toContain('resetForNextVideo')
-
-    // 一个稿件只投一次
-    expect(up.match(/this\.submitStrict\(\)/g)?.length).toBe(1)
-    // 终检按「视频总数」校验卡片数，而不是恒为 1
-    expect(up).toContain('this.verifyBeforeSubmit(r0.title, tasks.length)')
-    expect(up).toContain("assertCardCount(tasks.length, '投稿前')")
+    // 每个视频走完整流程，标题 / 封面都用它自己的
+    expect(up).toContain('this.setTitleStrict(res.title)')
+    expect(up).toContain('this.setCoverStrict(task.path, res.name)')
+    // 终检恒为 1 张卡片
+    expect(up).toContain('this.verifyBeforeSubmit(res.title, 1)')
+    expect(up).toContain("assertCardCount(1, '投稿前')")
   })
 
   it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
@@ -199,7 +185,7 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('dismissDraftRecovery')
     // 必须在设置文件之前调用
-    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([first.path], 'video')"))
+    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
     // 弹框渲染有延迟，必须轮询多轮，不能只查一次
     const fn = up.slice(up.indexOf('private async dismissDraftRecovery'), up.indexOf('private async assertCardCount'))
     expect(fn).toMatch(/round <= 3|for \(let round/)
@@ -227,7 +213,7 @@ describe('pageAgent 源码完整性', () => {
     expect(up).not.toContain('assertSingleTaskCard')
     expect(up).not.toContain('assertOnlyThisVideo')
     // 必须在「表单已就绪」之后立刻校验首卡
-    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(1, '上传第 1 个视频后')"))
+    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(1, '上传视频后')"))
     // 断言失败时要说清楚「卡片多了、请人工关掉」，不能默默往下投
     expect(up).toContain('期望 ${expected} 个')
   })

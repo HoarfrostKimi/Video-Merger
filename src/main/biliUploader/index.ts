@@ -113,14 +113,36 @@ export async function runBiliUpload(
     })
   }
 
-  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL, onLog)
-  const driver = new Driver(conn, sessionId, onLog)
+  const first = await openUploadPage(browser.port, UPLOAD_URL, onLog)
+  let conn = first.conn
+  let sessionId = first.sessionId
+  let targetId = first.targetId
+  let driver = new Driver(conn, sessionId, onLog)
+
+  /**
+   * 换一张全新的投稿页（第 2 个视频起每个视频都要）。
+   *
+   * 每个视频各投一个稿件（2026-12-05 用户定调），所以上一个稿件投完必须拿一张白纸：
+   * 关掉旧标签 + openUploadPage（新建标签 + 清 B站 本地未完成任务 + 导航）。
+   * 关标签不会让浏览器退出 —— launchBrowser 已打开 background_mode。
+   */
+  const freshPage = async (): Promise<Driver> => {
+    try { await conn.send('Target.closeTarget', { targetId }) } catch { /* 关不掉就算了 */ }
+    try { conn.close() } catch { /* ignore */ }
+    const next = await openUploadPage(browser.port, UPLOAD_URL, onLog)
+    conn = next.conn
+    sessionId = next.sessionId
+    targetId = next.targetId
+    driver = new Driver(conn, sessionId, onLog)
+    await waitPageReady(driver, onLog)
+    return driver
+  }
 
   try {
     await waitPageReady(driver, onLog)
 
-    // 一稿多P：全程只用这一个页面，所有视频通过「添加视频」进同一个稿件，最后投一次。
-    const uploader = new BiliUploader(driver, opts, onLog)
+    // 每个视频各自一个稿件：第 1 个用当前页，第 2 个起由 freshPage 换新页
+    const uploader = new BiliUploader(driver, opts, onLog, freshPage)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 
