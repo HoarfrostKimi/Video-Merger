@@ -1,0 +1,605 @@
+// pageAgent.ts - 注入到 B站投稿页的「只读探针 + 动作原语」
+//
+// 设计原则（这是 A 方案能抗节流的关键）：
+//   页面侧**不做任何等待**。所有等待/重试/超时判定都在 Node 侧用 setTimeout 轮询，
+//   通过 Runtime.evaluate 反复调用这里的同步函数。Node 的 timer 永不被浏览器节流，
+//   所以黑屏、最小化、显示器关闭都不再影响流程。
+//   页面侧只负责：查 DOM、返回可序列化的数据（rect / text / flag）、执行瞬时动作。
+
+/** 注入到页面执行的脚本源码（字符串，运行时通过 Runtime.evaluate 注入） */
+export const PAGE_AGENT_SOURCE = String.raw`
+(function () {
+  if (window.__biliAgent) return
+
+  var PANEL_ID = 'bili-helper-panel'
+
+  function norm(s) { return (s || '').replace(/\s+/g, '') }
+
+  function isSelfPanel(el) {
+    return !!(el && (el.id === PANEL_ID || (el.closest && el.closest('#' + PANEL_ID))))
+  }
+
+  function isVisible(el) {
+    if (!el) return false
+    var r = el.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return false
+    var node = el
+    for (var i = 0; i < 10 && node && node !== document.body; i++) {
+      var s = window.getComputedStyle(node)
+      if (s.display === 'none' || s.visibility === 'hidden') return false
+      node = node.parentElement
+    }
+    return true
+  }
+
+  /** 元素中心点坐标（供 Node 侧发真实鼠标事件） */
+  function centerOf(el) {
+    var r = el.getBoundingClientRect()
+    return {
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+      visible: r.width > 0 && r.height > 0,
+    }
+  }
+
+  function directTextOf(el) {
+    var s = ''
+    for (var i = 0; i < el.childNodes.length; i++) {
+      var n = el.childNodes[i]
+      if (n.nodeType === 3) s += n.nodeValue
+    }
+    return s.trim()
+  }
+
+  /** 按直接文本精确匹配最内层元素（TreeWalker，避免全页遍历） */
+  function findExactText(text, root) {
+    var target = norm(text)
+    if (!target) return null
+    var scope = root || document.body
+    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null)
+    var best = null
+    var node
+    while ((node = walker.nextNode())) {
+      var raw = node.nodeValue
+      if (!raw || !raw.trim()) continue
+      if (raw.indexOf(target) === -1 && raw.trim().length > target.length + 8) continue
+      var el = node.parentElement
+      if (!el || isSelfPanel(el)) continue
+      if (norm(directTextOf(el)) !== target) continue
+      if (!best || el.childNodes.length < best.childNodes.length) best = el
+    }
+    return best
+  }
+
+  /** 从文本元素向上找可点击祖先 */
+  function toClickable(el) {
+    var cur = el
+    while (cur && cur !== document.body) {
+      var tag = cur.tagName.toLowerCase()
+      if (tag === 'button' || tag === 'a' || cur.getAttribute('role') === 'button') return cur
+      var cls = cur.className || ''
+      if (typeof cls === 'string' && (cls.indexOf('btn') >= 0 || cls.indexOf('button') >= 0 || cls.indexOf('link') >= 0 || cls.indexOf('cover') >= 0)) return cur
+      if (window.getComputedStyle(cur).cursor === 'pointer') return cur
+      cur = cur.parentElement
+    }
+    return el
+  }
+
+  /** 按关键词找「像卡片」的最内层可见元素（视频卡片定位） */
+  function findCard(keyword, minW, minH, maxTextLen) {
+    minW = minW || 100; minH = minH || 30; maxTextLen = maxTextLen || 200
+    if (!keyword) return null
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+    var candidates = []
+    var seen = 0
+    var node
+    while ((node = walker.nextNode()) && seen < 30) {
+      var raw = node.nodeValue
+      if (!raw || raw.indexOf(keyword) === -1) continue
+      var el = node.parentElement
+      if (!el || isSelfPanel(el)) continue
+      seen++
+      for (var depth = 0; el && el !== document.body && depth < 10; depth++) {
+        if ((el.textContent || '').length > maxTextLen) break
+        var r = el.getBoundingClientRect()
+        if (r.width >= minW && r.height >= minH) {
+          candidates.push({ el: el, area: r.width * r.height })
+          break
+        }
+        el = el.parentElement
+      }
+    }
+    if (!candidates.length) return null
+    candidates.sort(function (a, b) { return a.area - b.area })
+    return candidates[0].el
+  }
+
+  /** 封面弹窗：以 .cover-editor-head 为锚点取最外层 dialog（含 footer） */
+  function findCoverDialog() {
+    var heads = document.querySelectorAll('.cover-editor-head')
+    for (var i = 0; i < heads.length; i++) {
+      var head = heads[i]
+      if (isSelfPanel(head)) continue
+      var node = head.parentElement
+      var dialogRoot = null
+      while (node && node !== document.body) {
+        if (node.id === PANEL_ID) break
+        var cls = (node.className || '').toString().toLowerCase()
+        if (cls.indexOf('dialog') >= 0 || cls.indexOf('modal') >= 0) dialogRoot = node
+        node = node.parentElement
+      }
+      if (dialogRoot) {
+        var st = window.getComputedStyle(dialogRoot)
+        if (st.display !== 'none' && st.visibility !== 'hidden') return dialogRoot
+      }
+    }
+    var known = document.querySelector(
+      '.el-dialog__wrapper:not([style*="display: none"]), .el-dialog:not([style*="display: none"]), [class*="coverMaker"]:not([style*="display: none"]), [class*="cover-maker"]:not([style*="display: none"]), [class*="coverDialog"]:not([style*="display: none"]), [class*="cover-dialog"]:not([style*="display: none"]), [class*="cover-modal"]:not([style*="display: none"])'
+    )
+    if (known && !isSelfPanel(known)) return known
+    return null
+  }
+
+  /** 封面弹窗是否已关闭（编辑器头不可见即视为关闭） */
+  function isCoverDialogClosed() {
+    var heads = document.querySelectorAll('.cover-editor-head')
+    for (var i = 0; i < heads.length; i++) {
+      var r = heads[i].getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) return false
+    }
+    var cur = findCoverDialog()
+    if (!cur) return true
+    if (!document.body.contains(cur)) return true
+    var s = window.getComputedStyle(cur)
+    return s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0'
+  }
+
+  function isBtnEnabled(btn) {
+    if (!btn) return false
+    if (btn.disabled) return false
+    if (btn.getAttribute('aria-disabled') === 'true') return false
+    var cls = (btn.className || '').toString()
+    if (/is-disabled|disabled/.test(cls)) return false
+    var parent = btn.closest ? btn.closest('[class*="disabled"]') : null
+    if (parent && parent.contains(btn)) return false
+    return true
+  }
+
+  function descEl(el) {
+    if (!el) return null
+    var cls = (el.className || '').toString().trim().replace(/\s+/g, '.')
+    return '<' + el.tagName.toLowerCase() + (cls ? '.' + cls.slice(0, 40) : '') + '>'
+  }
+
+  // ===================== 对外 API（全部同步、返回可 JSON 化数据） =====================
+  var api = {
+    /** 页面基本信息 + 登录态探测 */
+    probe() {
+      return {
+        url: location.href,
+        hidden: document.hidden,
+        visibility: document.visibilityState,
+        hasFocus: document.hasFocus(),
+        loginHint: /登录|扫码登录/.test(document.body.innerText.slice(0, 3000)) && !document.querySelector('input[placeholder*="标题"]'),
+        titleInputs: document.querySelectorAll('input[placeholder*="标题"], textarea[placeholder*="标题"]').length,
+      }
+    },
+
+    /** 找视频上传 file input，返回其 objectId 索引信息（Node 侧用 DOM.setFileInputFiles） */
+    findVideoInput() {
+      var sels = [
+        '.bcc-upload-wrapper input[type="file"]',
+        'input[type="file"][accept*="video"]',
+        'input[type="file"][accept*="mp4"]',
+        '.upload-area input[type="file"]',
+        '[class*="upload"] input[type="file"]',
+        '[class*="drop"] input[type="file"]',
+        'input[type="file"]',
+      ]
+      for (var i = 0; i < sels.length; i++) {
+        var list = document.querySelectorAll(sels[i])
+        for (var j = 0; j < list.length; j++) {
+          var inp = list[j]
+          var accept = (inp.getAttribute('accept') || '').toLowerCase()
+          if (accept.indexOf('image') >= 0) continue
+          if (accept && accept.indexOf('video') === -1 && accept.indexOf('mp4') === -1 && accept.indexOf('.flv') === -1) continue
+          window.__biliAgentInput = inp
+          return { ok: true, selector: sels[i], accept: accept, index: j }
+        }
+      }
+      return { ok: false }
+    },
+
+    /** 找封面 image file input（可能有多个比例），全部登记到 window.__biliAgentCoverInputs */
+    findCoverInputs() {
+      var all = document.querySelectorAll('input[type="file"]')
+      var found = []
+      for (var i = 0; i < all.length; i++) {
+        var inp = all[i]
+        if (isSelfPanel(inp)) continue
+        var accept = (inp.getAttribute('accept') || '').toLowerCase()
+        if (accept.indexOf('image') >= 0 || accept.indexOf('jpg') >= 0 || accept.indexOf('png') >= 0) {
+          found.push(inp)
+        }
+      }
+      if (!found.length) {
+        var dlg = findCoverDialog()
+        if (dlg) {
+          var inDialog = dlg.querySelectorAll('input[type="file"]')
+          for (var k = 0; k < inDialog.length; k++) found.push(inDialog[k])
+        }
+      }
+      window.__biliAgentCoverInputs = found
+      return { ok: found.length > 0, count: found.length }
+    },
+
+    /** 标题输入框：返回第一个可用的（优先精确 placeholder） */
+    findTitleInput() {
+      var precise = ['input[placeholder*="输入标题"]', 'textarea[placeholder*="输入标题"]', 'input[placeholder*="填写标题"]', 'textarea[placeholder*="填写标题"]', 'input[placeholder*="作品标题"]', 'textarea[placeholder*="作品标题"]']
+      for (var i = 0; i < precise.length; i++) {
+        var el = document.querySelector(precise[i])
+        if (el && isVisible(el)) { window.__biliAgentTitle = el; return { ok: true, precise: true, value: el.value || '' } }
+      }
+      var fb = ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]', '[class*="title"] input', '[class*="title"] textarea']
+      for (var j = 0; j < fb.length; j++) {
+        var el2 = document.querySelector(fb[j])
+        if (el2 && isVisible(el2)) { window.__biliAgentTitle = el2; return { ok: true, precise: false, value: el2.value || '' } }
+      }
+      return { ok: false }
+    },
+
+    /** 读当前主标题值（终检用） */
+    readTitle() {
+      var el = window.__biliAgentTitle
+      if (el && document.body.contains(el)) return { ok: true, value: el.value || '' }
+      var r = api.findTitleInput()
+      return r.ok ? { ok: true, value: r.value } : { ok: false, value: '' }
+    },
+
+    /** 用原生 setter 写标题（Vue 兼容），返回写入后的实际值 */
+    setTitle(value) {
+      var el = window.__biliAgentTitle
+      if (!el || !document.body.contains(el)) {
+        var r = api.findTitleInput()
+        if (!r.ok) return { ok: false, reason: '未找到标题输入框' }
+        el = window.__biliAgentTitle
+      }
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      var setter = Object.getOwnPropertyDescriptor(proto, 'value')
+      if (setter && setter.set) setter.set.call(el, value)
+      else el.value = value
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
+      return { ok: true, value: el.value || '' }
+    },
+
+    // ---------- 创作声明 ----------
+    findDeclarationLabel() {
+      var labels = ['创作声明', '创作者声明']
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+      var node, best = null
+      while ((node = walker.nextNode())) {
+        var t = norm(node.nodeValue)
+        if (!t || t.length > 16) continue
+        var hit = false
+        for (var i = 0; i < labels.length; i++) if (t.indexOf(norm(labels[i])) >= 0) hit = true
+        if (!hit) continue
+        var el = node.parentElement
+        if (!el || isSelfPanel(el) || !isVisible(el)) continue
+        if (!best || (el.textContent || '').length < (best.textContent || '').length) best = el
+      }
+      if (!best) return { ok: false }
+      window.__biliAgentDeclLabel = best
+      // 沿祖先链找同行下拉
+      var row = best, selectEl = null
+      for (var d = 0; d < 6 && row && row !== document.body; d++) {
+        selectEl = row.querySelector('.el-select, .bcc-select, [class*="select"]')
+        if (selectEl) break
+        row = row.parentElement
+      }
+      window.__biliAgentDeclScope = (row && row !== document.body) ? row : best.parentElement
+      window.__biliAgentDeclSelect = selectEl
+      return { ok: true, scope: descEl(window.__biliAgentDeclScope), select: descEl(selectEl) }
+    },
+
+    /** 创作声明当前显示值（bcc-select 用 readonly input 显示，必须查 input.value） */
+    readDeclaration() {
+      var scope = window.__biliAgentDeclScope
+      if (!scope || !document.body.contains(scope)) {
+        var r = api.findDeclarationLabel()
+        if (!r.ok) return { ok: false, value: '' }
+        scope = window.__biliAgentDeclScope
+      }
+      var targets = ['内容无需标注', '无需标注', '不添加创作声明', '内容无需添加声明']
+      var norms = targets.map(norm)
+      var hit = function (v) {
+        var n = norm(v)
+        if (!n) return false
+        for (var i = 0; i < norms.length; i++) if (n === norms[i] || n.indexOf(norms[i]) >= 0) return true
+        return false
+      }
+      var inputs = scope.querySelectorAll('input, textarea')
+      for (var i = 0; i < inputs.length; i++) {
+        if (hit(inputs[i].value || '')) return { ok: true, value: norm(inputs[i].value) }
+      }
+      var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null)
+      var node
+      while ((node = walker.nextNode())) {
+        var t = norm(node.nodeValue)
+        if (!t || t.length > 16) continue
+        if (hit(t) && isVisible(node.parentElement)) return { ok: true, value: t }
+      }
+      // 没命中目标值时，把当前显示内容原样返回，便于诊断
+      var shown = ''
+      for (var k = 0; k < inputs.length; k++) if (inputs[k].value) { shown = norm(inputs[k].value); break }
+      return { ok: false, value: shown }
+    },
+
+    /** 声明下拉的候选触发区域（Node 侧逐个发真实点击） */
+    declarationOpeners() {
+      var label = window.__biliAgentDeclLabel
+      var scope = window.__biliAgentDeclScope
+      var selectEl = window.__biliAgentDeclSelect
+      var out = []
+      function push(el, tag) {
+        if (!el || isSelfPanel(el)) return
+        if (!isVisible(el)) return
+        out.push({ tag: tag, c: centerOf(el) })
+      }
+      if (selectEl) {
+        push(selectEl.querySelector('.el-select__wrapper, .el-input__inner, [class*="select__wrapper"], [class*="select-inner"], [class*="trigger"]'), 'trigger')
+        push(selectEl, 'select')
+      }
+      push(label, 'label')
+      push(scope, 'scope')
+      if (scope) push(scope.parentElement, 'scope-parent')
+      return { ok: out.length > 0, openers: out }
+    },
+
+    /** 目标选项此刻是否可见（可见 = 菜单开着 = 还没选中） */
+    findDeclarationOption() {
+      var targets = ['内容无需标注', '无需标注', '不添加创作声明', '内容无需添加声明']
+      var norms = targets.map(norm)
+      var maxHitLen = 20
+      var label = window.__biliAgentDeclLabel
+      var scope = window.__biliAgentDeclScope
+      var best = null
+      var roots = [scope, document]
+      for (var r = 0; r < roots.length; r++) {
+        var root = roots[r]
+        if (!root) continue
+        var els = root.querySelectorAll('[class*="option"], li')
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i]
+          var cls = (el.className || '').toString()
+          if (/hover-tips|tooltip|wrapper/i.test(cls)) continue
+          if (isSelfPanel(el)) continue
+          if (label && label.contains(el)) continue
+          var t = norm(el.textContent)
+          if (!t || t.length > maxHitLen) continue
+          var exact = norms.indexOf(t) >= 0
+          var partial = false
+          for (var k = 0; k < norms.length; k++) if (t.indexOf(norms[k]) >= 0) partial = true
+          if (!exact && !partial) continue
+          var rect = el.getBoundingClientRect()
+          if (rect.width <= 0 || rect.height <= 0 || !isVisible(el)) continue
+          var looksOption = /bcc-option|option-item|(^|[-_ ])option([-_ ]|$)/i.test(cls) ? 0 : 1
+          var score = (exact ? 0 : 1000) + looksOption * 10 + t.length + el.childElementCount * 0.1
+          if (!best || score < best.score) best = { el: el, score: score }
+        }
+        if (best) break
+      }
+      if (!best) return { ok: false }
+      return { ok: true, c: centerOf(best.el), text: norm(best.el.textContent) }
+    },
+
+    // ---------- 可见范围 ----------
+    findVisibility(text) {
+      var target = norm(text || '仅自己可见')
+      var spans = document.querySelectorAll('.check-radio-v2-name')
+      for (var i = 0; i < spans.length; i++) {
+        if (norm(spans[i].textContent) !== target) continue
+        var container = spans[i].closest('.check-radio-v2-container')
+        if (!container) continue
+        var box = container.querySelector('.check-radio-v2-box')
+        var active = container.classList.contains('active') || container.classList.contains('checked') ||
+          (box && box.classList.contains('checked'))
+        return { ok: true, active: !!active, c: centerOf(container) }
+      }
+      // 兜底：直接文本节点匹配
+      var all = document.querySelectorAll('div, span, label')
+      for (var j = 0; j < all.length; j++) {
+        if (norm(directTextOf(all[j])) !== target) continue
+        var clickable = all[j].closest('.check-radio-v2-container') || all[j].parentElement
+        if (!clickable) continue
+        var cls = (clickable.className || '').toString()
+        var act = /active|checked/.test(cls)
+        return { ok: true, active: act, c: centerOf(clickable), fallback: true }
+      }
+      return { ok: false }
+    },
+
+    // ---------- 封面 ----------
+    findCoverEntry() {
+      var labels = ['添加封面', '添加主封面', '封面设置', '更换封面', '选择封面', '上传封面']
+      for (var i = 0; i < labels.length; i++) {
+        var el = findExactText(labels[i])
+        if (el) {
+          var btn = toClickable(el)
+          if (btn && isVisible(btn)) return { ok: true, label: labels[i], c: centerOf(btn) }
+        }
+      }
+      // 结构兜底：找「封面」标签所在表单项里的可点击元素
+      var fallback = ['封面', '* 封面', '添加主封面', '添加封面']
+      var all = document.querySelectorAll('div, span, label')
+      for (var j = 0; j < all.length; j++) {
+        var dt = directTextOf(all[j])
+        if (fallback.indexOf(dt) === -1) continue
+        var parent = all[j].closest('.el-form-item') || all[j].parentElement
+        if (!parent) continue
+        var cand = parent.querySelector('[style*="cursor: pointer"], [class*="cover"], [class*="btn"]')
+        if (cand && isVisible(cand)) return { ok: true, label: '结构兜底', c: centerOf(cand) }
+      }
+      return { ok: false }
+    },
+
+    coverDialogState() {
+      var dlg = findCoverDialog()
+      return { open: !!dlg, closed: isCoverDialogClosed() }
+    },
+
+    /** 封面上传是否完成（无「上传中」提示 + 出现本地 blob/data 预览图） */
+    coverUploaded() {
+      var root = findCoverDialog() || document
+      var all = root.querySelectorAll('*')
+      for (var i = 0; i < all.length; i++) {
+        var t = all[i].textContent || ''
+        if (t.length < 30 && (t.indexOf('上传中') >= 0 || /上传\s*\d+%/.test(t))) return { done: false, reason: '上传中' }
+      }
+      var imgs = root.querySelectorAll('img')
+      for (var j = 0; j < imgs.length; j++) {
+        var src = imgs[j].getAttribute('src') || ''
+        if (/^(blob:|data:)/.test(src) && imgs[j].complete && imgs[j].naturalWidth > 50 && imgs[j].naturalHeight > 50) {
+          return { done: true, how: 'blob' }
+        }
+      }
+      if (findCoverDialog()) {
+        for (var k = 0; k < imgs.length; k++) {
+          var src2 = imgs[k].getAttribute('src') || ''
+          if (/^https?:/.test(src2) && imgs[k].complete && imgs[k].naturalWidth > 50 && imgs[k].naturalHeight > 50) {
+            return { done: true, how: 'http' }
+          }
+        }
+      }
+      return { done: false, reason: '无预览图' }
+    },
+
+    /** 封面确认按钮（「完成」） */
+    findCoverConfirm() {
+      var dlg = findCoverDialog()
+      var root = dlg || document
+      var labels = ['完成', '确定', '应用', '保存', '保存封面', '确认封面', '完成编辑', '使用此封面']
+      for (var i = 0; i < labels.length; i++) {
+        var el = findExactText(labels[i], root)
+        if (el) {
+          var b = toClickable(el)
+          if (b) return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
+        }
+      }
+      var footer = root.querySelector('.bcc-dialog__footer, .bcc-dialog [class*="footer"]')
+      if (footer) {
+        var btns = Array.prototype.slice.call(footer.querySelectorAll('button, [role="button"], [class*="button"], [class*="btn"]'))
+          .filter(function (x) { return (x.textContent || '').trim().length > 0 })
+        var primary = null
+        for (var j = 0; j < btns.length; j++) {
+          if (/primary|submit|confirm|main/i.test((btns[j].className || '').toString())) { primary = btns[j]; break }
+        }
+        var pick = primary || btns[btns.length - 1]
+        if (pick) return { ok: true, label: 'footer兜底', enabled: isBtnEnabled(pick), c: centerOf(pick) }
+      }
+      // 诊断：把按钮区结构返回，便于改版时定位
+      var texts = []
+      var allBtn = root.querySelectorAll('button, [class*="btn"], [class*="button"], [role="button"]')
+      for (var m = 0; m < allBtn.length && texts.length < 20; m++) {
+        var txt = norm(allBtn[m].textContent)
+        if (txt) texts.push(txt)
+      }
+      return { ok: false, buttons: texts, footer: footer ? footer.outerHTML.replace(/\s+/g, ' ').slice(0, 400) : null }
+    },
+
+    /** 封面弹窗关闭按钮（跳过封面时用） */
+    findCoverClose() {
+      var sel = '.cover-editor-head-close, .bcc-dialog__header [class*="close"], [class*="dialog"] [class*="close"], [class*="close-btn"]'
+      var el = document.querySelector(sel)
+      if (el && isVisible(el)) return { ok: true, c: centerOf(el) }
+      return { ok: false }
+    },
+
+    // ---------- 投稿 ----------
+    findSubmitButton() {
+      var el = findExactText('立即投稿')
+      if (!el) return { ok: false }
+      var btn = toClickable(el)
+      return { ok: true, enabled: isBtnEnabled(btn), c: centerOf(btn) }
+    },
+
+    /** 「投稿中」进度文案是否出现（提交生效信号之一） */
+    submitProgressShown() {
+      var txt = document.body.innerText || ''
+      return /投稿中|正在提交/.test(txt)
+    },
+
+    findMessageBox() {
+      var el = document.querySelector('.el-message-box')
+      return { ok: !!el && isVisible(el), text: el ? norm(el.textContent).slice(0, 120) : '' }
+    },
+
+    // ---------- 分P ----------
+    findAddPartButton() {
+      var labels = ['添加分P', '+ 添加分P']
+      for (var i = 0; i < labels.length; i++) {
+        var el = findExactText(labels[i])
+        if (el) {
+          var b = toClickable(el)
+          if (b && isVisible(b)) return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
+        }
+      }
+      return { ok: false }
+    },
+
+    findCard(keyword) {
+      var el = findCard(keyword, 100, 30, 200)
+      if (!el) return { ok: false }
+      var clickable = toClickable(el)
+      return { ok: true, c: centerOf(clickable), tag: clickable.tagName }
+    },
+
+    /** 滚动到指定坐标附近（确保目标在视口内，真实鼠标点击才命中） */
+    scrollIntoView(selector) {
+      var el = document.querySelector(selector)
+      if (el) el.scrollIntoView({ block: 'center', inline: 'center' })
+      return { ok: !!el }
+    },
+
+    /** 页面是否有「未上传/必填未填」类错误提示（终检用） */
+    readFormErrors() {
+      var out = []
+      var all = document.querySelectorAll('[class*="error"], [class*="tip"], [class*="warn"]')
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i]
+        if (isSelfPanel(el) || !isVisible(el)) continue
+        var t = norm(el.textContent)
+        if (t && t.length < 40 && /必填|请上传|请填写|不能为空|请选择/.test(t)) out.push(t)
+        if (out.length >= 10) break
+      }
+      return { ok: out.length > 0, errors: out }
+    },
+
+    /** 错误现场快照（比 outerHTML 更直观，配合 Node 侧截图） */
+    snapshot() {
+      var grab = function (sel, len) {
+        var el = document.querySelector(sel)
+        return el ? el.outerHTML.replace(/\s+/g, ' ').slice(0, len || 500) : null
+      }
+      var dlg = findCoverDialog()
+      return {
+        url: location.href,
+        title: grab('input[placeholder*="标题"], textarea[placeholder*="标题"]', 300),
+        visibility: grab('.check-radio-v2-container', 400),
+        declaration: grab('.el-select, .bcc-select, [class*="select"]', 500),
+        coverDialog: dlg ? dlg.outerHTML.replace(/\s+/g, ' ').slice(0, 900) : null,
+        submit: grab('button', 200),
+        bodyText: norm(document.body.innerText).slice(0, 1200),
+      }
+    },
+  }
+
+  window.__biliAgent = api
+  return true
+})()
+`
+
+/** 页面侧「等待」全部由 Node 轮询完成，这里只保留被复用的纯工具 */
+export const AGENT_GLOBAL = '__biliAgent'

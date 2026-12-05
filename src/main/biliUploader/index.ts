@@ -1,0 +1,92 @@
+// index.ts - A 方案对外入口：启动浏览器 → 接管投稿页 → 批量投稿
+//
+// 用法：
+//   import { runBiliUpload } from './biliUploader'
+//   const result = await runBiliUpload(filePaths, { visibility: '仅自己可见' }, log)
+
+import { launchBrowser, openUploadPage, detectBrowser, ANTI_THROTTLE_FLAGS } from './browser'
+import { Driver } from './driver'
+import { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, type BatchResult, type UploadOptions, type UploadTask } from './uploader'
+import { captureCoverFrames, cleanupFrames } from './frame'
+import { CdpConnection, fetchBrowserWsUrl, listTargets } from './cdp'
+
+export { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, captureCoverFrames, cleanupFrames, detectBrowser, ANTI_THROTTLE_FLAGS }
+export type { BatchResult, UploadOptions, UploadTask }
+export { CdpConnection, fetchBrowserWsUrl, listTargets }
+
+const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
+
+export interface RunOptions extends UploadOptions {
+  /** 浏览器可执行文件，不填自动探测 Chrome → Edge */
+  browserPath?: string
+  /** 浏览器用户数据目录（含登录态），不填取默认 */
+  userDataDir?: string
+  /** profile 名，默认 Default */
+  profileDirectory?: string
+  /** 调试端口，默认 9333 */
+  debugPort?: number
+  /** 结束后是否关闭标签页 */
+  closeTab?: boolean
+}
+
+/**
+ * 跑一整批投稿。
+ *
+ * 与旧方案（扩展 + autoFiles URL 参数）的对比：
+ *   - 不再需要本地 HTTP 文件服务、不再需要 fetch blob
+ *   - 不再需要 content script 注入、不再依赖页面可见性
+ *   - 失败有截图 + 现场快照，不会静默跳过任何必填项
+ */
+export async function runBiliUpload(
+  filePaths: string[],
+  opts: RunOptions = {},
+  onLog: (msg: string) => void = () => {}
+): Promise<BatchResult> {
+  if (!filePaths.length) throw new Error('没有待投稿的文件')
+
+  onLog('启动浏览器（已关闭后台节流，可黑屏/最小化运行）...')
+  const browser = await launchBrowser({
+    executablePath: opts.browserPath,
+    userDataDir: opts.userDataDir,
+    profileDirectory: opts.profileDirectory,
+    debugPort: opts.debugPort,
+    startUrl: UPLOAD_URL,
+  })
+  onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
+
+  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL)
+  const driver = new Driver(conn, sessionId, onLog)
+
+  try {
+    // 等页面就绪 + 注入探针
+    onLog('等待投稿页就绪...')
+    await driver.waitForOrThrow(
+      async () => {
+        await driver.ensureAgent()
+        const p = await driver.call<{ url: string; loginHint?: boolean; titleInputs?: number }>('probe')
+        if (p.loginHint) return null
+        return p.titleInputs && p.titleInputs > 0 ? p : null
+      },
+      { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（可能未登录 B站）' }
+    )
+
+    const vis = await driver.pageVisibility()
+    onLog(`页面状态: visibility=${vis.visibility}, focus=${vis.hasFocus}`)
+
+    const uploader = new BiliUploader(driver, opts, onLog)
+    const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
+    const result = await uploader.runBatch(tasks)
+
+    onLog('')
+    onLog(`===== 全部处理完成：成功 ${result.succeeded}/${result.total} =====`)
+    for (const r of result.results) {
+      onLog(`  ${r.ok ? '✓' : '✗'} ${r.name}${r.error ? ' — ' + r.error : ''}`)
+    }
+    return result
+  } finally {
+    if (opts.closeTab) {
+      try { await conn.send('Target.closeTarget', { targetId }) } catch { /* ignore */ }
+    }
+    conn.close()
+  }
+}

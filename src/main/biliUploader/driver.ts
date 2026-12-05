@@ -1,0 +1,208 @@
+// driver.ts - Node 侧驱动：等待、真实鼠标事件、文件注入、截图
+//
+// 为什么这一层是 A 方案的核心：
+//   所有「等待」都是 Node 的 setTimeout 轮询 + Runtime.evaluate 调同步函数。
+//   Node 的 timer 不受浏览器后台节流影响，所以黑屏 / 最小化 / 显示器关闭都不会误判超时。
+//   所有「点击」走 Input.dispatchMouseEvent —— 这是浏览器合成器级的真实输入事件，
+//   isTrusted=true，比页面内 dispatchEvent 更像真人操作，对风控更友好。
+
+import { writeFileSync, mkdirSync } from 'fs'
+import { join } from 'path'
+import { tmpdir } from 'os'
+import { CdpConnection } from './cdp'
+import { PAGE_AGENT_SOURCE, AGENT_GLOBAL } from './pageAgent'
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+  visible: boolean
+}
+
+export type Logger = (msg: string) => void
+
+export interface WaitOptions {
+  timeoutMs: number
+  intervalMs?: number
+  /** 超时时的错误文案；不填则用默认 */
+  timeoutMessage?: string
+  /** 每次轮询的日志（调试用） */
+  onTick?: (elapsedMs: number) => void
+}
+
+export class Driver {
+  constructor(
+    public readonly conn: CdpConnection,
+    public readonly sessionId: string,
+    private readonly onLog: Logger
+  ) {}
+
+  /** 在页面里执行同步表达式并取回 JSON 结果 */
+  async eval<T = any>(expression: string): Promise<T> {
+    const wrapped = expression.includes(AGENT_GLOBAL) ? expression : expression
+    const res = await this.conn.send<{ result: { value?: T; objectId?: string; description?: string }; exceptionDetails?: any }>(
+      'Runtime.evaluate',
+      {
+        expression: wrapped,
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true,
+      },
+      this.sessionId,
+      60000
+    )
+    if (res.exceptionDetails) {
+      const d = res.exceptionDetails
+      throw new Error(`页面执行异常: ${d.exception?.description || d.text || 'unknown'}`)
+    }
+    return res.result.value as T
+  }
+
+  /** 调用 pageAgent 的 api 方法 */
+  call<T = any>(method: string, ...args: unknown[]): Promise<T> {
+    const argList = args.map((a) => JSON.stringify(a)).join(', ')
+    return this.eval<T>(`${AGENT_GLOBAL}.${method}(${argList})`)
+  }
+
+  /** 注入探针脚本（页面导航后需要重新注入） */
+  async ensureAgent(): Promise<void> {
+    const exists = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`).catch(() => false)
+    if (exists) return
+    // 源码以换行开头：Runtime.evaluate 按表达式解析，交给括号包裹避免 ASI 歧义
+    await this.eval(`(${PAGE_AGENT_SOURCE.trim()})`)
+    const ok = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`)
+    if (!ok) throw new Error('注入页面探针失败')
+  }
+
+  /**
+   * Node 侧轮询等待 —— 替代页面内 setTimeout。
+   * 关键：timeout 用 Node 的墙钟判定，不受页面节流影响。
+   */
+  async waitFor<T>(
+    probe: () => Promise<T | null | false | undefined>,
+    opts: WaitOptions
+  ): Promise<T | null> {
+    const interval = opts.intervalMs ?? 300
+    const start = Date.now()
+    for (;;) {
+      let res: T | null | false | undefined
+      try {
+        res = await probe()
+      } catch (err) {
+        // 探针本身抛错（页面导航中、元素被重建等）视为「条件未满足」，继续轮询
+        if (Date.now() - start >= opts.timeoutMs) {
+          throw new Error(`${opts.timeoutMessage || '等待超时'}（最后一次探针异常: ${(err as Error).message}）`)
+        }
+        await this.sleep(interval)
+        continue
+      }
+      if (res) return res as T
+      const elapsed = Date.now() - start
+      if (elapsed >= opts.timeoutMs) {
+        if (opts.onTick) opts.onTick(elapsed)
+        return null
+      }
+      opts.onTick?.(elapsed)
+      await this.sleep(Math.min(interval, Math.max(50, opts.timeoutMs - elapsed)))
+    }
+  }
+
+  sleep(ms: number): Promise<void> {
+    return new Promise((r) => setTimeout(r, ms))
+  }
+
+  /** 等待条件成立，失败抛错 */
+  async waitForOrThrow<T>(probe: () => Promise<T | null | false | undefined>, opts: WaitOptions): Promise<T> {
+    const res = await this.waitFor(probe, opts)
+    if (!res) throw new Error(opts.timeoutMessage || `等待超时（${opts.timeoutMs}ms）`)
+    return res
+  }
+
+  /**
+   * 真实鼠标点击（Input.dispatchMouseEvent）。
+   * 先 mouseMoved → mousePressed → mouseReleased，浏览器会生成 isTrusted 事件，
+   * 且会正确触发 mousedown / mouseup / click 以及 pointer 事件序列。
+   */
+  async clickRect(rect: Rect, opts: { delayMs?: number } = {}): Promise<void> {
+    if (!rect || !rect.visible) throw new Error('点击目标不可见')
+    const x = rect.x
+    const y = rect.y
+    const base = { x, y, button: 'left' as const, buttons: 0, clickCount: 1 }
+
+    await this.conn.send('Input.dispatchMouseEvent', { ...base, type: 'mouseMoved', buttons: 0 }, this.sessionId)
+    await this.sleep(opts.delayMs ?? 40)
+    await this.conn.send('Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 }, this.sessionId)
+    await this.sleep(opts.delayMs ?? 40)
+    await this.conn.send('Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 }, this.sessionId)
+  }
+
+  /** 按中心点直接点击（用于 agent 返回的 {c: rect} 结构） */
+  async clickAt(c: Rect | undefined, opts?: { delayMs?: number }): Promise<void> {
+    if (!c) throw new Error('缺少点击坐标')
+    await this.clickRect(c, opts)
+  }
+
+  /** 把元素滚到视口中央（真实点击依赖坐标） */
+  async scrollTo(selector: string): Promise<void> {
+    await this.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el) el.scrollIntoView({block:'center',inline:'center'}); return !!el })()`)
+  }
+
+  /**
+   * 用 DOM.setFileInputFiles 把磁盘路径直接喂给 file input。
+   * 相比旧方案的「本地 HTTP 服务 + fetch blob + DataTransfer」：
+   *   - 不占内存（几百 MB 视频不再整体读进 renderer）
+   *   - 不受下载失败影响
+   *   - 不需要 30 分钟过期清理
+   */
+  async setFileToInput(files: string[], picker: 'video' | 'cover', index = 0): Promise<void> {
+    const registered = await this.eval<boolean>(`(() => {
+      const list = ${picker === 'video' ? '[window.__biliAgentInput]' : '(window.__biliAgentCoverInputs || [])'}
+      const el = list[${index}]
+      if (!el || !document.body.contains(el)) return false
+      window.__biliAgentTarget = el
+      return true
+    })()`)
+    if (!registered) throw new Error(`未登记 ${picker} file input（index=${index}）`)
+
+    // 拿 objectId
+    const { result } = await this.conn.send<{ result: { objectId: string } }>(
+      'Runtime.evaluate',
+      { expression: 'window.__biliAgentTarget', returnByValue: false },
+      this.sessionId
+    )
+    if (!result.objectId) throw new Error('无法获取 file input 的 objectId')
+
+    await this.conn.send(
+      'DOM.setFileInputFiles',
+      { files, objectId: result.objectId },
+      this.sessionId
+    )
+  }
+
+  /** 截图存盘（错误现场取证，比 DOM outerHTML 有用得多） */
+  async screenshot(label: string, dir?: string): Promise<string | null> {
+    try {
+      const res = await this.conn.send<{ data: string }>(
+        'Page.captureScreenshot',
+        { format: 'jpeg', quality: 80 },
+        this.sessionId,
+        15000
+      )
+      const outDir = dir || join(tmpdir(), 'video-merger-bili-logs')
+      mkdirSync(outDir, { recursive: true })
+      const file = join(outDir, `${Date.now()}-${label}.jpg`)
+      writeFileSync(file, Buffer.from(res.data, 'base64'))
+      this.onLog(`已截图: ${file}`)
+      return file
+    } catch (err) {
+      this.onLog(`截图失败: ${(err as Error).message}`)
+      return null
+    }
+  }
+
+  /** 当前页面是否可见（仅用于诊断日志，不参与任何流程判定） */
+  async pageVisibility(): Promise<{ hidden: boolean; visibility: string; hasFocus: boolean }> {
+    return this.call('probe')
+  }
+}
