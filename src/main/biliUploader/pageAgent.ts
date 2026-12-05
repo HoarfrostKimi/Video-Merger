@@ -485,6 +485,14 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return { ok: true, present: true, text: norm(btn.textContent), c: centerOf(btn) }
     },
 
+    /** 当前页面的分P 视频卡片数量（>1 说明混入了旧草稿） */
+    countTaskCards() {
+      var cards = document.querySelectorAll('.task')
+      var texts = []
+      for (var i = 0; i < cards.length && i < 10; i++) texts.push(norm(cards[i].textContent).slice(0, 40))
+      return { count: cards.length, texts: texts }
+    },
+
     // ---------- 可见范围 ----------
     /**
      * 「更多设置」折叠区的展开按钮。

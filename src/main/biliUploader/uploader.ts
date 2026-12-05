@@ -214,6 +214,8 @@ export class BiliUploader {
         { timeoutMs: TIMEOUTS.formReady, intervalMs: 500, timeoutMessage: '等待投稿表单超时（600s）' }
       )
       this.onLog('表单已就绪')
+      // 表单出来时卡片已渲染，此刻校验最准（防止旧草稿分P 混进来）
+      await this.assertSingleTaskCard()
     })
 
     // Step 3: 填标题
@@ -420,22 +422,40 @@ export class BiliUploader {
    * 不处理会导致：旧草稿与本次上传并存（投稿变多分P）+ 弹框挡住上传。
    */
   private async dismissDraftRecovery(): Promise<void> {
-    const dlg = await this.d.call<{ ok: boolean; present?: boolean; reason?: string; text?: string; c?: Rect }>('findDraftResumeDialog')
-    if (!dlg.present) return
-    if (!dlg.ok) {
-      this.onLog(`检测到草稿恢复提示，但无法点击「不用了」（${dlg.reason || '未知'}）`)
-      return
+    // 弹框渲染比上传入口晚，就绪后立刻查经常查不到（2026-12-05 12:05 实测：
+    // 没打印这一行 → 三次失败留下的 3 个草稿分P 全被一起投出去了）。
+    // 所以这里轮询几轮，宁可多等 1.6s。
+    for (let round = 1; round <= 3; round++) {
+      const dlg = await this.d.call<{ ok: boolean; present?: boolean; reason?: string; text?: string; c?: Rect }>('findDraftResumeDialog')
+      if (dlg.present) {
+        if (!dlg.ok) {
+          this.onLog(`检测到草稿恢复提示，但无法点击「不用了」（${dlg.reason || '未知'}）`)
+          return
+        }
+        this.onLog(`检测到上次未提交的草稿，选择「${dlg.text}」从干净页面开始`)
+        await this.d.clickAt(dlg.c, { delayMs: 60 })
+        await this.d.waitFor(
+          async () => {
+            const r = await this.d.call<{ present: boolean }>('findDraftResumeDialog')
+            return r.present ? null : r
+          },
+          { timeoutMs: 5000, intervalMs: 250 }
+        )
+        this.onLog('草稿提示已关闭')
+        return
+      }
+      if (round < 3) await this.d.sleep(800)
     }
-    this.onLog(`检测到上次未提交的草稿，选择「${dlg.text}」从干净页面开始`)
-    await this.d.clickAt(dlg.c, { delayMs: 60 })
-    await this.d.waitFor(
-      async () => {
-        const r = await this.d.call<{ present: boolean }>('findDraftResumeDialog')
-        return r.present ? null : r
-      },
-      { timeoutMs: 5000, intervalMs: 250 }
+  }
+
+  /** 上传后校验分P 卡片数：混入旧草稿时立即中止，绝不能把重复视频一起投出去 */
+  private async assertSingleTaskCard(): Promise<void> {
+    const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+    if (cards.count <= 1) return
+    throw new Error(
+      `页面存在 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），其中混入了 B站 本地草稿的分P。` +
+      '继续投稿会把旧视频一起投成重复分P，已中止。请到投稿页点「不用了」或手动删除旧分P 后重试'
     )
-    this.onLog('草稿提示已关闭')
   }
 
   /**

@@ -191,10 +191,23 @@ describe('pageAgent 源码完整性', () => {
   it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
     expect(PAGE_AGENT_SOURCE).toContain('findDraftResumeDialog')
     expect(PAGE_AGENT_SOURCE).toContain('未提交的视频')
+    expect(PAGE_AGENT_SOURCE).toContain('countTaskCards')
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('dismissDraftRecovery')
     // 必须在设置文件之前调用
     expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+    // 弹框渲染有延迟，必须轮询多轮，不能只查一次
+    const fn = up.slice(up.indexOf('private async dismissDraftRecovery'), up.indexOf('private async assertSingleTaskCard'))
+    expect(fn).toMatch(/round <= 3|for \(let round/)
+  })
+
+  it('上传后校验分P 卡片数，混入旧草稿时中止而不是把重复视频投出去', () => {
+    // 2026-12-05 12:05 真实事故：三次失败留下的 3 个草稿分P 被一起投出去
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('assertSingleTaskCard')
+    expect(up).toContain('重复分P')
+    // 必须在「表单已就绪」之后立刻校验
+    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard()'))
   })
 
   it('视频上传走 file chooser 拦截（isTrusted），旧路径仅作兜底', () => {
