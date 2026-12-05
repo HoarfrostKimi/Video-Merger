@@ -87,35 +87,6 @@ export const PAGE_AGENT_SOURCE = String.raw`
     return el
   }
 
-  /** 按关键词找「像卡片」的最内层可见元素（视频卡片定位） */
-  function findCard(keyword, minW, minH, maxTextLen) {
-    minW = minW || 100; minH = minH || 30; maxTextLen = maxTextLen || 200
-    if (!keyword) return null
-    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
-    var candidates = []
-    var seen = 0
-    var node
-    while ((node = walker.nextNode()) && seen < 30) {
-      var raw = node.nodeValue
-      if (!raw || raw.indexOf(keyword) === -1) continue
-      var el = node.parentElement
-      if (!el || isSelfPanel(el)) continue
-      seen++
-      for (var depth = 0; el && el !== document.body && depth < 10; depth++) {
-        if ((el.textContent || '').length > maxTextLen) break
-        var r = el.getBoundingClientRect()
-        if (r.width >= minW && r.height >= minH) {
-          candidates.push({ el: el, area: r.width * r.height })
-          break
-        }
-        el = el.parentElement
-      }
-    }
-    if (!candidates.length) return null
-    candidates.sort(function (a, b) { return a.area - b.area })
-    return candidates[0].el
-  }
-
   /** 封面弹窗：以 .cover-editor-head 为锚点取最外层 dialog（含 footer） */
   function findCoverDialog() {
     var heads = document.querySelectorAll('.cover-editor-head')
@@ -238,26 +209,78 @@ export const PAGE_AGENT_SOURCE = String.raw`
     },
 
     /** 找封面 image file input（可能有多个比例），全部登记到 window.__biliAgentCoverInputs */
+    /** 封面弹窗里的 image input（真正的那个在 .cover-upload 里，全弹窗只有这一个） */
     findCoverInputs() {
-      var all = document.querySelectorAll('input[type="file"]')
       var found = []
-      for (var i = 0; i < all.length; i++) {
-        var inp = all[i]
-        if (isSelfPanel(inp)) continue
-        var accept = (inp.getAttribute('accept') || '').toLowerCase()
-        if (accept.indexOf('image') >= 0 || accept.indexOf('jpg') >= 0 || accept.indexOf('png') >= 0) {
-          found.push(inp)
-        }
+      // 1) 最准：封面编辑器自己的上传区
+      var own = document.querySelectorAll('.cover-upload input[type="file"], .cover-editor-panel input[type="file"]')
+      for (var i = 0; i < own.length; i++) {
+        if (isSelfPanel(own[i])) continue
+        var a = (own[i].getAttribute('accept') || '').toLowerCase()
+        if (a.indexOf('image') >= 0 || a.indexOf('jpg') >= 0 || a.indexOf('png') >= 0) found.push(own[i])
       }
+      // 2) 兜底：全文档的 image input（左侧「贴纸 / 文字」也有 image input，会混进来 ——
+      //    所以只在第 1 步一个都没找到时才用，并且仍然要求可见或至少尺寸非 0）
       if (!found.length) {
-        var dlg = findCoverDialog()
-        if (dlg) {
-          var inDialog = dlg.querySelectorAll('input[type="file"]')
-          for (var k = 0; k < inDialog.length; k++) found.push(inDialog[k])
+        var all = document.querySelectorAll('input[type="file"]')
+        for (var k = 0; k < all.length; k++) {
+          if (isSelfPanel(all[k])) continue
+          var ac = (all[k].getAttribute('accept') || '').toLowerCase()
+          if (ac.indexOf('image') >= 0 || ac.indexOf('jpg') >= 0 || ac.indexOf('png') >= 0) found.push(all[k])
         }
       }
       window.__biliAgentCoverInputs = found
       return { ok: found.length > 0, count: found.length }
+    },
+
+    /**
+     * 「双比例同步改动」开关。
+     * B站 封面弹窗默认**不同步**：传一张图只填 4:3，16:9 还是空的
+     * （2026-12-05 用户实测反馈「封面没有传16:9」就是这个原因）。
+     * 打开这个开关后，一张图会同时应用到两个比例 —— 这是 B站 自己的正规做法。
+     */
+    findCoverSync() {
+      var box = document.querySelector('.sync-checkbox-wrapper')
+      if (!box) {
+        var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+        var node
+        while ((node = w.nextNode())) {
+          if (norm(node.nodeValue).indexOf('双比例同步') < 0) continue
+          box = toClickable(node.parentElement)
+          if (box) break
+        }
+      }
+      if (!box) return { ok: false }
+      var cls = (box.className || '').toString()
+      var checked = /checked|active|selected/.test(cls) || !!box.querySelector('[class*="checked"]')
+      var r = box.getBoundingClientRect()
+      return { ok: r.width > 0, checked: checked, cls: cls.slice(0, 60), c: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 } }
+    },
+
+    /** 勾上「双比例同步改动」（用 DOM 事件序列，不依赖坐标） */
+    clickCoverSync() {
+      var box = document.querySelector('.sync-checkbox-wrapper')
+      if (!box) return { ok: false, reason: '没找到同步开关' }
+      var target = box.querySelector('input[type="checkbox"], .bcc-checkbox, [class*="checkbox"]') || box
+      var r = box.getBoundingClientRect()
+      var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }
+      target.dispatchEvent(new MouseEvent('mousedown', opts))
+      target.dispatchEvent(new MouseEvent('mouseup', opts))
+      target.dispatchEvent(new MouseEvent('click', opts))
+      return { ok: true }
+    },
+
+    /** 封面弹窗里已经出图的数量（用于确认 4:3 / 16:9 都填上了） */
+    coverPreviewCount() {
+      var dlg = document.querySelector('.cover-editor-panel')
+      if (!dlg) return { ok: false, count: 0 }
+      var imgs = dlg.querySelectorAll('img, canvas')
+      var n = 0
+      for (var i = 0; i < imgs.length; i++) {
+        var r = imgs[i].getBoundingClientRect()
+        if (r.width > 60 && r.height > 40) n++
+      }
+      return { ok: true, count: n }
     },
 
     /** 标题输入框：返回第一个可用的（优先精确 placeholder） */
@@ -808,7 +831,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
       // 页面上可能同时存在多个「立即投稿」文本节点（桌面底栏 + 隐藏的移动端布局 / 弹层残留），
       // findExactText 只返回一个，很容易命中隐藏的那个 → rect 0x0 → 点击报「目标不可见」
       // （2026-12-05 12:17 真实投稿：第 1 个视频就死在这）。
-      // 这里收集所有候选，优先返回可见且未禁用的。
+      // 这里收集所有候选，只认**可见**的；全都不可见就明确回 ok:false，
+      // 让上层能把它当「按钮已消失（提交后页面进入等待态）」的信号，而不是拿 0x0 去点。
       var cands = []
       var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
       var node
@@ -821,17 +845,70 @@ export const PAGE_AGENT_SOURCE = String.raw`
         var r = btn.getBoundingClientRect()
         cands.push({ el: btn, w: r.width, h: r.height, enabled: isBtnEnabled(btn) })
       }
-      if (!cands.length) return { ok: false }
+      if (!cands.length) return { ok: false, reason: 'no-text' }
       var pick = null
       for (var i = 0; i < cands.length; i++) {
         if (cands[i].w > 0 && cands[i].h > 0 && cands[i].enabled) { pick = cands[i]; break }
       }
       if (!pick) for (var j = 0; j < cands.length; j++) if (cands[j].w > 0 && cands[j].h > 0) { pick = cands[j]; break }
-      if (!pick) pick = cands[0]
-      if (pick.w > 0 && pick.el.scrollIntoView) {
-        pick.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      if (!pick) return { ok: false, reason: 'invisible', candidates: cands.length }
+      window.__biliAgentSubmit = pick.el
+
+      if (pick.el.scrollIntoView) pick.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      var r2 = pick.el.getBoundingClientRect()
+      // 锚点可能被 teleport 到固定底栏里，scrollIntoView 动不了它 → 整页滚到底再量一次。
+      // 坐标必须在视口内，否则 Input.dispatchMouseEvent 点在视口外等于没点
+      // （2026-12-05 13:45 实测：按钮 rect.y=1716 而 innerHeight=1076，点了页面毫无反应）。
+      if (r2.top < 0 || r2.bottom > window.innerHeight) {
+        window.scrollTo(0, document.documentElement.scrollHeight)
+        r2 = pick.el.getBoundingClientRect()
       }
-      return { ok: true, enabled: pick.enabled, candidates: cands.length, c: centerOf(pick.el) }
+      var inView = r2.top >= 0 && r2.bottom <= window.innerHeight && r2.width > 0
+      return {
+        ok: true,
+        enabled: pick.enabled,
+        candidates: cands.length,
+        inViewport: inView,
+        rect: { x: Math.round(r2.left), y: Math.round(r2.top), w: Math.round(r2.width), h: Math.round(r2.height) },
+        c: centerOf(pick.el),
+      }
+    },
+
+    /**
+     * 不依赖坐标直接点「立即投稿」（element.click()）。
+     * 供「按钮在固定底栏 / 视口外」的场景兜底 —— 真实坐标点在视口外等于没点。
+     */
+    clickSubmitButton() {
+      var el = window.__biliAgentSubmit
+      if (!el || !document.body.contains(el)) {
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null)
+        var node
+        while ((node = walker.nextNode())) {
+          if (norm(node.nodeValue) !== '立即投稿') continue
+          if (node.parentElement) { el = toClickable(node.parentElement); break }
+        }
+      }
+      if (!el) return { ok: false, reason: '没找到「立即投稿」' }
+      el.click()
+      return { ok: true, cls: (el.className || '').toString().slice(0, 60) }
+    },
+
+    /**
+     * 上传/提交阶段状态。用于两个判断：
+     *   1. 点「立即投稿」之前必须先等「上传完成」，否则 B站 会进入
+     *      「等待视频上传完成后自动提交」的等待态，页面结构全变、后续步骤全部踩空。
+     *   2. 点完之后靠 waitAuto 确认提交请求已经被接受。
+     */
+    uploadStatus() {
+      var txt = norm(document.body.innerText || '')
+      var prog = txt.match(/已上传[:：]\s*[^ ]+/)
+      return {
+        cards: document.querySelectorAll('.task').length,
+        done: txt.indexOf('上传完成') >= 0,
+        waitAuto: txt.indexOf('等待视频上传完成后自动提交') >= 0,
+        submitting: /投稿中|正在提交/.test(txt),
+        progress: prog ? prog[0] : '',
+      }
     },
 
     /** 「投稿中」进度文案是否出现（提交生效信号之一） */
@@ -840,75 +917,151 @@ export const PAGE_AGENT_SOURCE = String.raw`
       return /投稿中|正在提交/.test(txt)
     },
 
+    /**
+     * 一稿多P：所有卡片是不是都「上传完成」。
+     * 只要有 P 还在传，B站 就不让投稿（按钮禁用 / 弹提示），所以必须逐张核对。
+     */
+    allCardsUploaded() {
+      var cards = document.querySelectorAll('.task')
+      var done = 0
+      for (var i = 0; i < cards.length; i++) {
+        if (norm(cards[i].textContent).indexOf('上传完成') >= 0) done++
+      }
+      return { total: cards.length, done: done, all: cards.length > 0 && done === cards.length }
+    },
+
     findMessageBox() {
       var el = document.querySelector('.el-message-box')
       return { ok: !!el && isVisible(el), text: el ? norm(el.textContent).slice(0, 120) : '' }
     },
 
-    // ---------- 视频卡片 ----------
     /**
-     * 第 index 张视频卡片的位置与名字。
-     * 卡片本身没有 id，只能按下标取；名字优先用 title 属性（= 文件名）。
+     * 点封面「完成」时 B站 弹的确认框：
+     *   「检测到个人空间封面（16:9）未修改
+     *     未修改可能导致不同场景封面展示不一致。是否将「4:3封面」的改动同步到「16:9封面」？
+     *     ［不同步，手动编辑］［确认同步］」
+     *
+     * 两个按钮都要能点到：
+     *   manual → 「不同步，手动编辑」：B站 自己给的手动编辑入口，点了会切到 16:9 画布，
+     *            这时候再传 16:9 的图，就是「两张各传各的」。
+     *   sync   → 「确认同步」：把 4:3 的图同步过去（补救路径，只在手动编辑也失败时才用）。
      */
-    findTaskCard(index) {
-      var cards = document.querySelectorAll('.task')
-      var i = typeof index === 'number' ? index : 0
-      if (i < 0 || i >= cards.length) return { ok: false, total: cards.length }
-      var c = cards[i]
-      var item = c.closest('.task-list-content-item') || c.parentElement || c
-      if (item.scrollIntoView) item.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-      var r = (c.getBoundingClientRect().width > 0 ? c : item).getBoundingClientRect()
-      return { ok: true, total: cards.length, name: (c.getAttribute && c.getAttribute('title')) || norm(c.textContent).slice(0, 40), c: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), visible: r.width > 0 && r.height > 0 } }
-    },
+    findCoverNotModified() {
+      var norm2 = norm(document.body.innerText || '')
+      if (norm2.indexOf('未修改') < 0 && norm2.indexOf('确认同步') < 0) return { ok: true, present: false }
 
-    /**
-     * 第 index 张卡片的删除按钮（.task-delete）。
-     * 重要：B站 只给**当前选中的那张卡片**渲染删除按钮 ——
-     * 全页面只有一个 .task-delete，而且**不跟随鼠标悬停**（2026-12-05 实测）。
-     * 所以调用方必须先点一下卡片把它选中，等 500~600ms 再调本方法。
-     */
-    findTaskDelete(index) {
-      var cards = document.querySelectorAll('.task')
-      var i = typeof index === 'number' ? index : 0
-      if (i < 0 || i >= cards.length) return { ok: false }
-      var card = cards[i]
-      var item = card.closest('.task-list-content-item') || card.parentElement
-      var del = item ? item.querySelector('.task-delete') : null
-      // 兜底：全局那一个删除按钮，确认它属于这张卡片才认
-      if (!del) {
-        var all = document.querySelectorAll('.task-delete')
-        for (var k = 0; k < all.length; k++) {
-          var owner = all[k].closest('.task-list-content-item')
-          if (owner && owner.querySelector('.task') === card) { del = all[k]; break }
+      function pickByText(text) {
+        var all = document.querySelectorAll('div, span, button, [role="button"]')
+        for (var i = 0; i < all.length; i++) {
+          if (norm(all[i].textContent) !== norm(text)) continue
+          var b = toClickable(all[i])
+          if (!b || isSelfPanel(b)) continue
+          var r = b.getBoundingClientRect()
+          if (r.width <= 0 || r.height <= 0) continue
+          return centerOf(b)
         }
+        return null
       }
-      if (!del) return { ok: false, reason: '这张卡片还没被选中，删除按钮没渲染' }
-      var r = del.getBoundingClientRect()
-      if (r.width <= 0 || r.height <= 0) return { ok: false, reason: '删除按钮不可见' }
-      return { ok: true, c: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), visible: true } }
+      var manual = pickByText('不同步，手动编辑')
+      var sync = pickByText('确认同步')
+      var shown = findExactText('不同步，手动编辑')
+      if (!shown) {
+        // 给诊断用：把确认框正文抓一段
+        var body = norm(document.body.innerText || '')
+        var at = body.indexOf('未修改')
+        return { ok: false, present: true, manual: manual, sync: sync, text: at >= 0 ? body.slice(Math.max(0, at - 20), at + 120) : body.slice(0, 120) }
+      }
+      return { ok: !!(manual || sync), present: true, manual: manual, sync: sync, text: '检测到封面未修改' }
     },
 
-    /** 删除视频卡片的二次确认框「确定」（.delete-confirm-container） */
-    findDeleteConfirm() {
-      var box = document.querySelector('.delete-confirm-container')
-      if (!box) return { ok: false }
-      var br = box.getBoundingClientRect()
-      if (br.width <= 0 || br.height <= 0) return { ok: false }
-      var all = box.querySelectorAll('button, [class*="btn"], [role="button"], div, span')
+    /**
+     * 封面编辑器里某个比例面板的状态（4:3 = 首页推荐，16:9 = 个人空间）。
+     *
+     * 2026-12-05 实测的真实结构（scripts/probe-cover-layout.ts dump 出来的）：
+     *   .cover-editor-panel-canvas
+     *     div.active   → .cover-editor-panel-canvas-title  「首页推荐封面（4:3）」+ .sync.ratio_4_3
+     *                    .cover-editor-panel-canvas-image.editor_4_3  → canvas.lower-canvas
+     *     div.inactive → 同上，标题「个人空间封面（16:9）」+ .sync.ratio_16_9
+     *                    .cover-editor-panel-canvas-image.editor_16_9 → canvas.lower-canvas
+     *   .cover-editor-panel-select
+     *     .cover-upload → 「上传封面 / 拖拽图片或点击上传」  ← 全弹窗**只有一个**上传入口
+     *
+     * 也就是说两个比例不是「可切换的标签页」，而是两块画布；上传入口只有一个，
+     * 图片只会进**当前 active 的那块画布**。之前一直没传上 16:9 的原因就在这里：
+     * 只往「上传封面」塞了两张图，两张都进了当时 active 的 4:3 画布。
+     *
+     * 「这个比例填上了没有」不在这里判断 —— B站 会给空画布画一张默认封面，
+     * 像素/裁切框都看不出「有没有手动改过」。真正的判据是点「完成」时
+     * 会不会弹「检测到个人空间封面（16:9）未修改」（见 findCoverNotModified）。
+     */
+    coverRatioPanel(ratio) {
+      var suffix = ratio === '169' ? '.editor_16_9' : '.editor_4_3'
+      var box = document.querySelector('.cover-editor-panel-canvas-image' + suffix)
+      if (!box) return { ok: false, reason: '没找到 ' + suffix + ' 画布' }
+      var panel = box.parentElement
+      var cls = (panel.className || '').toString()
+      // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
+      var tokens = cls.split(/\s+/)
+      var active = false
+      for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
+
+      var title = panel.querySelector('.cover-editor-panel-canvas-title')
+      return {
+        ok: true,
+        active: active,
+        /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
+        canvas: centerOf(box),
+        title: title ? centerOf(title) : null,
+      }
+    },
+
+    /** 全弹窗唯一的「上传封面」入口（图片只进当前 active 的那个比例画布） */
+    findCoverUploadEntry() {
+      var el = document.querySelector('.cover-upload .upload-area, .cover-upload .main-text, .cover-upload')
+      if (!el || isSelfPanel(el)) return { ok: false, reason: '没找到「上传封面」入口' }
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      var r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return { ok: false, reason: '「上传封面」入口不可见' }
+      return { ok: true, c: centerOf(el) }
+    },
+
+    /**
+     * 任务列表右上角的「添加视频」按钮 —— 分P 的唯一入口。
+     *
+     * 2026-12-05 实测：点它**直接弹文件选择框**，塞完文件后卡片数 +1，
+     * 而主标题仍只有一个 → 同一个稿件里多了一个 P。
+     * 不要点「添加分P」：那个只改文案、不展开上传区（此时 .video-entrance 被 display:none）。
+     */
+    findAddVideoButton() {
+      var all = document.querySelectorAll('.task-list-content-btn, button, [role="button"], div, span')
       for (var i = 0; i < all.length; i++) {
-        if (norm(all[i].textContent) !== '确定') continue
-        var b = toClickable(all[i])
-        if (!b || !isVisible(b)) continue
-        return { ok: true, c: centerOf(b) }
+        var el = all[i]
+        if (isSelfPanel(el)) continue
+        if (el.closest && el.closest('.task')) continue
+        if (norm(el.textContent) !== '添加视频') continue
+        if (!isVisible(el)) continue
+        var r = el.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+        return { ok: true, enabled: isBtnEnabled(el), c: centerOf(el), cls: (el.className || '').toString().slice(0, 50) }
       }
-      return { ok: false, reason: '确认框里没找到「确定」' }
+      return { ok: false, reason: '没找到「添加视频」按钮' }
     },
 
-    findCard(keyword) {
-      var el = findCard(keyword, 100, 30, 200)
-      if (!el) return { ok: false }
-      var clickable = toClickable(el)
-      return { ok: true, c: centerOf(clickable), tag: clickable.tagName }
+    /**
+     * 「双比例同步改动」开关的当前状态（只读，诊断用）。
+     * 打开后一张图会同时应用到两个比例 —— 本流程要「两张图各传各的」，
+     * 所以只能读它、不能替用户打开。
+     */
+    coverSyncState() {
+      var boxes = document.querySelectorAll('.sync-checkbox-wrapper')
+      var out = []
+      for (var i = 0; i < boxes.length; i++) {
+        var cls = (boxes[i].className || '').toString()
+        var r = boxes[i].getBoundingClientRect()
+        out.push({ cls: cls.slice(0, 60), checked: /(^|\s|-)checked/.test(cls) || !!boxes[i].querySelector('[class*="checked"]'), w: Math.round(r.width) })
+      }
+      return { ok: out.length > 0, boxes: out }
     },
 
     /** 滚动到指定坐标附近（确保目标在视口内，真实鼠标点击才命中） */

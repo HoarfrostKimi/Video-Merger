@@ -159,6 +159,38 @@ export class Driver {
     await this.conn.send('Page.bringToFront', {}, this.sessionId).catch(() => { /* 个别内核不支持，忽略 */ })
   }
 
+  /**
+   * 在**同一个标签页**里导航到新地址。
+   *
+   * 两个坑都得防：
+   *   1. 不要用「关掉当前标签 + 新建标签」换页 —— 关掉最后一个标签会让 Chrome 直接退出，
+   *      CDP 连接随之断开（「CDP 连接已关闭」）。
+   *   2. 投稿页挂了 beforeunload，直接导航会弹出「离开此网站？」对话框把命令卡住
+   *      （2026-12-05 实测：Page.navigate 超时 60s，截图也超时）。
+   *      订阅 Page.javascriptDialogOpening 自动点「离开」。
+   */
+  async navigate(url: string): Promise<void> {
+    const accept = (p: { type?: string; message?: string } | undefined) => {
+      this.onLog(`页面弹出「${p?.message || p?.type || '确认'}」→ 自动选「离开」`)
+      return this.conn.send('Page.handleJavaScriptDialog', { accept: true }, this.sessionId).catch(() => { /* ignore */ })
+    }
+    const off = this.conn.on('Page.javascriptDialogOpening', (p: any, sid?: string) => {
+      if (sid && sid !== this.sessionId) return
+      void accept(p)
+    })
+    try {
+      try {
+        await this.conn.send('Page.navigate', { url }, this.sessionId, 30000)
+      } catch {
+        // 对话框可能在我们订阅之前就打开了：主动接受一次再重试
+        await this.conn.send('Page.handleJavaScriptDialog', { accept: true }, this.sessionId).catch(() => { /* ignore */ })
+        await this.conn.send('Page.navigate', { url }, this.sessionId, 30000)
+      }
+    } finally {
+      off()
+    }
+  }
+
   /** 把元素滚到视口中央（真实点击依赖坐标） */
   async scrollTo(selector: string): Promise<void> {
     // behavior:'instant' 覆盖页面 CSS 的 scroll-behavior:smooth ——
@@ -239,6 +271,141 @@ export class Driver {
     }
   }
 
+  /**
+   * 往封面某个比例面板传一张图。
+   *
+   * 实测结构（scripts/probe-cover-layout.ts dump）：
+   *   - 两个比例是**两块独立画布** div.active / div.inactive（.editor_4_3 / .editor_16_9），
+   *     不是可切换的标签页；
+   *   - 全弹窗**只有一个**「上传封面」入口（.cover-upload），图片只进当前 active 的那块画布。
+   *
+   * 所以要「老老实实传两个」，顺序必须是：
+   *   1) 先点目标比例的标题，把它切成 active
+   *   2) 再点「上传封面」→ 拦 file chooser → 设置文件
+   * 之前只做第 2 步，两张图都进了 4:3 画布，16:9 一直空着（用户截图反馈「封面没有传16:9」）。
+   */
+  async setCoverSlot(file: string, ratio: '43' | '169'): Promise<boolean> {
+    const label = ratio === '169' ? '16:9' : '4:3'
+
+    // 1) 先把目标比例切成 active（否则图片会进另一块画布）
+    const panel = await this.call<{ ok: boolean; active?: boolean; canvas?: Rect; title?: Rect; reason?: string }>(
+      'coverRatioPanel',
+      ratio
+    )
+    if (!panel.ok) {
+      this.onLog(`找不到 ${label} 比例面板: ${panel.reason || ''}`)
+      return false
+    }
+    if (!panel.active) {
+      this.onLog(`切换封面编辑比例 → ${label}`)
+      // 必须点**画布中心**：点标题栏不会切（2026-12-05 实测 T1 成功 / T2 T3 T4 全失败）
+      const target = panel.canvas || panel.title
+      if (!target) return false
+      await this.clickRect(target)
+      const became = await this.waitFor(
+        async () => {
+          const p = await this.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio)
+          return p.ok && p.active ? p : null
+        },
+        { timeoutMs: 6000, intervalMs: 250 }
+      )
+      if (!became) {
+        this.onLog(`点 ${label} 画布后没有切成激活态`)
+        return false
+      }
+      this.onLog(`已切到 ${label} 画布`)
+      await this.sleep(400)
+    }
+
+    // 2) 唯一的「上传封面」入口 → 拦 chooser
+    const entry = await this.call<{ ok: boolean; c?: Rect; reason?: string }>('findCoverUploadEntry')
+    if (!entry.ok || !entry.c) {
+      this.onLog(`找不到「上传封面」入口: ${entry.reason || ''}`)
+      return false
+    }
+
+    await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
+    let chooser: { backendNodeId?: number } | null = null
+    const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
+      if (!sid || sid === this.sessionId) chooser = p
+    })
+    try {
+      await this.clickRect(entry.c)
+      for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
+      if (!chooser?.backendNodeId) return false
+      let lastErr: Error | null = null
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await this.conn.send('DOM.setFileInputFiles', { files: [file], backendNodeId: chooser.backendNodeId }, this.sessionId)
+          return true
+        } catch (err) {
+          lastErr = err as Error
+          await this.sleep(120)
+        }
+      }
+      throw lastErr ?? new Error('设置封面文件失败')
+    } finally {
+      off()
+      await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: false }, this.sessionId).catch(() => { /* ignore */ })
+    }
+  }
+
+  /**
+   * 通过「添加视频」按钮把文件加进**当前稿件**（分P）。
+   *
+   * 与 setVideoViaFileChooser 的区别：那个点的是页面上唯一的「上传视频」大区域
+   * （只有 0 卡片时才存在）；4:3 稿件已有卡片后，上传区可能被隐藏，
+   * 分P 的正确入口是任务列表右上角的「添加视频」——它同样直接弹 file chooser，
+   * 塞完文件卡片数 +1（2026-12-05 scripts/probe-add-video.ts 实测）。
+   */
+  async setFileViaAddVideo(files: string[]): Promise<void> {
+    // 「添加视频」会重渲染整个任务列表，弹出来的临时 input 节点可能在
+    // DOM.setFileInputFiles 之前就被 Vue 换掉（实测报 "No node found for given backend id"）。
+    // 所以整段「点按钮 → 拦 chooser → 设文件」要能重来：每次重新取按钮坐标、重新弹一个 chooser。
+    let lastErr = ''
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const btn = await this.waitForOrThrow(
+        async () => {
+          const r = await this.call<{ ok: boolean; enabled?: boolean; c?: Rect; reason?: string }>('findAddVideoButton')
+          return r.ok && r.enabled ? r : null
+        },
+        { timeoutMs: 20000, intervalMs: 400, timeoutMessage: '没找到「添加视频」按钮（分P 入口）' }
+      )
+      if (!btn.c) throw new Error('「添加视频」按钮没有可点坐标')
+
+      await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
+      let chooser: { backendNodeId?: number } | null = null
+      const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
+        if (!sid || sid === this.sessionId) chooser = p
+      })
+      try {
+        await this.clickRect(btn.c)
+        for (let i = 0; i < 20 && !chooser; i++) await this.sleep(150)
+        if (!chooser?.backendNodeId) throw new Error('点「添加视频」后没有弹出文件选择框')
+        // 节点可能在几十毫秒内被替换：多试几次，每次稍等再写
+        let nodeErr: Error | null = null
+        for (let k = 1; k <= 5; k++) {
+          try {
+            await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
+            return
+          } catch (err) {
+            nodeErr = err as Error
+            await this.sleep(120 * k)
+          }
+        }
+        throw nodeErr ?? new Error('分P 文件设置失败')
+      } catch (err) {
+        lastErr = (err as Error).message
+        this.onLog(`第 ${attempt} 次「添加视频」没成功: ${lastErr}`)
+        await this.sleep(800)
+      } finally {
+        off()
+        await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: false }, this.sessionId).catch(() => { /* ignore */ })
+      }
+    }
+    throw new Error(`添加分P 文件失败（已重试 3 次）: ${lastErr}`)
+  }
+
   async setFileToInput(files: string[], picker: 'video' | 'cover', index = 0): Promise<void> {
     if (picker === 'video') {
       // ===================== 视频只走 file chooser，绝不伪造事件 =====================
@@ -273,14 +440,34 @@ export class Driver {
     }
 
     // 以下只剩封面路径（视频在上面已 return 或 throw）。
-    const registered = await this.eval<boolean>(`(() => {
-      const list = (window.__biliAgentCoverInputs || [])
-      const el = list[${index}]
-      if (!el || !document.body.contains(el)) return false
-      window.__biliAgentTarget = el
-      return true
-    })()`)
-    if (!registered) throw new Error(`未登记 cover file input（index=${index}）`)
+    //
+    // 每次注入前都**自己重新登记**一遍：注入会触发 Vue 重渲染，把 input 节点换掉，
+    // 沿用上一次的引用/下标会报「未登记 cover file input（index=1）」
+    // （2026-12-05 端到端实测：第一个视频就卡在这，明明 findCoverInputs 返回了 3 个）。
+    let elIndex = index
+    let registered = false
+    let listed = 0
+    for (let attempt = 1; attempt <= 4 && !registered; attempt++) {
+      const st = await this.call<{ ok: boolean; count: number }>('findCoverInputs')
+      listed = st.count || 0
+      if (!st.ok) {
+        await this.sleep(400)
+        continue
+      }
+      // 比例入口变少时（B站 只留一个 input），退回第 0 个
+      elIndex = index < st.count ? index : 0
+      registered = await this.eval<boolean>(`(() => {
+        const list = (window.__biliAgentCoverInputs || [])
+        const el = list[${elIndex}]
+        if (!el || !document.body.contains(el)) return false
+        window.__biliAgentTarget = el
+        return true
+      })()`)
+      if (!registered) await this.sleep(400)
+    }
+    if (!registered) {
+      throw new Error(`登记封面 file input 失败（想要第 ${index + 1} 个，页面共 ${listed} 个比例入口）`)
+    }
 
     // 拿 objectId
     const { result } = await this.conn.send<{ result: { objectId: string } }>(
@@ -327,23 +514,15 @@ export class Driver {
       throw new Error(`文件已写入但未派发事件（${info?.reason || '未知'}），B站 不会响应`)
     }
 
-    // 关键补充：B站 上传组件会检查用户激活状态（user activation）。
-    // Runtime.callFunctionOn 的 userGesture 在部分 Chromium 版本上不生效，
-    // 表现为 input.files 有文件、事件也派发了，但页面毫无反应（不出表单、不上传）。
-    // 这里再用 Runtime.evaluate（固定 userGesture: true）对当前主 input 补派发一次：
-    // 既覆盖「节点被 Vue 替换」的情况，也保证事件带着用户手势。
-    // 重复派发 change 是无害的（同一份 FileList）。
-    const kicked = await this.eval<boolean>(`(() => {
-      var inp = document.querySelector('.bcc-upload-wrapper input[type="file"]')
-      if (!inp || !inp.files || inp.files.length === 0) return false
-      var opts = { bubbles: true, cancelable: true, composed: true }
-      inp.dispatchEvent(new Event('input', opts))
-      inp.dispatchEvent(new Event('change', opts))
-      return true
-    })()`).catch(() => false)
-    if (!kicked) {
-      this.onLog('注意: 未能对主上传入口补派发 change（可能已被 Vue 替换），继续等待页面响应')
-    }
+    // ⚠️ 这里曾经有一段「再对主上传入口 .bcc-upload-wrapper input 补派发一次 change」的兜底，
+    // 已**彻底删除** —— 它给封面步骤埋了一颗地雷：
+    //   封面上传时主视频 input 里还留着刚才那个视频的文件，补派发 change 会把**同一个视频
+    //   再入队一次**。每注入一张封面就多一张同名卡片，2 张封面 → 3 张卡片。
+    // （2026-12-05 13:40 实验脚本 scripts/probe-cover-cards.ts 实测：
+    //   上传后 1 张 → 注入封面 1 后 2 张 → 注入封面 2 后 3 张，卡片名全是视频文件名。
+    //   这就是「一个视频变 3 个重复视频」的真正原因，跟草稿恢复、分P 都没有关系。）
+    // 封面自己的 input 不需要这段兜底：上面 Runtime.callFunctionOn 已经带着 userGesture
+    // 在同一个 objectId 上派发过事件，实测「封面上传完成（预览方式: blob）」。
   }
 
   /** 截图存盘（错误现场取证，比 DOM outerHTML 有用得多） */

@@ -26,7 +26,6 @@ export {
   isCdpEngine, resolveCdpOptions, DEFAULT_VISIBILITY, VISIBILITY_OPTIONS, DEFAULT_DEBUG_PORT,
 }
 export type { BatchResult, UploadOptions, UploadTask, UploadEngine, UploadConfigLike, ResolvedCdpOptions }
-export type { PageFactory } from './uploader'
 export { CdpConnection, fetchBrowserWsUrl, listTargets }
 
 const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
@@ -74,9 +73,10 @@ async function waitPageReady(driver: Driver, onLog: (msg: string) => void): Prom
 /**
  * 跑一整批投稿。
  *
- * 策略：**每个视频单独投一个稿件**（2026-12-05 用户定调「一个一个上传」）。
- * 所以每个视频都从 openUploadPage 拿一张全新的白纸，投完就丢掉那张页面 ——
- * 复用页面是「第 2 个视频变成第 1 个稿件分P / 投出重复视频」的根源。
+ * 策略：**每个视频单独投一个稿件，全程只用一个投稿页**（2026-12-05 用户定调
+ * 「就在一个页面就行」「一个一个投不需要删除」）。
+ * 上一个稿件投完后，在同一个标签页里导航回上传页拿一张白纸，
+ * 不新开标签、也不关标签 —— 关掉最后一个标签会让 Chrome 直接退出，连 CDP 一起没了。
  *
  * 与旧方案（扩展 + autoFiles URL 参数）的对比：
  *   - 不再需要本地 HTTP 文件服务、不再需要 fetch blob
@@ -100,40 +100,14 @@ export async function runBiliUpload(
   })
   onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
 
-  const first = await openUploadPage(browser.port, UPLOAD_URL)
-  // conn / targetId 会随「换新页面」变化，收尾时要关最后一张
-  let conn: CdpConnection = first.conn
-  let targetId = first.targetId
-  let driver = new Driver(first.conn, first.sessionId, onLog)
-
-  /**
-   * 为下一个视频要一张全新的投稿页。
-   * 先关掉当前这张（投完稿它会跳走，未必还带 /platform/upload 前缀），
-   * 再让 openUploadPage 清场 + 开新标签，保证任何时刻只有一个投稿页在跑。
-   */
-  const freshPage = async (): Promise<Driver> => {
-    try { await conn.send('Target.closeTarget', { targetId }) } catch { /* 关不掉就让 openUploadPage 兜 */ }
-    const next = await openUploadPage(browser.port, UPLOAD_URL)
-    const nd = new Driver(next.conn, next.sessionId, onLog)
-    try {
-      await waitPageReady(nd, onLog)
-    } catch (err) {
-      // 新页面没就绪就别把连接留在外面，否则每失败一次漏一条 websocket
-      try { next.conn.close() } catch { /* ignore */ }
-      throw err
-    }
-    // 上一条连接对应的标签已经关了，这里只回收 websocket
-    try { conn.close() } catch { /* ignore */ }
-    conn = next.conn
-    targetId = next.targetId
-    driver = nd
-    return nd
-  }
+  const { conn, sessionId, targetId } = await openUploadPage(browser.port, UPLOAD_URL)
+  const driver = new Driver(conn, sessionId, onLog)
 
   try {
     await waitPageReady(driver, onLog)
 
-    const uploader = new BiliUploader(driver, opts, onLog, freshPage)
+    // 一稿多P：全程只用这一个页面，所有视频通过「添加视频」进同一个稿件，最后投一次。
+    const uploader = new BiliUploader(driver, opts, onLog)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 

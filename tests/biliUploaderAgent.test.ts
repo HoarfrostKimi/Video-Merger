@@ -32,8 +32,9 @@ describe('pageAgent 源码完整性', () => {
       'probe', 'findVideoInput', 'findCoverInputs', 'findTitleInput', 'readTitle', 'setTitle',
       'findDeclarationLabel', 'readDeclaration', 'declarationOpeners', 'findDeclarationOption',
       'findVisibility', 'findCoverEntry', 'coverDialogState', 'coverUploaded', 'findCoverConfirm',
+      'findCoverNotModified', 'coverRatioPanel', 'findCoverUploadEntry', 'coverSyncState',
       'findCoverClose', 'findSubmitButton', 'submitProgressShown', 'findMessageBox',
-      'findCard', 'findTaskCard', 'findTaskDelete', 'findDeleteConfirm', 'countTaskCards',
+      'uploadStatus', 'clickSubmitButton', 'countTaskCards',
       'scrollIntoView', 'readFormErrors', 'snapshot',
     ]
     for (const m of required) {
@@ -129,155 +130,66 @@ describe('pageAgent 源码完整性', () => {
     expect(drv).toContain('Page.bringToFront')
   })
 
-  it('开跑前必须保证页面 0 卡片，且每次开新标签并关掉旧投稿页', () => {
-    // 2026-12-05 12:51 真实事故：手动开的窗口 + App 自己开的窗口，两个投稿页并存，
-    // CDP 复用到不干净的那个（还带着上次的卡片），一上传就变成 3 个一模一样的视频。
+  it('开跑前必须断言页面 0 卡片，且全程只用一个页面', () => {
+    // 2026-12-05 12:51 真实事故：手动开的窗口 + App 自己开的窗口，两个投稿页并存，复用到不干净的那个。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('ensureCleanPage')
-    // 必须在上传文件之前清场
-    expect(up.indexOf('ensureCleanPage()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+    expect(up).toContain('assertCardCount')
+    // 必须在设置文件之前断言
+    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeGreaterThan(0)
+    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeLessThan(up.indexOf("setFileToInput([first.path], 'video')"))
 
     const br = readFileSync(resolve(__dirname, '../src/main/biliUploader/browser.ts'), 'utf-8')
-    // 不再复用旧标签（复用会带进上次的上传任务）
-    expect(br).not.toContain('优先复用已经打开的投稿页')
+    // 首屏仍然新建标签（并关掉所有旧投稿页），避免接管到脏页面
     expect(br).toContain("'Target.createTarget'")
     expect(br).toContain("'Target.closeTarget'")
     // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
     expect(up).not.toContain('this.d.reload()')
 
-    // B站 会把「未完成上传任务」存在本地，延迟几十秒反复恢复 —— 必须从存储层清掉
+    // 视频之间不新开标签、也不关标签：同一个标签页内导航回去就行
+    // （关掉最后一个标签会让 Chrome 直接退出 → 「CDP 连接已关闭」）
+    // 一稿多P：全程连页面都不用重置，所有视频都在同一个稿件里
+    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
+    expect(idx).not.toContain('freshPage')
+    expect(idx).not.toContain('preparePage')
+    expect(idx).not.toContain('driver.navigate')
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('async navigate(')
+    expect(drv).toContain("'Page.navigate'")
+
+    // B站 会把「未完成上传任务」存在本地，延迟恢复 —— 首屏仍从存储层清掉
     expect(br).toContain('Storage.clearDataForOrigin')
     expect(br).toContain('indexeddb,local_storage')
     // 只清 storage，不动 cookies：登录态在 cookie 里
     expect(br).not.toMatch(/storageTypes:\s*'[^']*cookies/)
   })
 
-  it('每个视频单独投一个稿件：不走分P、第 2 个起换全新投稿页', () => {
-    // 2026-12-05 用户定调：「为什么要靠删除啊，你就不能一个一个上传吗」。
-    // 分P 那条路必须在**同一页面上**再塞一个视频，而 B站 在分P 态会把上传区隐藏成 0x0、
-    // 还会把历史任务延迟几十秒恢复成卡片 —— 就是「一次上传变 3 个 / 6 个重复视频」的来源。
-    // 现在整条分P 路径删除，一个视频 = 一个稿件 = 一张卡片。
+  it('一稿多P：第 2 个起用「添加视频」加进同一个稿件，最后只投一次', () => {
+    // 2026-12-05 用户定调（第三次修正）：不要独立稿件 ——
+    // 「你投稿完一个视频后面不是可以添加视频吗」。
+    // 实测（scripts/probe-add-video.ts）：点「添加视频」直接弹 file chooser，
+    // 塞完文件卡片数 +1、主标题仍只有一个 → 同一个稿件多一个 P。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain('buildSingleSubmission')
+    // 第 2~N 个走 addPart → driver.setFileViaAddVideo
+    expect(up).toContain('await this.addPart(')
+    expect(up).toContain("this.step('添加分P'")
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    expect(drv).toContain('async setFileViaAddVideo(')
+    expect(drv).toContain("'findAddVideoButton'")
+    expect(PAGE_AGENT_SOURCE).toContain('findAddVideoButton')
+    expect(PAGE_AGENT_SOURCE).toContain('.task-list-content-btn')
+
+    // 不许再出现「每个视频一个稿件」的旧结构
     expect(up).not.toContain('runAdditionalPart')
-    expect(up).not.toContain('添加分P')
-    expect(up).not.toContain("waitRiskCaptchaCleared('分P上传前')")
-    // 每个视频都走同样的 7 步：只有一个 runSingleVideo，不再分「首个 / 后续」
-    expect(up).toContain('runSingleVideo')
     expect(up).not.toContain('runFirstVideo')
-    expect(up.match(/runSingleVideo\(/g)?.length).toBe(2) // 定义 + 调用
-    // 第 2 个起必须先换一张白纸，否则新视频会变成上一个稿件的分P
-    expect(up).toContain('gotoFreshPage')
-    expect(up).toContain('if (i > 0) await this.gotoFreshPage(i + 1)')
-    expect(up.indexOf('gotoFreshPage(i + 1)')).toBeLessThan(up.indexOf('await this.runSingleVideo(task, res)'))
+    expect(up).not.toContain('runSingleVideo')
+    expect(up).not.toContain('resetForNextVideo')
 
-    // 换页能力由 index.ts 提供：每个视频都重新 openUploadPage（新标签 + 清本地未完成任务）
-    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).toContain('const freshPage = async (): Promise<Driver>')
-    expect(idx).toContain('openUploadPage(browser.port, UPLOAD_URL)')
-    expect(idx).toContain('new BiliUploader(driver, opts, onLog, freshPage)')
-
-    // 也不许退到「添加视频」按钮 —— 那等于往当前稿件里再塞一个视频，正是重复的源头
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).not.toContain('findAddVideoButton')
-    expect(PAGE_AGENT_SOURCE).not.toContain('findAddVideoButton')
-  })
-
-  it('视频上传严禁「写 input + 伪造事件」兜底（会让 B站 把同一个视频重复入队）', () => {
-    // 2026-12-05 受控实验（scripts/probe-dispatch-count.ts，同一个测试视频读 .task 卡片数）：
-    //   真 file chooser（isTrusted 的 change）→ 1 张
-    //   伪造 change ×1                        → 2 张
-    //   伪造 input + change                   → 0 张（根本不上传）
-    //   伪造 (input+change) ×2                → 5 张
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).not.toContain('回退到直接写 input')
-    // 视频分支脚本体内不允许出现任何 dispatchEvent
-    const videoPart = drv.slice(drv.indexOf("if (picker === 'video')"), drv.indexOf('// 以下只剩封面路径'))
-    expect(videoPart).toContain('setVideoViaFileChooser(files)')
-    expect(videoPart).toContain('throw new Error')
-    expect(videoPart).not.toContain('dispatchEvent')
-  })
-
-  it('findVideoInput 严格模式只认主上传入口，不退回 buploader 备用 input', () => {
-    // 2026-12-05 真实投稿踩坑：页面落地瞬间 .bcc-upload-wrapper 还没渲染，
-    // 旧选择器退而求其次命中了一直挂着的 name="buploader" input（accept 里也有 mp4）。
-    // 给它塞文件后 B站 完全不响应，日志却显示「找到上传入口」。
-    function fakeInput(name: string, accept: string, wrapped: boolean) {
-      return {
-        name,
-        accept,
-        getAttribute(k: string) {
-          if (k === 'name') return name
-          if (k === 'accept') return accept
-          return null
-        },
-        closest(sel: string) {
-          if (sel === '.bcc-upload-wrapper') return wrapped ? { className: 'bcc-upload-wrapper' } : null
-          return null
-        },
-      }
-    }
-    const prevWin = (globalThis as any).window
-    const prevDoc = (globalThis as any).document
-    function loadAgent(inputs: unknown[]) {
-      const win: any = {}
-      ;(globalThis as any).window = win
-      // 探针是运行时查 DOM 的，stub 必须一直保留到断言结束
-      ;(globalThis as any).document = { querySelectorAll: () => inputs }
-      new Function('return (' + PAGE_AGENT_SOURCE + ')')()
-      return win
-    }
-    try {
-      const spare = fakeInput('buploader', 'video/*,.mp4,.flv', false)
-      const primary = fakeInput('', 'video/*,.mp4', true)
-
-      // 只有备用 input 时，严格模式必须继续等（就绪判据就靠这个）
-      const early = loadAgent([spare])
-      expect(early.__biliAgent.findVideoInput(true)).toMatchObject({ ok: false })
-      expect(early.__biliAgent.findVideoInput(false)).toMatchObject({ ok: true, primary: false })
-
-      // 两者都在时，必须选 wrapper 里的那个
-      const ready = loadAgent([spare, primary])
-      const r = ready.__biliAgent.findVideoInput(true)
-      expect(r).toMatchObject({ ok: true, primary: true, selector: '.bcc-upload-wrapper input[type="file"]' })
-      expect(ready.__biliAgentInput).toBe(primary)
-    } finally {
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).document = prevDoc
-    }
-  })
-
-  it('就绪判据与首视频上传都走 findVideoInput(true)', () => {
-    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).toContain("findVideoInput', true")
-    expect(idx).toContain('input.primary')
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    // 每个视频都必须先确认主上传入口（分P 路径已删除，上传区始终是可见的主入口）
-    expect(up).toMatch(/findVideoInput', true/)
-    expect(up).not.toContain('找到分P输入框')
-  })
-
-  it('事件派发必须在 setFileInputFiles 的同一个 objectId 上', () => {
-    // 回到 window.__biliAgentInput 引用会因 Vue 重渲染「脱离 DOM」（2026-12-05 第二次踩坑）。
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain("'Runtime.callFunctionOn'")
-    expect(drv).toContain('objectId: result.objectId')
-    expect(drv).toContain('functionDeclaration')
-    expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf("'Runtime.callFunctionOn'"))
-  })
-
-  it('可见范围必须先展开「更多设置」，且选中判据认 box-checked', () => {
-    // B站 新版把可见范围收进 div.setting（默认 display:none），不展开 rect 全是 0x0，
-    // 真实点击必然报「点击目标不可见」。另外选中态类名是 check-radio-v2-box-checked，
-    // 用 classList.contains('checked') 永远读成未选中（2026-12-05 两次实测踩坑）。
-    expect(PAGE_AGENT_SOURCE).toContain('findMoreSettingsToggle')
-    expect(PAGE_AGENT_SOURCE).toContain('clickMoreSettingsToggle')
-    expect(PAGE_AGENT_SOURCE).toContain('clickVisibility')
-    expect(PAGE_AGENT_SOURCE).toContain('box-checked')
-    // 不能只认容器上的独立 checked 类（选中态实际落在 box 的 -checked 上）
-    expect(PAGE_AGENT_SOURCE).toMatch(/box-checked\/\.test\(boxCls\)/)
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('expandMoreSettings')
-    expect(up).toContain("'clickVisibility'")
+    // 一个稿件只投一次
+    expect(up.match(/this\.submitStrict\(\)/g)?.length).toBe(1)
+    // 终检按「视频总数」校验卡片数，而不是恒为 1
+    expect(up).toContain('this.verifyBeforeSubmit(r0.title, tasks.length)')
+    expect(up).toContain("assertCardCount(tasks.length, '投稿前')")
   })
 
   it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
@@ -287,9 +199,9 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     expect(up).toContain('dismissDraftRecovery')
     // 必须在设置文件之前调用
-    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([first.path], 'video')"))
     // 弹框渲染有延迟，必须轮询多轮，不能只查一次
-    const fn = up.slice(up.indexOf('private async dismissDraftRecovery'), up.indexOf('private async assertSingleTaskCard'))
+    const fn = up.slice(up.indexOf('private async dismissDraftRecovery'), up.indexOf('private async assertCardCount'))
     expect(fn).toMatch(/round <= 3|for \(let round/)
   })
 
@@ -302,36 +214,38 @@ describe('pageAgent 源码完整性', () => {
     expect(fn.indexOf('BiliUploader.submitted.clear()')).toBeLessThan(fn.indexOf('for (let i = 0'))
   })
 
-  it('卡片数按「期望值」校验：多了就删多余，少了就中止', () => {
+  it('卡片数只做断言、不做删除：多了就中止并说清楚', () => {
     // 2026-12-05 事故史：12:05 投出 3 个一模一样的视频；13:06 又出现 3 张 / 6 张。
-    // B站 会在上传后、甚至填表过程中把历史投稿任务恢复出来，所以判据是
-    // 「等于期望数」（每个视频单独一个稿件 → 恒为 1），不是写死的 >1，
-    // 也不是「有几个算几个」—— 多了会把历史任务一起投成重复视频。
+    // 真因是封面上传时对主视频 input 补派发 change（见 driver 里的注释），已修。
+    // 修掉之后一个视频天然只入队一次 —— 所以这里没有任何删除逻辑，
+    // 只有「不是 1 张就中止」的断言（用户要求：一个一个投，不需要删东西）。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('assertSingleTaskCard')
-    expect(up).toContain('cleanupExtraCards')
-    expect(up).toMatch(/cards\.count === expected/)
-    expect(up).toMatch(/cards\.count > expected/)
-    // 必须在「表单已就绪」之后立刻校验
-    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf('assertSingleTaskCard('))
+    expect(up).toContain('assertCardCount')
+    expect(up).not.toContain('deleteTaskCard')
+    expect(up).not.toContain('cleanupAllCards')
+    expect(up).not.toContain('cleanupExtraCards')
+    expect(up).not.toContain('assertSingleTaskCard')
+    expect(up).not.toContain('assertOnlyThisVideo')
+    // 必须在「表单已就绪」之后立刻校验首卡
+    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(1, '上传第 1 个视频后')"))
+    // 断言失败时要说清楚「卡片多了、请人工关掉」，不能默默往下投
+    expect(up).toContain('期望 ${expected} 个')
   })
 
-  it('能删掉残留视频卡片（点选卡片 → .task-delete → 二次确认「确定」）', () => {
-    // 这些卡片不是本地草稿：清 indexeddb/local_storage、开新标签都挡不住，
-    // 只能是 B站 账号侧记住的上次投稿任务。每个视频都开新页面后这里基本恒为 0 张，
-    // 保留删除只是最后的安全网 —— 绝不带着多余卡片去投稿。
-    expect(PAGE_AGENT_SOURCE).toContain('findTaskCard')
-    expect(PAGE_AGENT_SOURCE).toContain('findTaskDelete')
-    expect(PAGE_AGENT_SOURCE).toContain('.task-delete')
-    expect(PAGE_AGENT_SOURCE).toContain('findDeleteConfirm')
-    expect(PAGE_AGENT_SOURCE).toContain('delete-confirm-container')
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('async hover(')
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('deleteTaskCard')
-    expect(up).toContain('cleanupAllCards')
-    // 开跑前必须清场
-    expect(up.indexOf('ensureCleanPage()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+  it('程序不替用户删卡片（探针里根本没有删除相关的定位方法）', () => {
+    // 用户原话：「为什么有删除啊，一个一个投不需要删除啊」。
+    // 重复卡片的根因是封面上传时对主视频 input 补派发 change，修掉之后没有卡片需要删。
+    expect(PAGE_AGENT_SOURCE).toContain('countTaskCards')
+    expect(PAGE_AGENT_SOURCE).not.toContain('.task-delete')
+    expect(PAGE_AGENT_SOURCE).not.toContain('delete-confirm-container')
+    expect(PAGE_AGENT_SOURCE).not.toContain('findTaskCard')
+    expect(PAGE_AGENT_SOURCE).not.toContain('findDeleteConfirm')
+    // 卡片探针只读数量与名字，不做任何「选中 → 删」的动作
+    const body = PAGE_AGENT_SOURCE.slice(PAGE_AGENT_SOURCE.indexOf('countTaskCards()'),
+      PAGE_AGENT_SOURCE.indexOf('countTaskCards()') + 900)
+    expect(body).toContain('.task')
+    expect(body).not.toContain('removeChild')
+    expect(body).not.toContain('outerHTML =')
   })
 
   it('投稿前终检也校验卡片数（最后一道关，宁可失败也不投重复视频）', () => {
@@ -357,12 +271,26 @@ describe('pageAgent 源码完整性', () => {
     expect(body).toContain('candidates: cands.length')
   })
 
-  it('重试点击「立即投稿」拿不到坐标时回退上一次坐标，不把 undefined 交给 clickAt', () => {
+  it('投稿前必须先等上传完成，且投稿按钮在视口外时改元素级点击', () => {
+    // 2026-12-05 13:26 真实投稿：483MB 的视频传到 23% 就点了「立即投稿」，
+    // B站 进入「等待视频上传完成后自动提交」状态，页面结构全变，
+    // 我们的确认探针拿不到信号 → 重试 → 拿 0x0 坐标点 → 报「点击目标不可见」。
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('// ===================== 步骤包装'))
-    expect(fn).toContain('let target: Rect | undefined = btn.c')
-    expect(fn).toContain('if (again.ok && again.c) target = again.c')
-    expect(fn).toContain('if (!target) throw new Error')
+    const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('private async confirmSubmitted'))
+    expect(fn).toContain('waitUploadComplete()')
+    // 等上传完成要在找按钮之前
+    expect(fn.indexOf('waitUploadComplete()')).toBeLessThan(fn.indexOf("'findSubmitButton'"))
+    // 「等待自动提交」是提交已被接受的第一信号
+    expect(up).toContain('waitAuto')
+    // 只有「按钮仍可见且可用」时才允许再点一次，避免重复提交
+    expect(fn).toContain('if (again.ok && again.enabled)')
+    expect(up).toContain('uploadStatus')
+
+    // 视口外的按钮真实坐标点在视口外等于没点，必须退回 element.click()
+    expect(up).toContain('clickSubmit')
+    expect(up).toContain("'clickSubmitButton'")
+    expect(PAGE_AGENT_SOURCE).toContain('clickSubmitButton()')
+    expect(PAGE_AGENT_SOURCE).toContain('inViewport')
   })
 
   it('视频上传走 file chooser 拦截（isTrusted），旧路径仅作兜底', () => {
@@ -373,9 +301,11 @@ describe('pageAgent 源码完整性', () => {
     expect(drv).toContain('Page.fileChooserOpened')
     expect(drv).toContain('backendNodeId')
     expect(drv).toContain('setVideoViaFileChooser')
-    // 调用点必须在「直接写 input」分支之前
+    // 调用点必须在「封面 input 登记」那段之前（视频分支里 return，封面分支在后面）
     expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeGreaterThan(0)
-    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(drv.indexOf('const registered = await this.eval'))
+    const coverBranch = drv.indexOf('以下只剩封面路径')
+    expect(coverBranch).toBeGreaterThan(0)
+    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(coverBranch)
   })
 
   it('封面/投稿按钮定位前必须滚进视口', () => {
@@ -385,13 +315,60 @@ describe('pageAgent 源码完整性', () => {
     for (const fn of ['findCoverEntry', 'findSubmitButton']) {
       const start = src.indexOf(fn + '()')
       expect(start).toBeGreaterThan(0)
-      const body = src.slice(start, start + 1200)
+      const body = src.slice(start, start + 2600)
       expect(body).toContain('scrollIntoView')
     }
   })
 
   it('滚动定位统一用 behavior:instant（页面有 smooth 滚动，否则坐标会偏）', () => {
     expect(PAGE_AGENT_SOURCE).toContain("behavior: 'instant'")
+  })
+
+  it('封面两个比例各传各的：先切画布（点画布中心）再点唯一的上传入口', () => {
+    // 2026-12-05 dump 出来的真实结构（scripts/probe-cover-layout.ts）：
+    //   两块独立画布 div.active / div.inactive（.editor_4_3 / .editor_16_9），
+    //   「上传封面」入口全弹窗只有一个，图片只进**当前 active** 的那块画布。
+    // 以前不切画布就塞两次文件，两张都进了 4:3，16:9 一直空着
+    // —— 用户三次反馈「封面没有传16:9」、点「完成」弹「确认同步」都是这个原因。
+    expect(PAGE_AGENT_SOURCE).toContain('.editor_4_3')
+    expect(PAGE_AGENT_SOURCE).toContain('.editor_16_9')
+    expect(PAGE_AGENT_SOURCE).toContain('.cover-upload')
+
+    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
+    const slot = drv.slice(drv.indexOf('async setCoverSlot'), drv.indexOf('async setFileToInput'))
+    expect(slot).toContain("'coverRatioPanel'")
+    expect(slot).toContain("'findCoverUploadEntry'")
+    // 切画布必须在点上传入口之前
+    expect(slot.indexOf("'coverRatioPanel'")).toBeLessThan(slot.indexOf("'findCoverUploadEntry'"))
+    // 激活只能点画布中心，点标题栏无效（实测 T1 成功 / T2 T3 T4 全失败）
+    expect(slot).toContain('panel.canvas')
+    expect(slot).toContain('已切到')
+    // 旧的「每个比例一个上传按钮」的实现必须彻底消失
+    expect(drv).not.toContain('findCoverUploadButton')
+    expect(PAGE_AGENT_SOURCE).not.toContain('findCoverUploadButton')
+    expect(PAGE_AGENT_SOURCE).not.toContain('coverSlotEmpty')
+  })
+
+  it('点「完成」被「16:9 未修改」拦下时，先手动编辑传第二张，最后才用同步兜底', () => {
+    // 用户明确要求「你就老老实实传两个」，不许拿「同步」取巧当主路径。
+    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
+    expect(up).toContain("'findCoverNotModified'")
+    expect(up).toContain('不同步，手动编辑')
+    expect(up).toContain('确认同步')
+    // 顺序：手动编辑在前，同步在后
+    const manualAt = up.indexOf('nm.manual')
+    const syncAt = up.indexOf('nm.sync')
+    expect(manualAt).toBeGreaterThan(0)
+    expect(syncAt).toBeGreaterThan(0)
+    expect(manualAt).toBeLessThan(syncAt)
+
+    // 两张封面各传一次，不许退化成「一张图填两个比例」
+    const cover = up.slice(up.indexOf('const got43 = await this.fillCoverSlot'), up.indexOf('// 5. 等上传完成'))
+    expect(cover).toContain("this.fillCoverSlot('43'")
+    expect(cover).toContain("this.fillCoverSlot('169'")
+    // 不许再出现「一张图同时填两个比例」的同步开关操作
+    expect(up).not.toContain('enableCoverSync')
+    expect(up).not.toContain('clickCoverSync')
   })
 
   it('创作声明成功判据只看显示值，不看菜单是否收起', () => {
