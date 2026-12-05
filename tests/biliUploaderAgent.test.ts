@@ -210,6 +210,18 @@ describe('pageAgent 源码完整性', () => {
     expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(drv.indexOf('const registered = await this.eval'))
   })
 
+  it('封面/分P/投稿按钮定位前必须滚进视口', () => {
+    // 可见范围步骤会把页面滚到底部，封面在视口外时 rect.top 为负，
+    // 真实鼠标点击会落到浏览器工具栏（2026-12-05 真实投稿：封面弹窗三次都没打开）。
+    const src = PAGE_AGENT_SOURCE
+    for (const fn of ['findCoverEntry', 'findAddPartButton', 'findSubmitButton']) {
+      const start = src.indexOf(fn + '()')
+      expect(start).toBeGreaterThan(0)
+      const body = src.slice(start, start + 1200)
+      expect(body).toContain('scrollIntoView')
+    }
+  })
+
   it('滚动定位统一用 behavior:instant（页面有 smooth 滚动，否则坐标会偏）', () => {
     expect(PAGE_AGENT_SOURCE).toContain("behavior: 'instant'")
   })

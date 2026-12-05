@@ -4,7 +4,7 @@ import { Driver } from '../src/main/biliUploader/driver'
 import { captureCoverFrames, cleanupFrames } from '../src/main/biliUploader/frame'
 
 const PAGE = 'https://member.bilibili.com/platform/upload/video/frame'
-const VIDEO = 'C:/Users/zxy13/AppData/Local/Temp/bili-probe-114052.mp4'
+const VIDEO = 'C:/Users/zxy13/AppData/Local/Temp/bili-probe-1205.mp4'
 
 async function main() {
   const b = await launchBrowser({
@@ -34,6 +34,23 @@ async function main() {
       return r.ok ? r : null
     }, { timeoutMs: 60000, intervalMs: 500, timeoutMessage: '表单未出现' })
     console.log('表单已就绪')
+
+    // 复刻真实流程顺序：先把页面滚到底部设可见范围，再回来设封面（旧代码就死在这）
+    const st = await d.call<any>('findMoreSettingsToggle')
+    if (st.ok && !st.expanded) {
+      await d.call('clickMoreSettingsToggle')
+      await d.waitFor(async () => {
+        const r = await d.call<any>('findMoreSettingsToggle')
+        return r.ok && r.expanded ? r : null
+      }, { timeoutMs: 6000, intervalMs: 250 })
+    }
+    let vis = await d.call<any>('findVisibility', '仅自己可见')
+    if (vis.ok && !vis.active) {
+      await d.call('clickVisibility', '仅自己可见')
+      vis = await d.call<any>('findVisibility', '仅自己可见')
+    }
+    console.log('可见范围:', JSON.stringify(vis))
+    console.log('滚动位置:', await d.eval<number>('window.scrollY'))
 
     console.log('ffmpeg 截帧...')
     frames = await captureCoverFrames(VIDEO)

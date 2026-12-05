@@ -512,14 +512,13 @@ export class BiliUploader {
 
     let dialogOpen = false
     for (let attempt = 1; attempt <= 3 && !dialogOpen; attempt++) {
-      if (attempt > 1) {
-        this.onLog(`封面弹窗未出现，重试(${attempt}/3)...`)
-        const re = await this.d.call<{ ok: boolean; c?: Rect }>('findCoverEntry')
-        if (!re.ok) throw new Error('封面入口按钮在重试时消失')
-        await this.d.clickAt(re.c, { delayMs: 60 })
-      } else {
-        await this.d.clickAt(entry.c, { delayMs: 60 })
-      }
+      if (attempt > 1) this.onLog(`封面弹窗未出现，重试(${attempt}/3)...`)
+      // 上一步「可见范围」会把页面滚到底部，封面跑出视口 → 坐标变负数、点击落到工具栏。
+      // 所以点击前重新取一次坐标（探针里已先滚回视口），并等滚动落定。
+      await this.d.sleep(300)
+      const fresh = await this.d.call<{ ok: boolean; c?: Rect; inViewport?: boolean }>('findCoverEntry')
+      if (!fresh.ok) throw new Error('封面入口按钮在重试时消失')
+      await this.d.clickAt(fresh.c, { delayMs: 60 })
       dialogOpen = await this.d.waitFor(
         async () => {
           const s = await this.d.call<{ open: boolean }>('coverDialogState')

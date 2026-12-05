@@ -651,25 +651,39 @@ export const PAGE_AGENT_SOURCE = String.raw`
     // ---------- 封面 ----------
     findCoverEntry() {
       var labels = ['添加封面', '添加主封面', '封面设置', '更换封面', '选择封面', '上传封面']
+      var found = null
+      var foundLabel = ''
       for (var i = 0; i < labels.length; i++) {
         var el = findExactText(labels[i])
         if (el) {
           var btn = toClickable(el)
-          if (btn && isVisible(btn)) return { ok: true, label: labels[i], c: centerOf(btn) }
+          if (btn && isVisible(btn)) { found = btn; foundLabel = labels[i]; break }
         }
       }
       // 结构兜底：找「封面」标签所在表单项里的可点击元素
-      var fallback = ['封面', '* 封面', '添加主封面', '添加封面']
-      var all = document.querySelectorAll('div, span, label')
-      for (var j = 0; j < all.length; j++) {
-        var dt = directTextOf(all[j])
-        if (fallback.indexOf(dt) === -1) continue
-        var parent = all[j].closest('.el-form-item') || all[j].parentElement
-        if (!parent) continue
-        var cand = parent.querySelector('[style*="cursor: pointer"], [class*="cover"], [class*="btn"]')
-        if (cand && isVisible(cand)) return { ok: true, label: '结构兜底', c: centerOf(cand) }
+      if (!found) {
+        var fallback = ['封面', '* 封面', '添加主封面', '添加封面']
+        var all = document.querySelectorAll('div, span, label')
+        for (var j = 0; j < all.length; j++) {
+          var dt = directTextOf(all[j])
+          if (fallback.indexOf(dt) === -1) continue
+          var parent = all[j].closest('.el-form-item') || all[j].parentElement
+          if (!parent) continue
+          var cand = parent.querySelector('[style*="cursor: pointer"], [class*="cover"], [class*="btn"]')
+          if (cand && isVisible(cand)) { found = cand; foundLabel = '结构兜底'; break }
+        }
       }
-      return { ok: false }
+      if (!found) return { ok: false }
+      // 必须先滚进视口：前面的可见范围步骤会把页面滚到底部，
+      // 封面在视口外时 rect.top 是负数，真实鼠标点击会落到浏览器工具栏上（点空）。
+      if (found.scrollIntoView) found.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      var rr = found.getBoundingClientRect()
+      return {
+        ok: true,
+        label: foundLabel,
+        inViewport: rr.top >= 0 && rr.left >= 0 && rr.bottom <= window.innerHeight && rr.right <= window.innerWidth,
+        c: centerOf(found),
+      }
     },
 
     coverDialogState() {
@@ -749,6 +763,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
       var el = findExactText('立即投稿')
       if (!el) return { ok: false }
       var btn = toClickable(el)
+      // 投稿按钮常在页面最底部，视口外点击会落空
+      if (btn.scrollIntoView) btn.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
       return { ok: true, enabled: isBtnEnabled(btn), c: centerOf(btn) }
     },
 
@@ -770,7 +786,11 @@ export const PAGE_AGENT_SOURCE = String.raw`
         var el = findExactText(labels[i])
         if (el) {
           var b = toClickable(el)
-          if (b && isVisible(b)) return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
+          if (b && isVisible(b)) {
+            // 同封面：先把目标滚进视口，避免负坐标点击
+            if (b.scrollIntoView) b.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+            return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
+          }
         }
       }
       return { ok: false }
