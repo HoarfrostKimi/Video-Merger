@@ -47,8 +47,6 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [pluginLinkage, setPluginLinkage] = useState(false)
   const [uploadEngine, setUploadEngine] = useState<'extension' | 'cdp'>('extension')
   const [uploadVisibility, setUploadVisibility] = useState('仅自己可见')
-  /** CDP 投稿实时日志（主进程转发） */
-  const [biliLogs, setBiliLogs] = useState<string[]>([])
   const [autoCloseBrowser, setAutoCloseBrowser] = useState(false)
   const [autoCloseApp, setAutoCloseApp] = useState(true)
   const [runInBackground, setRunInBackground] = useState(false)
@@ -199,17 +197,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     return unsubscribe
   }, [])
 
-  // 订阅 CDP 投稿日志（主进程实时转发，最多保留 200 条）
-  useEffect(() => {
-    if (!window.api?.onBiliLog) return
-    const unsubscribe = window.api.onBiliLog((msg: string) => {
-      setBiliLogs((prev) => {
-        const next = [...prev, msg]
-        return next.length > 200 ? next.slice(next.length - 200) : next
-      })
-    })
-    return unsubscribe
-  }, [])
+  // CDP 投稿日志不再在界面上展示（用户要求去掉日志面板），主进程仍会落盘到 bili-cdp.log
 
   const genMergeFileName = useCallback((folder: FolderGroup) => {
     // 输出文件名带上该场开始时间，避免同一天多场直播合并时同名覆盖
@@ -407,7 +395,6 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
               websiteOpenedRef.current = true
               const paths = successTasks.map((t) => t.outputPath)
               if (paths.length > 0) {
-                setBiliLogs([])
                 message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
                 try {
                   const r = await window.api.biliUploadByCdp(paths)
@@ -566,17 +553,16 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
     // CDP 引擎：不弹旧的「投稿进度」浮层。
     // 那个浮层是给旧扩展方案用的，文案写着「B站插件正在投稿 / 请勿关闭B站投稿页面」——
-    // CDP 方案既不是插件投稿，也允许最小化/黑屏，弹出来只会误导并挡住实时日志。
-    // 进度与结果全部走右下角「CDP 投稿日志」浮层。
+    // CDP 方案既不是插件投稿，也允许最小化/黑屏，弹出来只会误导。
+    // 界面上不再展示日志面板（用户要求），结果靠顶部提示 + 落盘日志。
     if (uploadEngine === 'cdp') {
       setShowUploadModal(false)
-      setBiliLogs([])
-      message.info(`开始 CDP 投稿（${selectedPaths.length} 个视频），进度见右下角日志`)
+      message.info(`开始 CDP 投稿（${selectedPaths.length} 个视频），可最小化窗口或黑屏`)
       try {
         await window.api.uploadMergedFiles(selectedPaths)
-        message.success('CDP 投稿已结束，结果详见日志')
+        message.success('CDP 投稿已结束')
       } catch (err: any) {
-        message.error(`投稿失败：${err?.message || '未知错误'}（详见右下角日志）`)
+        message.error(`投稿失败：${err?.message || '未知错误'}`)
       }
       return
     }
@@ -815,55 +801,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         onUpload={handleUpload}
       />
 
-      {/* CDP 投稿实时日志（仅在有日志时显示，不影响原有界面） */}
-      {biliLogs.length > 0 && (
-        <div
-          style={{
-            position: 'fixed',
-            right: 16,
-            bottom: 16,
-            width: 460,
-            maxHeight: 260,
-            overflowY: 'auto',
-            background: 'var(--color-bg-elevated, #1f1f1f)',
-            color: 'var(--color-text, #e6e6e6)',
-            border: '1px solid var(--color-border, #434343)',
-            borderRadius: 8,
-            padding: '10px 12px',
-            fontSize: 12,
-            fontFamily: 'Consolas, Menlo, monospace',
-            lineHeight: 1.6,
-            boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
-            zIndex: 1000,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-            <Text strong style={{ color: 'inherit', fontSize: 12 }}>CDP 投稿日志</Text>
-            <a
-              onClick={() => setBiliLogs([])}
-              style={{ color: 'var(--color-text-secondary, #999)', fontSize: 12, cursor: 'pointer' }}
-            >
-              清空
-            </a>
-          </div>
-          {biliLogs.slice(-60).map((line, i) => (
-            <div
-              key={i}
-              style={{
-                color: line.startsWith('✗') || line.includes('失败') || line.includes('未通过')
-                  ? '#ff7875'
-                  : line.startsWith('✓') || line.includes('完成') || line.includes('通过')
-                    ? '#95de64'
-                    : 'inherit'
-              }}
-            >
-              {line}
-            </div>
-          ))}
-        </div>
-      )}
+      {/* CDP 投稿日志面板已按用户要求移除（2026-12-05）：
+          投稿过程不再在界面上刷日志，落盘日志仍在 %APPDATA%/video-merger/bili-cdp.log */}
     </Layout>
   )
 }
