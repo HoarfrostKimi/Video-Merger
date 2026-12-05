@@ -563,6 +563,24 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   // 投稿上传处理
   const handleUpload = useCallback(async (selectedPaths: string[]) => {
     if (!window.api) return
+
+    // CDP 引擎：不弹旧的「投稿进度」浮层。
+    // 那个浮层是给旧扩展方案用的，文案写着「B站插件正在投稿 / 请勿关闭B站投稿页面」——
+    // CDP 方案既不是插件投稿，也允许最小化/黑屏，弹出来只会误导并挡住实时日志。
+    // 进度与结果全部走右下角「CDP 投稿日志」浮层。
+    if (uploadEngine === 'cdp') {
+      setShowUploadModal(false)
+      setBiliLogs([])
+      message.info(`开始 CDP 投稿（${selectedPaths.length} 个视频），进度见右下角日志`)
+      try {
+        await window.api.uploadMergedFiles(selectedPaths)
+        message.success('CDP 投稿已结束，结果详见日志')
+      } catch (err: any) {
+        message.error(`投稿失败：${err?.message || '未知错误'}（详见右下角日志）`)
+      }
+      return
+    }
+
     setUploading(true)
     setUploadElapsed(0)
     setUploadDone(false)
@@ -598,7 +616,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       message.error(err.message || '投稿失败')
       setUploading(false)
     }
-  }, [])
+  }, [uploadEngine])
 
   return (
     <Layout style={{ minHeight: '100vh' }}>

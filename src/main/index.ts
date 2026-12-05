@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme } from 'electron'
 import { join, relative, dirname, extname, basename, resolve, isAbsolute } from 'path'
-import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, mkdirSync, createReadStream, watch, renameSync, unlinkSync } from 'fs'
+import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, createReadStream, watch, renameSync, unlinkSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
 import { createServer, Server } from 'http'
 import { execFile } from 'child_process'
@@ -1809,8 +1809,14 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
   const cfg = loadConfig()
   const opts = resolveCdpOptions(cfg, app.getPath('userData'))
 
+  const logFile = join(app.getPath('userData'), 'bili-cdp.log')
+  try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿 =====\n`, { flag: 'w' }) } catch { /* ignore */ }
   const logToRenderer = (msg: string) => {
     console.log('[BiliCDP]', msg)
+    // 落盘：弹窗遮挡或窗口关闭后仍能拿到完整报错，不必靠截图
+    try {
+      appendFileSync(logFile, `${msg}\n`)
+    } catch { /* ignore */ }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('bili:log', msg)
     }
