@@ -1810,7 +1810,7 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
   const opts = resolveCdpOptions(cfg, app.getPath('userData'))
 
   const logFile = join(app.getPath('userData'), 'bili-cdp.log')
-  try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿 =====\n`, { flag: 'w' }) } catch { /* ignore */ }
+  try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿（v${app.getVersion()}）=====\n`, { flag: 'w' }) } catch { /* ignore */ }
   const logToRenderer = (msg: string) => {
     console.log('[BiliCDP]', msg)
     // 落盘：弹窗遮挡或窗口关闭后仍能拿到完整报错，不必靠截图

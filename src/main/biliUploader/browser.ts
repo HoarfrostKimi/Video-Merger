@@ -194,6 +194,21 @@ export async function openUploadPage(
   await conn.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => { /* 旧版本不支持则忽略 */ })
   await conn.send('Page.setWebLifecycleState', { state: 'active' }, sessionId).catch(() => { /* 同上 */ })
 
+  // 清掉 B站 存在本地浏览器里的「未完成上传任务」。
+  //
+  // 2026-12-05 13:00 实测：这些任务会在页面打开后**延迟几十秒**才被恢复出来，
+  // 而且会反复恢复。表现就是——表单刚就绪时只有 1 张卡片（校验通过），
+  // 等设完声明/可见范围/封面，卡片已经变成 3 张，投稿就会投出 3 个一模一样的视频。
+  // 开新标签也挡不住（它是从 profile 里恢复的），只能从存储层清掉。
+  //
+  // 只清 indexeddb + local_storage，不动 cookies —— 登录态（SESSDATA）在 cookie 里，不受影响。
+  await conn
+    .send('Storage.clearDataForOrigin', {
+      origin: 'https://member.bilibili.com',
+      storageTypes: 'indexeddb,local_storage',
+    }, sessionId)
+    .catch(() => { /* 个别内核/版本不支持，降级为不清，靠后面的卡片数校验兜底 */ })
+
   await conn.send('Page.navigate', { url }, sessionId)
 
   return { conn, sessionId, targetId }
