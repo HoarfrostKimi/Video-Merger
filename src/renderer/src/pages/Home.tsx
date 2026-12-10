@@ -53,6 +53,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [controlEnabled, setControlEnabled] = useState(true)
   const [controlPort, setControlPort] = useState(9820)
   const [controlPassword, setControlPassword] = useState('')
+  const [autoCleanEnabled, setAutoCleanEnabled] = useState(true)
+  const [autoCleanDays, setAutoCleanDays] = useState(7)
+  const [autoMergeEnabled, setAutoMergeEnabled] = useState(false)
+  const [autoMergeTime, setAutoMergeTime] = useState('03:00')
+  const [autoMergeUpload, setAutoMergeUpload] = useState(false)
   const [controlUrl, setControlUrl] = useState('')
   const [showSettings, setShowSettings] = useState(false)
   // 投稿弹窗状态
@@ -130,6 +135,21 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         }
         if (config.controlPassword !== undefined) {
           setControlPassword(config.controlPassword)
+        }
+        if (config.autoCleanEnabled !== undefined) {
+          setAutoCleanEnabled(config.autoCleanEnabled)
+        }
+        if (config.autoCleanDays !== undefined) {
+          setAutoCleanDays(config.autoCleanDays)
+        }
+        if (config.autoMergeEnabled !== undefined) {
+          setAutoMergeEnabled(config.autoMergeEnabled)
+        }
+        if (config.autoMergeTime) {
+          setAutoMergeTime(config.autoMergeTime)
+        }
+        if (config.autoMergeUpload !== undefined) {
+          setAutoMergeUpload(config.autoMergeUpload)
         }
         if (config.hiddenFolderKeys && Array.isArray(config.hiddenFolderKeys)) {
           loadedHiddenKeys = config.hiddenFolderKeys
@@ -247,7 +267,10 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     }
   }, [])
 
-  const handleScan = useCallback(async () => {
+  // bypassCache=false 供事件驱动刷新使用（走主进程 10 秒扫描缓存，防事件风暴重复全量遍历）；
+  // 手动点「扫描」保持默认 true。注意 onScan 可能被 Button onClick 直接引用而传入事件对象，
+  // 因此只认显式 false，其他一律按 true 处理。
+  const handleScan = useCallback(async (bypassCache?: unknown) => {
     if (!window.api) return
     if (!inputFolder) {
       message.warning('请先选择输入文件夹')
@@ -255,7 +278,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     }
     setScanning(true)
     try {
-      const result: ScanResult = await window.api.scanFlvFiles(inputFolder, maxIntervalHours, outputFolder || undefined, undefined, inputFolder2 || undefined)
+      const result: ScanResult = await window.api.scanFlvFiles(inputFolder, maxIntervalHours, outputFolder || undefined, undefined, inputFolder2 || undefined, bypassCache !== false)
       const hiddenSet = new Set(hiddenFolderKeys)
       const filtered = result.folders.filter((f) => !isHiddenGroup(f, hiddenSet))
       // 保存被排除的完整对象用于显示
@@ -289,7 +312,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     if (!window.api) return
     const unsubscribe = window.api.onFilesChanged(() => {
       console.log('[Home] 收到文件变更通知，刷新分组和投稿列表')
-      handleScan()
+      // 主进程在删除/合并/清理时已 clear 扫描缓存，这里走缓存即可（防事件风暴）
+      handleScan(false)
       loadMergedFiles()
     })
     return unsubscribe
@@ -744,6 +768,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           controlPort,
           controlPassword,
           inputFolder2,
+          autoCleanEnabled,
+          autoCleanDays,
+          autoMergeEnabled,
+          autoMergeTime,
+          autoMergeUpload,
           uploadEngine,
           uploadVisibility
         }}
@@ -760,6 +789,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.controlPort !== undefined) setControlPort(newConfig.controlPort)
           if (newConfig.controlPassword !== undefined) setControlPassword(newConfig.controlPassword)
           if (newConfig.inputFolder2 !== undefined) setInputFolder2(newConfig.inputFolder2)
+          if (newConfig.autoCleanEnabled !== undefined) setAutoCleanEnabled(newConfig.autoCleanEnabled)
+          if (newConfig.autoCleanDays !== undefined) setAutoCleanDays(newConfig.autoCleanDays)
+          if (newConfig.autoMergeEnabled !== undefined) setAutoMergeEnabled(newConfig.autoMergeEnabled)
+          if (newConfig.autoMergeTime !== undefined) setAutoMergeTime(newConfig.autoMergeTime)
+          if (newConfig.autoMergeUpload !== undefined) setAutoMergeUpload(newConfig.autoMergeUpload)
           if (newConfig.uploadEngine !== undefined) setUploadEngine(newConfig.uploadEngine === 'cdp' ? 'cdp' : 'extension')
           if (newConfig.uploadVisibility !== undefined) setUploadVisibility(newConfig.uploadVisibility)
           if (window.api) {
@@ -776,8 +810,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         open={cleanupOpen}
         onClose={() => setCleanupOpen(false)}
         onDeleted={() => {
-          // 删除后刷新分组列表和投稿列表
-          handleScan()
+          // 删除后刷新分组列表和投稿列表（主进程已失效缓存，走缓存路径即可）
+          handleScan(false)
           loadMergedFiles()
         }}
       />

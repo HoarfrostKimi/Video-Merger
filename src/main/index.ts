@@ -1,7 +1,7 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme } from 'electron'
 import { join, relative, dirname, extname, basename, resolve, isAbsolute } from 'path'
-import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, createReadStream, watch, renameSync, unlinkSync } from 'fs'
-import { readdir, stat } from 'fs/promises'
+import { statSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, createReadStream, watch, renameSync, unlinkSync } from 'fs'
+import { readdir, stat, unlink } from 'fs/promises'
 import { createServer, Server } from 'http'
 import { execFile } from 'child_process'
 import { freemem } from 'os'
@@ -21,14 +21,12 @@ import {
   setOpenExternalCallback,
   setScanCallback,
   updateScanResults,
-  setUpdateHiddenKeysCallback,
   setUploadDoneCallback,
   setResetUploadDoneCallback,
   setMarkUploadDoneCallback,
   setCdpUploadCallback,
   setIsMainAppMergingCallback,
   setMergeLockCallbacks,
-  setFilesChangedCallback,
   applyExcludeFilter
 } from './controlServer'
 import * as mergedFiles from './mergedFiles'
@@ -596,6 +594,12 @@ function stripVideoExtension(fileName: string): string {
   return name
 }
 
+/** 取 _PART00X 的序号；无 PART 后缀的主文件返回 0，保证合并顺序为「主文件 → PART001 → PART002 …」 */
+function getPartIndex(fileName: string): number {
+  const m = fileName.match(/_PART(\d+)/i)
+  return m ? parseInt(m[1], 10) : 0
+}
+
 // 2. 扫描文件夹中的视频文件（按日期+标题分组判断是否为同一场直播）
 // 提取为独立函数，供 IPC 和控制服务器共享
 async function performScan(
@@ -624,7 +628,12 @@ async function performScan(
     const cached = scanCache.get(cacheKey)
     if (cached && Date.now() - cached.timestamp < SCAN_CACHE_TTL) {
       console.log('[performScan] 命中扫描缓存')
-      return cached.data
+      // 返回浅层克隆：调用方（IPC 双目录合并、controlServer）会往 files 数组 push，
+      // 直接返回缓存对象会被原地污染，导致下次命中缓存时数据翻倍
+      return {
+        rootPath: cached.data.rootPath,
+        folders: cached.data.folders.map((f) => ({ ...f, files: [...f.files] }))
+      }
     }
   }
 
@@ -633,6 +642,8 @@ async function performScan(
     path: string
     size: number
     modifiedAt: string
+    /** 文件最后写入时间（毫秒），用于判断是否仍在录制中 */
+    mtimeMs: number
   }
 
   interface FileInfo extends FlvFile {
@@ -662,43 +673,63 @@ async function performScan(
     }
   }
 
-  const scanDir = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true })
+  // 先异步收集候选文件路径（readdir withFileTypes 自带类型，无需逐项 stat 判断目录），
+  // 再用并发池批量 stat：串行逐项 await stat 在分段多时是纯等待，16 路并发可大幅缩短
+  const candidatePaths: string[] = []
+  const collectDir = async (dir: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue
       const fullPath = join(dir, entry.name)
-      try {
-        if (entry.isDirectory()) {
-          await scanDir(fullPath)
-        } else if (entry.isFile() && isVideoFile(entry.name)) {
-          const s = await stat(fullPath)
-          const { date, time, title } = parseFileName(entry.name)
-          console.log(`[scanDir] 发现文件: ${entry.name} => date=${date}, time=${time}, title=${title}`)
-          const timeParts = time.split('-')
-          const timestamp = timeParts.length >= 4
-            ? new Date(`${date}T${timeParts[0]}:${timeParts[1]}:${timeParts[2]}`).getTime()
-            : s.mtime.getTime()
+      if (entry.isDirectory()) {
+        await collectDir(fullPath)
+      } else if (entry.isFile() && isVideoFile(entry.name)) {
+        candidatePaths.push(fullPath)
+      }
+    }
+  }
+  await collectDir(folderPath)
 
-          files.push({
-            name: entry.name,
-            path: fullPath,
-            size: s.size,
-            modifiedAt: s.mtime.toISOString(),
-            date,
-            time,
-            title,
-            timestamp
-          })
-        }
+  let statIndex = 0
+  const statWorker = async (): Promise<void> => {
+    while (statIndex < candidatePaths.length) {
+      const fullPath = candidatePaths[statIndex++]
+      const name = basename(fullPath)
+      try {
+        const s = await stat(fullPath)
+        const { date, time, title } = parseFileName(name)
+        const timeParts = time.split('-')
+        const timestamp = timeParts.length >= 4
+          ? new Date(`${date}T${timeParts[0]}:${timeParts[1]}:${timeParts[2]}`).getTime()
+          : s.mtime.getTime()
+
+        files.push({
+          name,
+          path: fullPath,
+          size: s.size,
+          modifiedAt: s.mtime.toISOString(),
+          mtimeMs: s.mtimeMs,
+          date,
+          time,
+          title,
+          timestamp
+        })
       } catch {
         // 跳过无法访问的文件
       }
     }
   }
+  await Promise.all(
+    Array.from({ length: Math.min(16, candidatePaths.length) }, () => statWorker())
+  )
 
-  await scanDir(folderPath)
-
-  files.sort((a, b) => a.timestamp - b.timestamp)
+  // 同一时间戳下按 PART 序号排序，避免 readdir 顺序把 _PART001 排到主文件前面导致合并顺序错乱
+  files.sort((a, b) => a.timestamp - b.timestamp || getPartIndex(a.name) - getPartIndex(b.name))
 
   const groups: Array<{
     key: string
@@ -813,40 +844,53 @@ async function performScan(
     console.log(`[performScan] 组${i}: key=${g.key}, fileCount=${g.fileCount}, files=${g.files.map(f => f.name).join(', ')}`)
   })
 
-  // 过滤掉正在录制中的直播：整场直播只要有任何 PART 文件，整组都不显示
-  const isRecording = (group: { files: FlvFile[] }): boolean =>
-    group.files.some((f) => /_PART\d+/i.test(f.name))
+  // 过滤掉「还在录制中」的直播：
+  // 旧逻辑是「组内只要有 _PART00X 文件就整组隐藏」，但录制结束后 PART 文件会一直留在目录里，
+  // 这场直播就永远扫不到（用户反馈的 bug）。
+  // 新逻辑：只有「含 PART 文件」且「组内最新文件在最近 RECORDING_IDLE_MS 内还在被写入」才算录制中；
+  // 录制已结束（文件不再变化）的 PART 分段正常显示并可合并。
+  const RECORDING_IDLE_MS = 10 * 60 * 1000 // 10 分钟无写入视为录制已结束
+  const isRecording = (group: { files: FlvFile[] }): boolean => {
+    const hasPartFile = group.files.some((f) => /_PART\d+/i.test(f.name))
+    if (!hasPartFile) return false
+    const now = Date.now()
+    return group.files.some((f) => {
+      const mtime = typeof f.mtimeMs === 'number' ? f.mtimeMs : Date.parse(f.modifiedAt)
+      return Number.isFinite(mtime) && now - mtime < RECORDING_IDLE_MS
+    })
+  }
   const nonRecordingGroups = groups.filter((g) => !isRecording(g))
+  if (nonRecordingGroups.length !== groups.length) {
+    console.log(`[performScan] 隐藏 ${groups.length - nonRecordingGroups.length} 组仍在录制中的直播`)
+  }
 
   // 过滤掉已经合并过的分组（输出文件夹中已有对应 MP4）
   // 方案 A：优先用「已合并场次清单」精确匹配（区分同一天的多场直播）；
   // 仅当该 (日期,标题) 从无记录时（升级前的旧数据），回退到旧的文件名粗匹配兜底。
   // 一次性扫描输出文件夹，收集所有 MP4 文件名
-  const collectMergedFiles = (dir: string, result: Set<string>): void => {
+  // 异步递归 + withFileTypes 判型：不再对每个条目 statSync（同步 I/O 会冻结主进程，
+  // 实测机械盘上 ~3ms/文件，几千个分段时界面和手机端接口会卡死数秒）
+  const collectMergedFiles = async (dir: string, result: Set<string>): Promise<void> => {
+    let entries
     try {
-      const entries = readdirSync(dir)
-      for (const entry of entries) {
-        if (entry.toLowerCase().endsWith('.mp4')) {
-          result.add(entry)
-        }
-        const fullPath = join(dir, entry)
-        try {
-          if (statSync(fullPath).isDirectory() && entry !== '.' && !entry.startsWith('.')) {
-            collectMergedFiles(fullPath, result)
-          }
-        } catch {
-          // 跳过无法访问的目录
-        }
-      }
+      entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      // 目录不存在
+      return // 目录不存在或不可读
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue // 跳过隐藏文件（含合并中的 .merge-tmp-*.mp4）
+      if (entry.isFile()) {
+        if (entry.name.toLowerCase().endsWith('.mp4')) result.add(entry.name)
+      } else if (entry.isDirectory()) {
+        await collectMergedFiles(join(dir, entry.name), result)
+      }
     }
   }
 
   // 在输出文件夹中搜索已合并的 MP4（合并后的文件保存在输出文件夹，不是输入文件夹）
   const searchDir = outputFolder || folderPath
   const mergedFilesSet = new Set<string>()
-  collectMergedFiles(searchDir, mergedFilesSet)
+  await collectMergedFiles(searchDir, mergedFilesSet)
 
   // 读取已合并场次清单（合并成功时写入）
   const mergedSessions = loadConfig().mergedSessions || []
@@ -871,11 +915,15 @@ async function performScan(
 }
 
 // IPC 处理器：渲染进程调用扫描
-ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHours: number = 2.5, outputFolder: string = '', _unused?: string, folderPath2?: string) => {
+// bypassCache：手动点「扫描」传 true（默认，用户期望立即看到最新结果）；
+// files:changed 等事件驱动的刷新传 false，走 10 秒 TTL 缓存，避免事件风暴反复全量遍历。
+// 合并/删除/清理等真正改变文件的事件已在主进程 scanCache.clear()，不会读到陈旧数据。
+ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHours: number = 2.5, outputFolder: string = '', _unused?: string, folderPath2?: string, bypassCache: boolean = true) => {
   try {
-    let result = await performScan(folderPath, maxIntervalHours, outputFolder, true)
+    const bypass = bypassCache !== false
+    let result = await performScan(folderPath, maxIntervalHours, outputFolder, bypass)
     if (folderPath2 && folderPath2 !== folderPath) {
-      const result2 = await performScan(folderPath2, maxIntervalHours, outputFolder, true)
+      const result2 = await performScan(folderPath2, maxIntervalHours, outputFolder, bypass)
       const allFolders = [...result.folders, ...result2.folders]
       const merged = new Map<string, typeof result.folders[0]>()
       for (const f of allFolders) {
@@ -1332,7 +1380,7 @@ interface CleanupFileItem {
   sessionKey?: string
 }
 
-ipcMain.handle('files:listAll', () => {
+ipcMain.handle('files:listAll', async () => {
   const config = loadConfig()
   const inputFolders = [config.inputFolder, config.inputFolder2].filter(Boolean) as string[]
   const outputFolder = config.outputFolder || ''
@@ -1350,40 +1398,55 @@ ipcMain.handle('files:listAll', () => {
     return { date: '未知日期', title: noExt.trim() || '未命名', timestamp: 0 }
   }
 
-  const scanDirForSegments = (dir: string): void => {
+  // 异步收集路径 + 并发池 stat：原实现 readdirSync/statSync 逐项同步 I/O，
+  // 分段多时会把主进程（窗口渲染、IPC、手机端 HTTP）整体卡死
+  const segPaths: string[] = []
+  const walkSegDir = async (dir: string): Promise<void> => {
     let entries
     try {
-      entries = readdirSync(dir, { withFileTypes: true })
+      entries = await readdir(dir, { withFileTypes: true })
     } catch {
       return
     }
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue
       const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walkSegDir(full)
+      } else if (entry.isFile() && isVideoFile(entry.name)) {
+        segPaths.push(full)
+      }
+    }
+  }
+  for (const dir of inputFolders) await walkSegDir(dir)
+
+  let segStatIndex = 0
+  const segStatWorker = async (): Promise<void> => {
+    while (segStatIndex < segPaths.length) {
+      const full = segPaths[segStatIndex++]
       try {
-        if (entry.isDirectory()) {
-          scanDirForSegments(full)
-        } else if (entry.isFile() && isVideoFile(entry.name)) {
-          const s = statSync(full)
-          const { date, title, timestamp } = parseSeg(entry.name)
-          segments.push({ path: full, name: entry.name, size: s.size, mtime: s.mtimeMs, date, title, timestamp })
-        }
+        const s = await stat(full)
+        const name = basename(full)
+        const { date, title, timestamp } = parseSeg(name)
+        segments.push({ path: full, name, size: s.size, mtime: s.mtimeMs, date, title, timestamp })
       } catch {
         // 跳过无法访问的条目
       }
     }
   }
-
-  for (const dir of inputFolders) scanDirForSegments(dir)
+  await Promise.all(
+    Array.from({ length: Math.min(16, segPaths.length) }, () => segStatWorker())
+  )
 
   if (outputFolder && existsSync(outputFolder)) {
     try {
-      const entries = readdirSync(outputFolder)
+      const entries = await readdir(outputFolder)
       for (const name of entries) {
-        if (!name.toLowerCase().endsWith('.mp4')) continue
+        // 跳过隐藏文件（合并中的 .merge-tmp-*.mp4 临时产物）
+        if (name.startsWith('.') || !name.toLowerCase().endsWith('.mp4')) continue
         const full = join(outputFolder, name)
         try {
-          const s = statSync(full)
+          const s = await stat(full)
           const { date, title } = parseMergedFileName(name)
           merged.push({ path: full, name, size: s.size, mtime: s.mtimeMs, date, title })
         } catch {
@@ -1522,32 +1585,49 @@ function parseSegmentTimestamp(fileName: string): number {
   return Number.isNaN(ts) ? 0 : ts
 }
 
-/** 递归列出目录下指定扩展名的文件（含主播子目录），可排除某些目录（如输出目录） */
-function listVideoFiles(
+/** 递归列出目录下指定扩展名的文件（含主播子目录），可排除某些目录（如输出目录）。
+ *  异步收集 + 并发池 stat，避免同步 I/O 冻结主进程。 */
+async function listVideoFiles(
   folder: string | undefined,
   re: RegExp,
   opts: { depth?: number; exclude?: string[] } = {},
-): Array<{ path: string; name: string; mtime: number }> {
-  const depth = opts.depth ?? 0
+): Promise<Array<{ path: string; name: string; mtime: number }>> {
   const exclude = opts.exclude ?? []
-  const out: Array<{ path: string; name: string; mtime: number }> = []
-  if (!folder || depth > 4 || !existsSync(folder)) return out
-  try {
-    for (const f of readdirSync(folder)) {
-      const full = join(folder, f)
+  const candidates: string[] = []
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return // 目录不可读
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
       // 跳过需要排除的目录（如 outputFolder 本身，避免把合并产物当分段处理）
       if (exclude.some((e) => e && resolve(e) === resolve(full))) continue
+      if (entry.isFile()) {
+        if (re.test(entry.name)) candidates.push(full)
+      } else if (entry.isDirectory()) {
+        // 分段文件在「主播名」子目录里，必须递归找
+        await walk(full, depth + 1)
+      }
+    }
+  }
+  if (folder && existsSync(folder)) await walk(folder, opts.depth ?? 0)
+
+  const out: Array<{ path: string; name: string; mtime: number }> = []
+  let idx = 0
+  const worker = async (): Promise<void> => {
+    while (idx < candidates.length) {
+      const full = candidates[idx++]
       try {
-        const st = statSync(full)
-        if (st.isFile()) {
-          if (re.test(f)) out.push({ path: full, name: f, mtime: st.mtimeMs })
-        } else if (st.isDirectory()) {
-          // 分段文件在「主播名」子目录里，必须递归找
-          out.push(...listVideoFiles(full, re, { depth: depth + 1, exclude }))
-        }
+        const st = await stat(full)
+        out.push({ path: full, name: basename(full), mtime: st.mtimeMs })
       } catch { /* 跳过读不到的项 */ }
     }
-  } catch { /* 目录不可读 */ }
+  }
+  await Promise.all(Array.from({ length: Math.min(16, candidates.length) }, () => worker()))
   return out
 }
 
@@ -1565,7 +1645,7 @@ export async function autoCleanupOldFiles(reason = 'schedule'): Promise<{ segmen
   // 1) 分段源文件（inputFolder / inputFolder2，递归含主播子目录；排除输出目录）
   const segments: string[] = []
   for (const folder of [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[]) {
-    for (const f of listVideoFiles(folder, /\.(flv|m4s|blv)$/i, { exclude: [cfg.outputFolder || ''] })) {
+    for (const f of await listVideoFiles(folder, /\.(flv|m4s|blv)$/i, { exclude: [cfg.outputFolder || ''] })) {
       const t = parseSegmentTimestamp(f.name) || f.mtime
       if (t < cutoff) segments.push(f.path)
     }
@@ -1615,6 +1695,22 @@ export async function autoCleanupOldFiles(reason = 'schedule'): Promise<{ segmen
   }
   console.log(`[autoCleanup] (${reason}) 保留 ${days} 天：片段 ${nSeg} 个、合并视频 ${nMp4} 个 已移至回收站`)
   return { segments: nSeg, mp4: nMp4 }
+}
+
+/** 清理上次异常退出残留的合并/转换临时文件（临时产物现在写在输出目录内，启动时必无任务在跑，可安全删除） */
+async function cleanupStaleMergeTemps(outputFolder: string | undefined): Promise<void> {
+  if (!outputFolder) return
+  try {
+    const entries = await readdir(outputFolder)
+    for (const name of entries) {
+      if (/^\.(merge-tmp|convert-temp)-.+\.mp4$/i.test(name)) {
+        try {
+          await unlink(join(outputFolder, name))
+          console.log('[cleanupStaleMergeTemps] 清理残留临时文件:', name)
+        } catch { /* 占用中或已删除，忽略 */ }
+      }
+    }
+  } catch { /* 目录不存在 */ }
 }
 
 /** 启动自动清理：应用启动后延迟跑一次 + 每 24 小时一次（开关关闭则不跑） */
@@ -1805,7 +1901,7 @@ async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: strin
  * 跑一次 CDP 投稿（配置解析 + 调用投稿器 + 日志转发）。
  * 供 IPC、手机端 startUploadByPaths 与定时任务共用。
  */
-async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
+async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
   const cfg = loadConfig()
   const opts = resolveCdpOptions(cfg, app.getPath('userData'))
 
@@ -1837,6 +1933,42 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
     const message = (err as Error).message
     logToRenderer(`✗ 投稿失败: ${message}`)
     return { ok: false, error: message }
+  }
+}
+
+/**
+ * CDP 投稿互斥锁。
+ *
+ * 2026-12-07：用户反馈「投稿一次打开好几个一样的网页，有时 2 个有时 4 个」。
+ * 除了浏览器自带落地页 + 旧标签不回收之外，还有一路原因：手动点「立即投稿」、
+ * 定时自动合并后的自动投稿、手机端 /api/upload 三条入口都能同时进来，
+ * 每进来一次就新开一个投稿标签。
+ * 同一时间只允许一轮投稿，后来的请求直接拒绝并说明原因（不静默吞掉）。
+ */
+let cdpUploadRunning = false
+
+async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
+  if (cdpUploadRunning) {
+    const message = '已有投稿任务正在进行中，本次请求已忽略（避免同时开多个投稿页）。请等当前投稿结束后再试。'
+    console.warn('[BiliCDP]', message)
+    try {
+      appendFileSync(
+        join(app.getPath('userData'), 'bili-cdp.log'),
+        `===== ${new Date().toLocaleString()} 忽略重复投稿请求 =====\n${message}\n`,
+        { flag: 'a' }
+      )
+    } catch { /* ignore */ }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('bili:log', `⚠ ${message}`)
+    }
+    return { ok: false, error: message }
+  }
+
+  cdpUploadRunning = true
+  try {
+    return await runCdpUploadInner(filePaths)
+  } finally {
+    cdpUploadRunning = false
   }
 }
 
@@ -1898,26 +2030,10 @@ app.whenReady().then(() => {
     // 强制从磁盘读取最新配置（文件监听器可能漏掉外部编辑，确保手机端始终使用最新配置）
     invalidateConfigCache()
     const latestCfg = loadConfig()
-    // 手机端扫描一律绕过缓存：合并/删除后「已合并场次」判定必须立即生效
+    // 手机端扫描一律绕过缓存：合并后「已合并场次」判定必须立即生效
     const result = await performScan(folderPath, maxIntervalHours, latestCfg.outputFolder || '', true)
-    // 返回全量列表（由调用方自行过滤排除项，用于已排除列表查询）
+    // 返回全量列表（由调用方按排除列表过滤）
     return result.folders
-  })
-  // 手机端删除文件后：清主 App 扫描缓存并通知渲染层刷新列表
-  setFilesChangedCallback(() => {
-    scanCache.clear()
-    mergedFiles.invalidateCache()
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('files:changed')
-    }
-  })
-  // 设置排除列表更新回调（手机操作排除时同步到主 App）
-  setUpdateHiddenKeysCallback((keys: string[]) => {
-    saveConfig({ hiddenFolderKeys: keys })
-    // 通知渲染进程刷新
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('config:updated')
-    }
   })
   // 设置投稿完成状态查询回调（手机控制面板可获取投稿是否完成）
   setUploadDoneCallback(() => uploadDone)
@@ -1958,6 +2074,9 @@ app.whenReady().then(() => {
 
   // 启动配置文件监听（手机端修改配置时同步到电脑端）
   startConfigWatcher()
+
+  // 清理上次崩溃残留的合并临时文件（不受自动清理开关影响，属于垃圾回收）
+  void cleanupStaleMergeTemps(config.outputFolder)
 
   // 自动清理：删除 N 天前的录制片段与合并产物（移至回收站，默认开启）
   startAutoCleanup()

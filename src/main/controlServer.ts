@@ -2,13 +2,12 @@
 // 提供 REST API + 移动端网页，手机在同一 WiFi 下通过浏览器控制 App
 
 import { createServer, Server, IncomingMessage, ServerResponse } from 'http'
-import { networkInterfaces } from 'os'
-import { join, basename, resolve, relative, isAbsolute } from 'path'
-import { writeFileSync, createReadStream, statSync, existsSync, readdirSync } from 'fs'
-import { shell } from 'electron'
-import { mergeVideos } from './ffmpeg'
+import { networkInterfaces, freemem } from 'os'
+import { join, basename } from 'path'
+import { createReadStream, statSync } from 'fs'
+import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
-import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions, removeMergedSessionsByGroup, removeMergedSessionsForDeletedMp4, parseMergedFileName } from './mergedFiles'
+import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
 
 // ============ 类型定义 ============
 
@@ -51,22 +50,24 @@ let mergePercent = 0
 let currentMergeTask = ''
 let mergeTotalTasks = 0
 let mergeCurrentIndex = 0
+/** 批量合并：已完成（成功+失败）的分组数 */
+let mergeDoneTasks = 0
+/** 批量合并：当前正在跑的并发路数 */
+let mergeActiveTasks = 0
+/** 批量合并：本次实际使用的并发上限 */
+let mergeConcurrencyUsed = 1
 let lastGroups: VideoGroup[] = []
 let configRef: AppConfig = {}
 let saveConfigFn: ((config: AppConfig) => void) | null = null
 let loadConfigFn: (() => AppConfig) | null = null
 /** 强制失效主 App 配置缓存（确保手机端读取到磁盘最新配置） */
 let invalidateConfigCacheFn: (() => void) | null = null
-/** 文件删除后通知主 App（清扫描缓存并刷新桌面端列表） */
-let filesChangedFn: (() => void) | null = null
 let registerFileForServeFn: ((filePath: string) => Promise<string>) | null = null
 let openExternalFn: ((url: string) => void) | null = null
 /** CDP 投稿回调（uploadEngine === 'cdp' 时由主进程注册） */
 let cdpUploadFn: ((filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>) | null = null
 // 主 App 的扫描函数回调（保证手机列表与 App 一致）
 let scanFromMainApp: ((folderPath: string, maxIntervalHours: number) => Promise<VideoGroup[]>) | null = null
-// 更新排除列表的回调（通知主 App 同步排除状态）
-let updateHiddenKeysFn: ((keys: string[]) => void) | null = null
 // 获取投稿完成状态的回调（由主 App 设置，插件投稿完成后返回 true）
 let getUploadDoneFn: (() => boolean) | null = null
 // 重置投稿完成状态的回调（新一轮投稿开始时调用）
@@ -155,27 +156,6 @@ function recordMergedSessionFromGroup(group: VideoGroup): void {
   )
 }
 
-/** 清理某分组的已合并记录（删除分组场景：按时间区间精确清理，保留同一天其他场次） */
-function removeMergedSessionForGroup(group: { files: Array<{ path: string }> }): void {
-  const session = parseSessionFromFilePaths(group.files.map((f) => f.path))
-  if (!session) return
-  refreshConfigFromDisk()
-  const sessions = removeMergedSessionsByGroup(
-    configRef.mergedSessions || [],
-    session.date,
-    session.title,
-    session.startTs,
-    session.endTs
-  )
-  if (sessions.length === (configRef.mergedSessions || []).length) return
-  if (saveConfigFn) {
-    const next = { ...configRef, mergedSessions: sessions }
-    saveConfigFn(next)
-    configRef = next
-  }
-  console.log(`[ControlServer] 清理已合并场次记录: ${session.date} ${session.title}`)
-}
-
 /** 设置文件服务器回调 */
 export function setFileServerCallback(register: (filePath: string) => Promise<string>): void {
   registerFileForServeFn = register
@@ -202,16 +182,6 @@ export function setScanCallback(
   fn: (folderPath: string, maxIntervalHours: number) => Promise<VideoGroup[]>
 ): void {
   scanFromMainApp = fn
-}
-
-/** 设置排除列表更新回调 */
-export function setUpdateHiddenKeysCallback(fn: (keys: string[]) => void): void {
-  updateHiddenKeysFn = fn
-}
-
-/** 设置文件变更回调（手机端删除文件后通知主 App 刷新） */
-export function setFilesChangedCallback(fn: () => void): void {
-  filesChangedFn = fn
 }
 
 /** 设置投稿完成状态查询回调 */
@@ -420,6 +390,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return
   }
 
+  // 认证状态探测（不需要认证，不计入登录失败次数）：
+  // 手机端用它判断「有没有设控制密码」，没设就直接进面板，不再弹登录框
+  if (path === '/api/auth-status' && method === 'GET') {
+    if (loadConfigFn) configRef = loadConfigFn()
+    const pwd = configRef.controlPassword || ''
+    const tk = String(req.headers['x-token'] || '')
+    sendJson(res, 200, {
+      needPassword: !!pwd,
+      // 手里这个 token 是否仍然有效（用于「本机已记住密码」的判断）
+      valid: !pwd || tk === pwd,
+      token: !pwd ? 'none' : (tk === pwd ? pwd : '')
+    })
+    return
+  }
+
   // 登录接口（不需要认证，带限频保护）
   if (path === '/api/login' && method === 'POST') {
     try {
@@ -540,6 +525,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       currentMergeTask,
       mergeTotalTasks,
       mergeCurrentIndex,
+      mergeDoneTasks,
+      mergeActiveTasks,
+      mergeConcurrency: mergeConcurrencyUsed,
       uploadDone,
       mergedFilesCount: cachedMergedFiles.length,
       uploadFileNames
@@ -560,304 +548,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   // POST /api/merged-files/remove 和 /api/merged-files/clear 已移除
   // 投稿列表现在是输出文件夹的实时扫描，不再维护内存列表
-
-  // POST /api/segments/delete - 删除分组：只删除分段源文件（移至回收站），不碰已合并的 MP4
-  if (path === '/api/segments/delete' && method === 'POST') {
-    try {
-      const body = JSON.parse(await readBody(req))
-      const groups: Array<{ key: string; folderName: string; date: string; title: string; files: Array<{ path: string }> }> = body.groups
-      if (!groups || groups.length === 0) {
-        sendJson(res, 400, { error: '未指定要删除的分组' })
-        return
-      }
-
-      refreshConfigFromDisk()
-
-      let totalSegmentsDeleted = 0
-      const deletedGroups: string[] = []
-
-      for (const group of groups) {
-        // 1. 删除该分组的分段源文件（按前端传入的精确路径逐个删，不按文件名猜）
-        for (const file of group.files) {
-          try {
-            if (existsSync(file.path)) {
-              await shell.trashItem(file.path)
-              totalSegmentsDeleted++
-            }
-          } catch (e) {
-            console.warn('[ControlServer] 分段文件移至回收站失败:', file.path, e)
-          }
-        }
-
-        deletedGroups.push(group.folderName)
-
-        // 2. 清理该场次的已合并记录（按时间区间精确清理，保留同一天其他场次）
-        removeMergedSessionForGroup(group)
-      }
-
-      // 使缓存失效
-      invalidateCache()
-      videoFileCache.clear()
-      cachedMergedFilesTime = 0
-
-      // 重新扫描以更新分组列表
-      const inputFolder = configRef.inputFolder
-      const maxInterval = configRef.maxIntervalHours || 2.5
-      if (inputFolder && scanFromMainApp) {
-        lastGroups = await scanFromMainApp(inputFolder, maxInterval)
-        const folder2 = configRef.inputFolder2
-        if (folder2 && folder2 !== inputFolder) {
-          const groups2 = await scanFromMainApp(folder2, maxInterval)
-          const mergedMap = new Map<string, VideoGroup>()
-          for (const g of [...lastGroups, ...groups2]) {
-            const existing = mergedMap.get(g.key)
-            if (existing) { existing.fileCount += g.fileCount; existing.totalSize += g.totalSize; existing.files.push(...g.files) }
-            else { mergedMap.set(g.key, { ...g }) }
-          }
-          lastGroups = Array.from(mergedMap.values())
-        }
-        // 应用排除列表
-        const hiddenKeys = new Set((configRef.hiddenFolderKeys || []))
-        lastGroups = lastGroups.filter((g) => !isGroupHidden(g, hiddenKeys))
-      }
-
-      console.log(`[ControlServer] 已删除 ${deletedGroups.length} 个分组，分段源文件 ${totalSegmentsDeleted} 个`)
-      sendJson(res, 200, { success: true, groupCount: deletedGroups.length, segmentCount: totalSegmentsDeleted, mp4Count: 0, groups: lastGroups })
-    } catch (e: unknown) {
-      console.error('[ControlServer] 删除分组失败:', e)
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
-  // POST /api/merged-files/delete - 删除单个已合并 MP4（移至回收站，不动分段源文件）
-  if (path === '/api/merged-files/delete' && method === 'POST') {
-    try {
-      const body = JSON.parse(await readBody(req))
-      const fileName: string = body.fileName
-      if (!fileName) {
-        sendJson(res, 400, { error: '未指定文件名' })
-        return
-      }
-
-      refreshConfigFromDisk()
-      const outputFolder = configRef.outputFolder || ''
-
-      // 安全校验：只允许删除输出目录内的文件（防止 fileName 含 .. 逃逸删除任意路径）
-      const safeName = basename(fileName)
-      const mp4Path = join(outputFolder, safeName)
-      if (!existsSync(mp4Path)) {
-        sendJson(res, 404, { error: '文件不存在' })
-        return
-      }
-
-      // 删除投稿 MP4：只删 MP4 文件本身（移至回收站），不动分段源文件
-      // 分段源文件由「删除分组」和「清理文件」入口管理，职责分离，互不误删
-      await shell.trashItem(mp4Path)
-
-      invalidateCache()
-      videoFileCache.clear()
-      cachedMergedFilesTime = 0
-
-      // 清理对应的场次记录：分段源文件仍在，重新扫描后该场次会重新出现在分组里，可再次合并；
-      // 同一天其他场次若还有合并 MP4，保留其记录（新格式按场次精确清理，旧格式由 legacy 兜底隐藏）
-      refreshConfigFromDisk()
-      const sessions = removeMergedSessionsForDeletedMp4(configRef.mergedSessions || [], safeName)
-      if (sessions.length !== (configRef.mergedSessions || []).length) {
-        if (saveConfigFn) {
-          const next = { ...configRef, mergedSessions: sessions }
-          saveConfigFn(next)
-          configRef = next
-        }
-      }
-
-      console.log(`[ControlServer] 已删除合并 MP4: ${safeName}`)
-      sendJson(res, 200, { success: true, segmentCount: 0 })
-    } catch (e: unknown) {
-      console.error('[ControlServer] 删除失败:', e)
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
-  // GET /api/files - 清理文件面板：列出所有分段源文件 + 已合并 MP4
-  if (path === '/api/files' && method === 'GET') {
-    try {
-      refreshConfigFromDisk()
-      const inputFolders = [configRef.inputFolder, configRef.inputFolder2].filter(Boolean) as string[]
-      const outputFolder = configRef.outputFolder || ''
-      const segments: Array<{ path: string; name: string; size: number; mtime: number; date: string; title: string; timestamp?: number; sessionKey?: string }> = []
-      const merged: Array<{ path: string; name: string; size: number; mtime: number; date: string; title: string }> = []
-
-      const VIDEO_EXTS = ['.flv', '.m4s', '.blv']
-      const isVideoFile = (name: string): boolean => VIDEO_EXTS.some((ext) => name.toLowerCase().endsWith(ext))
-      const stripVideoExt = (name: string): string => {
-        for (const ext of VIDEO_EXTS) {
-          if (name.toLowerCase().endsWith(ext)) return name.slice(0, -ext.length)
-        }
-        return name
-      }
-      const parseSegName = (name: string): { date: string; title: string; timestamp: number } => {
-        const noExt = stripVideoExt(name).replace(/_PART\d+$/i, '')
-        const m = noExt.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}-\d{2}-\d{2}-\d{3})\s*(.+)$/)
-        if (m) {
-          const t = m[2].split('-')
-          const timestamp = new Date(`${m[1]}T${t[0]}:${t[1]}:${t[2]}`).getTime()
-          return { date: m[1], title: m[3].trim() || '未命名', timestamp: Number.isNaN(timestamp) ? 0 : timestamp }
-        }
-        return { date: '未知日期', title: noExt.trim() || '未命名', timestamp: 0 }
-      }
-      const scanDir = (dir: string): void => {
-        if (!dir || !existsSync(dir)) return
-        try {
-          const entries = readdirSync(dir, { withFileTypes: true })
-          for (const entry of entries) {
-            if (entry.name.startsWith('.')) continue
-            const full = join(dir, entry.name)
-            try {
-              if (entry.isDirectory()) scanDir(full)
-              else if (entry.isFile() && isVideoFile(entry.name)) {
-                const s = statSync(full)
-                const p = parseSegName(entry.name)
-                segments.push({ path: full, name: entry.name, size: s.size, mtime: s.mtimeMs, date: p.date, title: p.title, timestamp: p.timestamp })
-              }
-            } catch { /* 跳过 */ }
-          }
-        } catch { /* 跳过 */ }
-      }
-      for (const dir of inputFolders) scanDir(dir)
-
-      if (outputFolder && existsSync(outputFolder)) {
-        try {
-          for (const name of readdirSync(outputFolder)) {
-            if (!name.toLowerCase().endsWith('.mp4')) continue
-            const full = join(outputFolder, name)
-            try {
-              const s = statSync(full)
-              const p = parseMergedFileName(name)
-              merged.push({ path: full, name, size: s.size, mtime: s.mtimeMs, date: p.date, title: p.title })
-            } catch { /* 跳过 */ }
-          }
-        } catch { /* 跳过 */ }
-      }
-
-      // 按场次分组：完整复用 performScan 的分组规则（同标题且间隔 ≤ maxIntervalHours 视为同一场，
-      // 支持跨天；间隔过大时回查已有分组，标题回切也能归回同一场）
-      const MAX_GAP = (configRef.maxIntervalHours || 2.5) * 60 * 60 * 1000
-      segments.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
-      const pad2 = (n: number): string => String(n).padStart(2, '0')
-      const makeKey = (seg: { date: string; title: string; timestamp?: number }): string => {
-        const d = new Date(seg.timestamp ?? 0)
-        return `${seg.date}_${seg.title}_${Number.isNaN(d.getTime()) ? '000000' : pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds())}`
-      }
-      let curKey = ''
-      let curTitle = ''
-      let curLast = -Infinity
-      const groupStates: Array<{ key: string; title: string; last: number }> = []
-      for (const seg of segments) {
-        const ts = seg.timestamp ?? 0
-        let ownerKey = ''
-        if (!curKey) {
-          curKey = makeKey(seg); curTitle = seg.title; curLast = ts; ownerKey = curKey
-        } else if (seg.title === curTitle && ts - curLast <= MAX_GAP) {
-          curLast = ts; ownerKey = curKey
-        } else {
-          const matched = groupStates.find((g) => g.title === seg.title && ts - g.last <= MAX_GAP)
-          if (matched) { matched.last = ts; ownerKey = matched.key }
-          else {
-            groupStates.push({ key: curKey, title: curTitle, last: curLast })
-            curKey = makeKey(seg); curTitle = seg.title; curLast = ts; ownerKey = curKey
-          }
-        }
-        seg.sessionKey = ownerKey
-      }
-      segments.sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title) || a.name.localeCompare(b.name))
-
-      console.log(`[ControlServer] /api/files: 分段 ${segments.length} 个，已合并 MP4 ${merged.length} 个`)
-      sendJson(res, 200, { segments, merged })
-    } catch (e: unknown) {
-      console.error('[ControlServer] /api/files 失败:', e)
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
-  // POST /api/files/delete - 批量删除指定文件（移至回收站）
-  if (path === '/api/files/delete' && method === 'POST') {
-    try {
-      const body = JSON.parse(await readBody(req))
-      const paths: string[] = body.paths || []
-      if (paths.length === 0) {
-        sendJson(res, 200, { success: true, deleted: 0, failed: [] })
-        return
-      }
-      let deleted = 0
-      const failed: string[] = []
-      // 路径白名单：只允许删除输入目录或输出目录下的文件
-      refreshConfigFromDisk()
-      const allowedBases = [configRef.inputFolder, configRef.inputFolder2, configRef.outputFolder].filter(Boolean) as string[]
-      const isAllowed = (p: string): boolean => {
-        if (!p) return false
-        const abs = resolve(p)
-        return allowedBases.some((base) => {
-          if (!base) return false
-          const rel = relative(resolve(base), abs)
-          return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
-        })
-      }
-      const validPaths = paths.filter(isAllowed)
-      failed.push(...paths.filter((p) => !isAllowed(p)))
-
-      const deletedPaths: string[] = []
-      for (const p of validPaths) {
-        try {
-          if (existsSync(p)) {
-            await shell.trashItem(p)
-            deleted++
-            deletedPaths.push(p)
-          } else {
-            failed.push(p)
-          }
-        } catch (e) {
-          console.warn('[ControlServer] 移至回收站失败:', p, e)
-          failed.push(p)
-        }
-      }
-
-      // 清理已合并场次记录：只对成功删除的文件清理（避免删除失败却清除记录）
-      let sessions = configRef.mergedSessions || []
-      for (const p of deletedPaths) {
-        const name = basename(p)
-        if (name.toLowerCase().endsWith('.mp4')) {
-          sessions = removeMergedSessionsForDeletedMp4(sessions, name)
-        } else {
-          const s = parseSessionFromFilePaths([p])
-          if (s) sessions = removeMergedSessionsByGroup(sessions, s.date, s.title, s.startTs, s.endTs)
-        }
-      }
-      if (sessions.length !== (configRef.mergedSessions || []).length) {
-        if (saveConfigFn) {
-          const next = { ...configRef, mergedSessions: sessions }
-          saveConfigFn(next)
-          configRef = next
-        }
-      }
-
-      invalidateCache()
-      videoFileCache.clear()
-      cachedMergedFilesTime = 0
-
-      // 通知主 App 文件已变更（清扫描缓存并刷新桌面端列表）
-      if (filesChangedFn) filesChangedFn()
-
-      console.log(`[ControlServer] /api/files/delete: 删除 ${deleted} 个，失败 ${failed.length} 个`)
-      sendJson(res, 200, { success: true, deleted, failed })
-    } catch (e: unknown) {
-      console.error('[ControlServer] /api/files/delete 失败:', e)
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
 
   // GET /api/groups
   if (path === '/api/groups' && method === 'GET') {
@@ -1074,83 +764,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return
   }
 
-  // POST /api/groups/exclude - 排除指定分组
-  if (path === '/api/groups/exclude' && method === 'POST') {
-    try {
-      const body = JSON.parse(await readBody(req))
-      const keys: string[] = body.keys || []
-      if (keys.length === 0) {
-        sendJson(res, 400, { error: '未指定排除分组' })
-        return
-      }
-      refreshConfigFromDisk()
-      const currentHidden = new Set(configRef.hiddenFolderKeys || [])
-      keys.forEach((k) => currentHidden.add(k))
-      const newHidden = Array.from(currentHidden)
-      // 更新配置
-      if (saveConfigFn) saveConfigFn({ ...configRef, hiddenFolderKeys: newHidden })
-      // 从当前列表中移除
-      lastGroups = lastGroups.filter((g) => !currentHidden.has(g.key))
-      // 通知主 App 同步
-      if (updateHiddenKeysFn) updateHiddenKeysFn(newHidden)
-      sendJson(res, 200, { success: true, groups: lastGroups })
-    } catch (e: unknown) {
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
-  // POST /api/groups/restore - 恢复指定分组
-  if (path === '/api/groups/restore' && method === 'POST') {
-    try {
-      const body = JSON.parse(await readBody(req))
-      const keys: string[] = body.keys || []
-      refreshConfigFromDisk()
-      const currentHidden = new Set(configRef.hiddenFolderKeys || [])
-      // 同时移除新 key 和旧 key（日期_标题），兼容升级前的排除记录
-      keys.forEach((k) => { currentHidden.delete(k); currentHidden.delete(k.replace(/_\d{6}$/, '')) })
-      const newHidden = Array.from(currentHidden)
-      if (saveConfigFn) saveConfigFn({ ...configRef, hiddenFolderKeys: newHidden })
-      // 通知主 App 同步
-      if (updateHiddenKeysFn) updateHiddenKeysFn(newHidden)
-      // 重新扫描以获取恢复的分组
-      const inputFolder = configRef.inputFolder
-      const maxInterval = configRef.maxIntervalHours || 2.5
-      if (inputFolder && scanFromMainApp) {
-        lastGroups = await scanFromMainApp(inputFolder, maxInterval)
-        // 应用新的排除列表
-        const hiddenSet = new Set(newHidden)
-        lastGroups = lastGroups.filter((g) => !isGroupHidden(g, hiddenSet))
-      }
-      sendJson(res, 200, { success: true, groups: lastGroups })
-    } catch (e: unknown) {
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
-  // GET /api/groups/excluded - 获取已排除的分组
-  if (path === '/api/groups/excluded' && method === 'GET') {
-    try {
-      refreshConfigFromDisk()
-      const hiddenKeys = configRef.hiddenFolderKeys || []
-      // 需要全量扫描才能知道被排除的分组名称
-      const inputFolder = configRef.inputFolder
-      const maxInterval = configRef.maxIntervalHours || 2.5
-      if (inputFolder && scanFromMainApp) {
-        const allGroups = await scanFromMainApp(inputFolder, maxInterval)
-        // 兼容旧 key（日期_标题）：旧排除记录按 日期+标题 匹配
-        const excluded = allGroups.filter((g) => hiddenKeys.includes(g.key) || hiddenKeys.includes(`${g.date}_${g.title}`))
-        sendJson(res, 200, { excluded })
-      } else {
-        sendJson(res, 200, { excluded: [] })
-      }
-    } catch (e: unknown) {
-      sendJson(res, 500, { error: String(e) })
-    }
-    return
-  }
-
   // POST /api/merge/batch - 批量合并
   if (path === '/api/merge/batch' && method === 'POST') {
     if (appStatus !== 'idle' || (isMainAppMergingFn && isMainAppMergingFn()) || (getIsMergingFn && getIsMergingFn())) {
@@ -1174,43 +787,145 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       appStatus = 'merging'; appStatusSince = Date.now()
       if (setIsMergingFn) setIsMergingFn(true)
       const results: string[] = []
+      const failedGroups: Array<{ folderName: string; error: string }> = []
       const totalGroups = groupKeys.length
       mergeTotalTasks = totalGroups
       mergeCurrentIndex = 0
+      mergeDoneTasks = 0
+      mergeActiveTasks = 0
 
-      for (let i = 0; i < groupKeys.length; i++) {
-        const groupKey = groupKeys[i]
-        const group = lastGroups.find((g) => g.key === groupKey)
-        if (!group) continue
+      // 只保留仍然存在的分组
+      const tasks = groupKeys
+        .map((key) => lastGroups.find((g) => g.key === key))
+        .filter((g): g is VideoGroup => !!g)
 
-        mergeCurrentIndex = i
-        mergePercent = Math.round((i / totalGroups) * 100)
-        currentMergeTask = `(${i + 1}/${totalGroups}) ${group.folderName}`
-
-        const now = new Date()
-        const pad = (n: number) => String(n).padStart(2, '0')
-        const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-        const timeStr = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-        const outputName = `${group.date}_${group.title}_${dateStr}_${timeStr}_合并版.mp4`
-        const outputPath = join(outputFolder, outputName)
-
-        const filePaths = group.files.map((f) => f.path)
-        await mergeVideos(filePaths, outputPath, (percent) => {
-          mergePercent = Math.round(((i + percent / 100) / totalGroups) * 100)
-        })
-        results.push(outputPath)
-        // 合并成功，记录该场次（方案 A：区分同一天多场直播）
-        recordMergedSessionFromGroup(group)
+      if (tasks.length === 0) {
+        appStatus = 'idle'; appStatusSince = Date.now()
+        if (setIsMergingFn) setIsMergingFn(false)
+        mergeTotalTasks = 0
+        sendJson(res, 400, { error: '选中的分组已不存在，请重新扫描' })
+        return
       }
 
-      mergePercent = 100
-      mergeCurrentIndex = totalGroups
+      // 与桌面端一致：并发上限 4，且不超过任务数
+      const MAX_CONCURRENCY = 4
+      const wanted = Math.max(1, configRef.concurrency || 3)
+      const effectiveConcurrency = Math.min(wanted, MAX_CONCURRENCY, tasks.length)
+      mergeConcurrencyUsed = effectiveConcurrency
+      console.log(`[ControlServer] 批量合并 ${tasks.length} 个分组，并发数 ${effectiveConcurrency}（配置 ${wanted}）`)
 
-      appStatus = 'idle'; appStatusSince = Date.now()
-      if (setIsMergingFn) setIsMergingFn(false)
-      currentMergeTask = ''
-      mergeTotalTasks = 0
-      mergeCurrentIndex = 0
+      // 并行预探测每个分组首个文件时长（避免每个任务各自串行探测）
+      const probeResults = await Promise.allSettled(
+        tasks.map((t) => getVideoInfo(t.files[0].path).catch(() => ({ duration: 0, codec: '', width: 0, height: 0 })))
+      )
+      const estimatedDurations = probeResults.map((r) =>
+        r.status === 'fulfilled' && r.value ? r.value.duration : 0
+      )
+
+      // 每个分组独立进度，整体进度 = 所有分组进度的平均值
+      const percents = new Array<number>(tasks.length).fill(0)
+      const updateOverallProgress = (): void => {
+        const sum = percents.reduce((s, p) => s + p, 0)
+        mergePercent = Math.min(99, Math.round(sum / tasks.length))
+        mergeCurrentIndex = mergeDoneTasks
+        currentMergeTask = `已完成 ${mergeDoneTasks}/${tasks.length} · 并行 ${mergeActiveTasks} 路`
+      }
+
+      let cursor = 0
+      const FREE_MEM_THRESHOLD = 500 * 1024 * 1024 // 500MB
+      /** 本批次已占用的输出文件名，防止并行任务同名覆盖 */
+      const claimedNames = new Set<string>()
+
+      const worker = async (): Promise<void> => {
+        while (cursor < tasks.length) {
+          const idx = cursor++
+          const group = tasks[idx]
+          mergeActiveTasks++
+          updateOverallProgress()
+
+          // 内存保护：可用内存不足时先等一等，仍不足则跳过该任务
+          if (freemem() < FREE_MEM_THRESHOLD) {
+            console.warn('[ControlServer] 可用内存不足，等待 3 秒后重试')
+            await new Promise((r) => setTimeout(r, 3000))
+            if (freemem() < FREE_MEM_THRESHOLD) {
+              console.warn('[ControlServer] 内存仍然不足，跳过:', group.folderName)
+              percents[idx] = 100
+              failedGroups.push({ folderName: group.folderName, error: '内存不足，任务跳过' })
+              mergeActiveTasks--
+              mergeDoneTasks++
+              updateOverallProgress()
+              continue
+            }
+          }
+
+          const now = new Date()
+          const pad = (n: number) => String(n).padStart(2, '0')
+          const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+          const timeStr = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+          // 保持原有旧格式命名（parseMergedFileName 依赖它）；并行时若同名则降级为桌面端新格式，避免互相覆盖
+          let outputName = `${group.date}_${group.title}_${dateStr}_${timeStr}_合并版.mp4`
+          if (claimedNames.has(outputName)) {
+            const start = new Date(group.startTimestamp || 0)
+            const startStr = Number.isNaN(start.getTime())
+              ? ''
+              : `_${pad(start.getHours())}${pad(start.getMinutes())}${pad(start.getSeconds())}`
+            let altTitle = group.title
+            let altName = `${altTitle}_${group.date}${startStr}.mp4`
+            let n = 2
+            while (claimedNames.has(altName)) {
+              altTitle = `${group.title}-${n++}`
+              altName = `${altTitle}_${group.date}${startStr}.mp4`
+            }
+            outputName = altName
+          }
+          claimedNames.add(outputName)
+          const outputPath = join(outputFolder, outputName)
+
+          try {
+            const filePaths = group.files.map((f) => f.path)
+            await mergeVideos(filePaths, outputPath, (percent) => {
+              percents[idx] = percent
+              updateOverallProgress()
+            }, undefined, estimatedDurations[idx])
+            percents[idx] = 100
+            results.push(outputPath)
+            // 合并成功，记录该场次（方案 A：区分同一天多场直播）
+            recordMergedSessionFromGroup(group)
+          } catch (e: unknown) {
+            percents[idx] = 100
+            const msg = e instanceof Error ? e.message : String(e)
+            console.error(`[ControlServer] 合并失败: ${group.folderName} → ${msg}`)
+            failedGroups.push({ folderName: group.folderName, error: msg })
+          } finally {
+            mergeActiveTasks--
+            mergeDoneTasks++
+            updateOverallProgress()
+          }
+        }
+      }
+
+      try {
+        await Promise.all(Array.from({ length: effectiveConcurrency }, () => worker()))
+      } finally {
+        // 无论成功失败都要释放合并锁，避免手机端卡在「合并中」
+        appStatus = 'idle'; appStatusSince = Date.now()
+        if (setIsMergingFn) setIsMergingFn(false)
+        currentMergeTask = ''
+        mergeTotalTasks = 0
+        mergeCurrentIndex = 0
+        mergeDoneTasks = 0
+        mergeActiveTasks = 0
+        mergePercent = 0
+      }
+
+      if (failedGroups.length > 0) {
+        console.warn(`[ControlServer] 批量合并有 ${failedGroups.length} 个分组失败`)
+      }
+      // 全部失败视为整体失败（保持原有错误语义）
+      if (results.length === 0 && failedGroups.length > 0) {
+        sendJson(res, 500, { error: failedGroups[0].error, failedGroups })
+        return
+      }
 
       // 合并完成，刷新缓存
       invalidateCache()
@@ -1222,6 +937,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (inputFolder) {
         lastGroups = await doScan(inputFolder, maxInterval)
       }
+      // 重新应用排除列表（手机端不提供排除入口，但仍需与桌面端保持一致）
+      refreshConfigFromDisk()
+      const hiddenKeysAfterMerge = new Set(configRef.hiddenFolderKeys || [])
+      lastGroups = lastGroups.filter((g) => !isGroupHidden(g, hiddenKeysAfterMerge))
 
       // 合并投稿：由电脑端直接发起投稿，不依赖手机端那条长连接是否还活着。
       // （手机端等 8 个组的合并结果要挂好几十秒，锁屏/切后台很容易被系统掐断）
@@ -1238,7 +957,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         }
       }
 
-      sendJson(res, 200, { success: true, outputPaths: results, groups: lastGroups, uploaded, uploadError })
+      sendJson(res, 200, { success: true, outputPaths: results, groups: lastGroups, uploaded, uploadError, failedGroups })
     } catch (e: unknown) {
       appStatus = 'idle'; appStatusSince = Date.now()
       if (setIsMergingFn) setIsMergingFn(false)
@@ -1246,63 +965,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       mergePercent = 0
       mergeTotalTasks = 0
       mergeCurrentIndex = 0
+      mergeDoneTasks = 0
+      mergeActiveTasks = 0
       sendJson(res, 500, { error: String(e) })
     }
-    return
-  }
-
-  // POST /api/upload/video - 手机端上传视频文件（raw body 方式）
-  if (path === '/api/upload/video' && method === 'POST') {
-    const fileName = url.searchParams.get('name')
-    if (!fileName) {
-      sendJson(res, 400, { error: '缺少文件名' })
-      return
-    }
-
-    // 安全检查：只允许视频文件扩展名
-    const ext = fileName.toLowerCase().split('.').pop() || ''
-    const allowedExts = ['mp4', 'mkv', 'avi', 'mov', 'flv', 'wmv', 'webm', 'ts', 'm4v', 'blv', 'm4s']
-    if (!allowedExts.includes(ext)) {
-      sendJson(res, 400, { error: '不支持的文件格式: ' + ext })
-      return
-    }
-
-    if (loadConfigFn) configRef = loadConfigFn()
-    const outputDir = configRef.outputFolder
-    if (!outputDir) {
-      sendJson(res, 400, { error: '未设置输出目录' })
-      return
-    }
-
-    const safeName = basename(fileName)
-    const outputPath = join(outputDir, safeName)
-
-    // 收集请求体并写入文件
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => {
-      try {
-        const buffer = Buffer.concat(chunks)
-        writeFileSync(outputPath, buffer)
-        console.log('[ControlServer] 手机视频已上传:', outputPath, `(${(buffer.length / 1024 / 1024).toFixed(1)}MB)`)
-        // 刷新缓存
-        invalidateCache()
-        videoFileCache.clear()
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*'
-        })
-        res.end(JSON.stringify({ success: true, path: outputPath, size: buffer.length }))
-      } catch (e) {
-        console.error('[ControlServer] 写入上传文件失败:', e)
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
-        res.end(JSON.stringify({ error: '写入文件失败' }))
-      }
-    })
-    req.on('error', (e) => {
-      console.error('[ControlServer] 上传接收错误:', e)
-      sendJson(res, 500, { error: '接收文件失败' })
-    })
     return
   }
 
@@ -1351,6 +1017,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .group-info{flex:1;min-width:0}
 .group-name{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
 .group-meta{font-size:12px;color:var(--text-secondary);margin-top:4px}
+/* 日期筛选条 */
+.date-filter{display:flex;gap:8px;overflow-x:auto;padding:0 0 10px;margin-bottom:4px;border-bottom:1px solid var(--border);-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.date-filter::-webkit-scrollbar{display:none}
+.date-chip{flex-shrink:0;display:inline-flex;align-items:center;padding:7px 12px;border-radius:999px;background:#f0f0f0;color:#595959;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:all .2s ease;min-height:34px;line-height:1;-webkit-user-select:none;user-select:none}
+.date-chip:active{transform:scale(.95)}
+.date-chip.active{background:var(--primary);color:#fff;box-shadow:0 2px 6px rgba(22,119,255,.3)}
+.date-chip .cnt{margin-left:5px;font-size:11px;opacity:.7}
+.date-chip.active .cnt{opacity:.85}
+.group-count{float:right;font-size:12px;color:var(--text-secondary);font-weight:400}
 /* 按钮 */
 .btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 18px;border-radius:var(--radius-sm);border:none;font-size:14px;font-weight:500;cursor:pointer;transition:all .2s ease;min-height:44px;-webkit-user-select:none;user-select:none}
 .btn:active{transform:scale(.96);opacity:.85}
@@ -1374,10 +1049,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 /* 投稿列表展开/收起 */
 .upload-expand{text-align:center;padding:14px 0;color:var(--primary);font-size:13px;font-weight:500;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
 .upload-expand:active{opacity:.7}
-/* 清理页子 Tab（原文件 / 已合并文件） */
-.cleanup-subtabs{display:flex;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:12px}
-.cleanup-subtab{flex:1;text-align:center;padding:10px 0;font-size:14px;color:var(--text-secondary);cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
-.cleanup-subtab.active{background:var(--primary);color:#fff;font-weight:500}
 /* 视频预览浮层 */
 .video-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.92);z-index:999;flex-direction:column;align-items:center;justify-content:center}
 .video-overlay video{max-width:100%;max-height:80vh;border-radius:4px}
@@ -1402,8 +1073,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .setting-row label{font-size:14px;flex:1;margin-right:12px;color:var(--text)}
 .setting-row input,.setting-row select{padding:8px 12px;border:1.5px solid #d9d9d9;border-radius:6px;font-size:14px;width:120px;outline:none;transition:border-color .2s}
 .setting-row input:focus,.setting-row select:focus{border-color:var(--primary)}
-.excluded-item{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--border)}
-.excluded-item:last-child{border-bottom:none}
 /* 状态颜色 */
 .status-idle .status-text{color:var(--success)}
 .status-scanning .status-text{color:var(--primary)}
@@ -1415,30 +1084,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .pulse{animation:pulse 1.5s ease-in-out infinite}
 /* 断线提示条 */
 .disconnect-banner{background:var(--danger-light);border:1px solid #ffa39e;border-radius:var(--radius-sm);padding:12px 16px;margin-bottom:12px;text-align:center;color:#cf1322;font-size:14px;font-weight:600;display:none;line-height:1.5}
-/* 排障提示 */
-.net-tips{background:var(--warning-light);border:1px solid #ffe58f;border-radius:var(--radius-sm);padding:12px 16px;margin-bottom:12px;font-size:13px;color:#614700;line-height:1.6}
-.net-tips summary{cursor:pointer;font-weight:600;outline:none;padding:2px 0}
-.net-tips ul{margin:8px 0 0 18px;padding:0}
-.net-tips li{margin:6px 0}
-/* 手机视频上传区 */
-.upload-zone{padding:24px 16px;text-align:center;border:2px dashed #d9d9d9;border-radius:var(--radius);margin:12px 0;transition:border-color .25s ease;background:#fafafa}
-.upload-zone:active{border-color:var(--primary);background:var(--primary-light)}
-.upload-zone p{color:var(--text-secondary);margin-bottom:16px;font-size:14px;line-height:1.5}
 </style>
 </head>
 <body>
 <div class="toast" id="toast"></div>
 <div class="disconnect-banner" id="disconnectBanner">连接已断开，请检查网络</div>
-
-<!-- 连接排障提示 -->
-<details class="net-tips">
-  <summary>💡 无法连接？请确保手机和电脑在同一网络</summary>
-  <ul>
-    <li>电脑需连接有线局域网</li>
-    <li>手机需连接同一 WiFi（不能用移动数据）</li>
-    <li>如仍无法访问，请检查路由器是否开启了 AP 隔离</li>
-  </ul>
-</details>
 
 <!-- 登录页 -->
 <div id="loginPage" class="login-box">
@@ -1453,11 +1103,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 <div id="mainPage" class="hidden">
   <div class="tab-bar">
     <div class="tab active" onclick="switchTab('groups')">分组</div>
-    <div class="tab" onclick="switchTab('excluded')">已排除</div>
     <div class="tab" onclick="switchTab('upload')">投稿</div>
-    <div class="tab" onclick="switchTab('cleanup')">清理</div>
     <div class="tab" onclick="switchTab('settings')">设置</div>
-    <div class="tab" onclick="switchTab('phone')">📱 手机视频</div>
   </div>
 
   <!-- 状态卡片 -->
@@ -1477,16 +1124,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   <!-- 分组列表 -->
   <div id="tabGroups">
     <div class="card">
-      <h3>视频分组 <span id="selectAllWrap" style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="toggleSelectAll()">全选</span></h3>
+      <h3 style="display:flex;align-items:center;gap:8px">视频分组 <span class="group-count" id="groupCount" style="float:none;margin-left:auto"></span><span id="selectAllWrap" style="font-size:12px;color:#1890ff;cursor:pointer;flex-shrink:0" onclick="toggleSelectAll()">全选</span></h3>
+      <div class="date-filter" id="dateFilter"></div>
       <div id="groupList"><div class="empty">点击下方「扫描」按钮加载</div></div>
-    </div>
-  </div>
-
-  <!-- 已排除列表 -->
-  <div id="tabExcluded" class="hidden">
-    <div class="card">
-      <h3>已排除分组</h3>
-      <div id="excludedList"><div class="empty">暂无排除的分组</div></div>
     </div>
   </div>
 
@@ -1501,55 +1141,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
     </div>
   </div>
 
-  <!-- 清理页：按直播场次管理原文件与已合并文件，可整场删除 -->
-  <div id="tabCleanup" class="hidden">
-    <div class="card">
-      <h3>清理文件 <span style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="loadCleanup()">🔄 刷新</span></h3>
-      <div class="cleanup-subtabs">
-        <div class="cleanup-subtab active" id="cleanupSubSeg" onclick="switchCleanupSub('segments')">原文件</div>
-        <div class="cleanup-subtab" id="cleanupSubMerged" onclick="switchCleanupSub('merged')">已合并文件</div>
-      </div>
-      <div id="cleanupSegPanel">
-        <div style="font-size:12px;color:#888;margin-bottom:8px">按直播场次分组，勾选整场删除（移至回收站）。</div>
-        <div id="cleanupSegGroups"><div class="empty">加载中...</div></div>
-        <div style="margin-top:12px">
-          <button class="btn btn-danger btn-block" onclick="deleteCleanupSelected('segments')" id="cleanupSegDeleteBtn" disabled>删除选中原文件（0）</button>
-        </div>
-      </div>
-      <div id="cleanupMergedPanel" class="hidden">
-        <div style="font-size:12px;color:#888;margin-bottom:8px">合并生成的 MP4，删除后不影响原始分段文件。</div>
-        <div id="cleanupMergedGroups"><div class="empty">加载中...</div></div>
-        <div style="margin-top:12px">
-          <button class="btn btn-danger btn-block" onclick="deleteCleanupSelected('merged')" id="cleanupMergedDeleteBtn" disabled>删除选中已合并文件（0）</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- 设置页 -->
   <div id="tabSettings" class="hidden">
     <div class="card">
       <h3>设置</h3>
       <div id="settingsContent"><div class="empty">加载中...</div></div>
-    </div>
-  </div>
-
-  <!-- 手机视频 -->
-  <div id="tabPhone" class="hidden">
-    <div class="upload-zone">
-      <p>选择手机上的视频文件，上传到电脑</p>
-      <input type="file" id="videoFileInput" accept="video/*" multiple style="position:absolute;opacity:0;width:0;height:0;overflow:hidden;pointer-events:none" onchange="handleVideoSelect(this)">
-      <label for="videoFileInput" style="background:var(--primary);color:white;border:none;padding:12px 28px;border-radius:8px;font-size:16px;cursor:pointer;font-weight:500;min-height:48px;display:inline-block;">📁 选择视频文件</label>
-    </div>
-    <div id="selectedVideoList" style="padding:0 12px;"></div>
-    <div id="uploadAction" style="display:none; padding:12px; text-align:center;">
-      <button onclick="uploadSelectedVideos()" style="background:#52c41a; color:white; border:none; padding:10px 24px; border-radius:6px; font-size:16px; cursor:pointer; width:100%;">📤 上传到电脑 (共<span id="uploadCount">0</span>个文件)</button>
-      <div id="uploadProgress" style="display:none; margin-top:8px;">
-        <div style="background:#f0f0f0; border-radius:4px; overflow:hidden;">
-          <div id="uploadProgressBar" style="background:#52c41a; height:20px; width:0%; transition:width 0.3s;"></div>
-        </div>
-        <p id="uploadStatus" style="color:#666; font-size:12px; margin-top:4px;"></p>
-      </div>
     </div>
   </div>
 </div>
@@ -1567,7 +1163,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 </div>
 
 <script>
-let groups = [], excludedGroups = [], selectedKeys = new Set();
+let groups = [], selectedKeys = new Set();
 let serverMergedFiles = [], uploadFileNames = [];
 let uploadSelectedKeys = new Set();
 let pollTimer = null, authToken = '';
@@ -1607,7 +1203,8 @@ function saveToken(token) {
   if (token) {
     location.hash = 'token=' + encodeURIComponent(token);
     try { localStorage.setItem('vmToken', token); } catch(e) {}
-    document.cookie = 'vmToken=' + encodeURIComponent(token) + ';max-age=2592000;path=/;SameSite=Strict';
+    // cookie 给 1 年，localStorage 不过期：一次登录后长期免输
+    document.cookie = 'vmToken=' + encodeURIComponent(token) + ';max-age=31536000;path=/;SameSite=Strict';
   } else {
     history.replaceState(null, '', location.pathname);
     try { localStorage.removeItem('vmToken'); } catch(e) {}
@@ -1646,34 +1243,40 @@ async function doLogin() {
   } catch (e) { toast('连接失败'); alert('连接失败：' + e.message); }
 }
 // 自动登录
+function enterPanel(token) {
+  authToken = token;
+  saveToken(token);
+  showMain();
+  updateStatus();
+  startPolling();
+  setTimeout(doScan, 300);
+}
 (function() {
   const saved = loadToken();
-  if (saved) {
-    authToken = saved;
-    if (!location.hash.match(/token=/)) saveToken(saved);
-    showMain();
-    updateStatus();
-    startPolling();
-    setTimeout(doScan, 300);
-  } else {
-    showLogin();
-  }
+  // 先向服务端确认「要不要密码 + 手里这个 token 还有效吗」，避免先进面板又被 401 打回
+  fetch('/api/auth-status', { headers: { 'X-Token': saved || '' } })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (!d) { saved ? enterPanel(saved) : showLogin(); return; }
+      // 没设控制密码：直接进
+      if (d.needPassword === false) { enterPanel(d.token || 'none'); return; }
+      // 设了密码，且本机存的 token 仍然有效：免输直接进
+      if (saved && d.valid) { enterPanel(saved); return; }
+      if (saved) saveToken('');  // 失效的旧 token 清掉，免得反复 401
+      showLogin();
+    })
+    .catch(function() { saved ? enterPanel(saved) : showLogin(); });
 })();
 
 // === Tab 切换 ===
 function switchTab(tab) {
-  var tabs = ['groups','excluded','upload','cleanup','settings','phone'];
+  var tabs = ['groups','upload','settings'];
   document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('active', tabs[i] === tab));
   document.getElementById('tabGroups').classList.toggle('hidden', tab !== 'groups');
-  document.getElementById('tabExcluded').classList.toggle('hidden', tab !== 'excluded');
   document.getElementById('tabUpload').classList.toggle('hidden', tab !== 'upload');
-  document.getElementById('tabCleanup').classList.toggle('hidden', tab !== 'cleanup');
   document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
-  document.getElementById('tabPhone').classList.toggle('hidden', tab !== 'phone');
   document.getElementById('bottomBar').style.display = tab === 'groups' ? 'flex' : 'none';
-  if (tab === 'excluded') loadExcluded();
   if (tab === 'upload') loadMergedFiles();
-  if (tab === 'cleanup') loadCleanup();
   if (tab === 'settings') loadSettings();
 }
 
@@ -1736,8 +1339,8 @@ async function updateStatus() {
       card.classList.add('status-merging');
       // 显示详细进度信息
       var taskInfo = data.currentMergeTask || '';
-      if (data.mergeTotalTasks > 1) {
-        detail.textContent = taskInfo;
+      if (data.mergeTotalTasks > 1 && data.mergeConcurrency > 1) {
+        detail.textContent = taskInfo + ' · 并发 ' + data.mergeConcurrency;
       } else {
         detail.textContent = taskInfo;
       }
@@ -1793,19 +1396,101 @@ async function doScan() {
 }
 
 // === 分组渲染 ===
+// 日期筛选状态：'all' 或 'YYYY-MM-DD'
+var groupDateFilter = 'all';
+
+function todayStr() {
+  var d = new Date();
+  var p = function(n) { return n < 10 ? '0' + n : '' + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+// 2026-12-04 → 12-04（今天再加个标记）
+function dateChipLabel(date) {
+  if (!date || date === '未知日期') return '未知日期';
+  var m = date.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+  if (!m) return date;
+  var label = m[2] + '-' + m[3];
+  if (date === todayStr()) label += ' 今天';
+  return label;
+}
+function groupDates() {
+  var map = {};
+  groups.forEach(function(g) {
+    var d = g.date || '未知日期';
+    if (!map[d]) map[d] = { date: d, count: 0 };
+    map[d].count++;
+  });
+  var arr = Object.keys(map).map(function(k) { return map[k]; });
+  arr.sort(function(a, b) {
+    if (a.date === '未知日期') return 1;
+    if (b.date === '未知日期') return -1;
+    return b.date.localeCompare(a.date);
+  });
+  return arr;
+}
+function visibleGroups() {
+  if (groupDateFilter === 'all') return groups;
+  return groups.filter(function(g) { return (g.date || '未知日期') === groupDateFilter; });
+}
+function setDateFilter(date) {
+  if (groupDateFilter === date) return;
+  groupDateFilter = date;
+  selectedKeys.clear();  // 切换日期后清空勾选，避免误合并看不见的分组
+  renderGroups();
+  updateBatchBtn();
+}
+function renderDateFilter() {
+  var el = document.getElementById('dateFilter');
+  var dates = groupDates();
+  if (groups.length === 0) { el.innerHTML = ''; return; }
+  // 当前筛选的日期已经不存在了（比如刚合并完），回到「全部」
+  var exists = dates.some(function(d) { return d.date === groupDateFilter; });
+  if (groupDateFilter !== 'all' && !exists) groupDateFilter = 'all';
+
+  var html = '<div class="date-chip' + (groupDateFilter === 'all' ? ' active' : '') + '" onclick="setDateFilter(\\'all\\')">全部<span class="cnt">' + groups.length + '</span></div>';
+  html += dates.map(function(d) {
+    return '<div class="date-chip' + (groupDateFilter === d.date ? ' active' : '') + '" onclick="setDateFilter(\\'' + d.date + '\\')">' + escHtml(dateChipLabel(d.date)) + '<span class="cnt">' + d.count + '</span></div>';
+  }).join('');
+  el.innerHTML = html;
+}
+// 已按日期筛选时，标题里的日期前缀就不重复显示了
+function displayGroupName(g) {
+  var name = g.folderName || '';
+  if (groupDateFilter !== 'all' && g.date && name.indexOf(g.date) === 0) {
+    name = name.slice(g.date.length).trim();
+  }
+  return name || g.folderName || '';
+}
+
 function renderGroups() {
-  const el = document.getElementById('groupList');
+  renderDateFilter();
+  var el = document.getElementById('groupList');
+  var list = visibleGroups();
+  var countEl = document.getElementById('groupCount');
+  var selectAllEl = document.getElementById('selectAllWrap');
+
+  if (countEl) {
+    countEl.textContent = groupDateFilter === 'all'
+      ? '共 ' + groups.length + ' 组'
+      : '筛选 ' + list.length + '/' + groups.length + ' 组';
+  }
+  if (selectAllEl) {
+    var allChecked = list.length > 0 && list.every(function(g) { return selectedKeys.has(g.key); });
+    selectAllEl.textContent = allChecked ? '取消全选' : '全选';
+  }
+
   if (groups.length === 0) { el.innerHTML = '<div class="empty">没有发现可合并的视频</div>'; return; }
-  el.innerHTML = groups.map((g, i) => {
+  if (list.length === 0) { el.innerHTML = '<div class="empty">这天没有待合并的分组</div>'; return; }
+
+  el.innerHTML = list.map(function(g) {
     const sizeMB = (g.totalSize / 1024 / 1024).toFixed(0);
     const checked = selectedKeys.has(g.key) ? 'checked' : '';
     return '<div class="group-item">' +
       '<input type="checkbox" class="group-check" ' + checked + ' onchange="toggleSelect(\\'' + g.key + '\\', this.checked)">' +
-      '<div class="group-info" onclick="doMerge(' + i + ')" style="cursor:pointer">' +
-        '<div class="group-name">' + escHtml(g.folderName) + '</div>' +
+      '<div class="group-info" onclick="doMergeByKey(\\'' + g.key + '\\')" style="cursor:pointer">' +
+        '<div class="group-name">' + escHtml(displayGroupName(g)) + '</div>' +
         '<div class="group-meta">' + g.fileCount + ' 个文件 | ' + sizeMB + ' MB</div>' +
       '</div>' +
-      '<button class="btn btn-danger" onclick="doExcludeSingle(\\'' + g.key + '\\')" style="flex-shrink:0;margin-left:8px;font-size:12px;padding:6px 10px;min-height:auto">排除</button>' +
     '</div>';
   }).join('');
 }
@@ -1815,8 +1500,11 @@ function toggleSelect(key, checked) {
   updateBatchBtn();
 }
 function toggleSelectAll() {
-  if (selectedKeys.size === groups.length) { selectedKeys.clear(); }
-  else { groups.forEach(g => selectedKeys.add(g.key)); }
+  var list = visibleGroups();
+  var allChecked = list.length > 0 && list.every(function(g) { return selectedKeys.has(g.key); });
+  list.forEach(function(g) {
+    if (allChecked) selectedKeys.delete(g.key); else selectedKeys.add(g.key);
+  });
   renderGroups(); updateBatchBtn();
 }
 function updateBatchBtn() {
@@ -1826,8 +1514,10 @@ function updateBatchBtn() {
 }
 
 // === 合并 ===
-async function doMerge(index) {
-  const g = groups[index]; if (!g) return;
+async function doMergeByKey(key) {
+  var g = null;
+  for (var i = 0; i < groups.length; i++) { if (groups[i].key === key) { g = groups[i]; break; } }
+  if (!g) return;
   toast('开始合并: ' + g.folderName);
   try {
     const data = await api('POST', '/api/merge', { groupKey: g.key });
@@ -1845,7 +1535,11 @@ async function doBatchMerge() {
     const data = await api('POST', '/api/merge/batch', { groupKeys: Array.from(selectedKeys) });
     if (data.error) { toast(data.error); return; }
     groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
-    toast('批量合并完成！');
+    if (data.failedGroups && data.failedGroups.length > 0) {
+      toast('合并完成，' + data.failedGroups.length + ' 个分组失败：' + data.failedGroups[0].folderName);
+    } else {
+      toast('批量合并完成！');
+    }
   } catch (e) { toast('批量合并失败'); }
 }
 
@@ -1904,52 +1598,6 @@ async function doMergeAndUpload() {
   } catch (e) { toast('操作失败'); }
 }
 
-// === 排除/恢复 ===
-async function doExcludeSingle(key) {
-  if (!confirm('确定排除此分组？')) return;
-  try {
-    const data = await api('POST', '/api/groups/exclude', { keys: [key] });
-    if (data.error) { toast(data.error); return; }
-    groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
-    toast('已排除');
-  } catch (e) { toast('排除失败'); }
-}
-
-async function doExclude() {
-  if (selectedKeys.size === 0) { toast('请先选择分组'); return; }
-  if (!confirm('确定排除 ' + selectedKeys.size + ' 个分组？')) return;
-  try {
-    const data = await api('POST', '/api/groups/exclude', { keys: Array.from(selectedKeys) });
-    if (data.error) { toast(data.error); return; }
-    groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
-    toast('已排除');
-  } catch (e) { toast('排除失败'); }
-}
-
-async function loadExcluded() {
-  try {
-    const data = await api('GET', '/api/groups/excluded');
-    excludedGroups = data.excluded || [];
-    const el = document.getElementById('excludedList');
-    if (excludedGroups.length === 0) { el.innerHTML = '<div class="empty">暂无排除的分组</div>'; return; }
-    el.innerHTML = excludedGroups.map(g => {
-      return '<div class="excluded-item">' +
-        '<div class="group-info"><div class="group-name">' + escHtml(g.folderName) + '</div><div class="group-meta">' + g.fileCount + ' 个文件</div></div>' +
-        '<button class="btn btn-success" onclick="doRestore(\\'' + g.key + '\\')" style="flex-shrink:0;margin-left:8px">恢复</button>' +
-      '</div>';
-    }).join('');
-  } catch (e) {}
-}
-
-async function doRestore(key) {
-  try {
-    const data = await api('POST', '/api/groups/restore', { keys: [key] });
-    if (data.error) { toast(data.error); return; }
-    groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
-    loadExcluded(); toast('已恢复');
-  } catch (e) { toast('恢复失败'); }
-}
-
 // === 投稿（底部栏按钮：跳转到投稿Tab） ===
 function doUpload() {
   switchTab('upload');
@@ -1965,117 +1613,6 @@ async function loadMergedFiles() {
     uploadShowAll = false;  // 重置折叠状态
     renderUploadList();
   } catch (e) {}
-}
-
-// === 清理Tab：按直播场次管理原文件与已合并文件，可整场删除 ===
-var cleanupData = { segments: [], merged: [] };
-var cleanupSegSelected = new Set();
-var cleanupMergedSelected = new Set();
-var cleanupExpanded = {};  // type_idx -> true，重渲染后保持展开状态
-var cleanupSubTab = 'segments';  // 当前子 Tab：segments / merged
-
-function switchCleanupSub(tab) {
-  cleanupSubTab = tab;
-  document.getElementById('cleanupSubSeg').classList.toggle('active', tab === 'segments');
-  document.getElementById('cleanupSubMerged').classList.toggle('active', tab === 'merged');
-  document.getElementById('cleanupSegPanel').classList.toggle('hidden', tab !== 'segments');
-  document.getElementById('cleanupMergedPanel').classList.toggle('hidden', tab !== 'merged');
-}
-
-function groupCleanupItems(items) {
-  var map = {};
-  items.forEach(function(it) {
-    var k = it.sessionKey || (it.date + '|' + it.title);
-    if (!map[k]) map[k] = { date: it.date, title: it.title, files: [], totalSize: 0 };
-    map[k].files.push(it);
-    map[k].totalSize += it.size;
-  });
-  var arr = Object.keys(map).map(function(k) { return map[k]; });
-  arr.sort(function(a, b) { return b.date.localeCompare(a.date) || a.title.localeCompare(b.title); });
-  return arr;
-}
-
-function fmtMB(bytes) {
-  if (!bytes) return '0MB';
-  if (bytes >= 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + 'GB';
-  return (bytes / 1024 / 1024).toFixed(0) + 'MB';
-}
-
-async function loadCleanup() {
-  try {
-    const data = await api('GET', '/api/files');
-    if (!data) return;
-    cleanupData = data;
-    cleanupSegSelected = new Set();
-    cleanupMergedSelected = new Set();
-    cleanupExpanded = {};  // 分组会重新排序，旧展开索引失效，全部收起
-    renderCleanup();
-  } catch (e) { toast('加载失败'); }
-}
-
-function cleanupGroupHtml(type, groups, selected) {
-  if (groups.length === 0) return '<div class="empty">暂无文件</div>';
-  return groups.map(function(g, idx) {
-    var checked = g.files.every(function(f) { return selected.has(f.path); });
-    var partial = !checked && g.files.some(function(f) { return selected.has(f.path); });
-    var detailId = type + '_detail_' + idx;
-    var detailHidden = cleanupExpanded[type + '_' + idx] ? '' : ' class="hidden"';
-    return '<div class="group-item" style="align-items:flex-start">' +
-      '<input type="checkbox" ' + (checked ? 'checked' : '') + ' onchange="toggleCleanupGroup(\\'' + type + '\\',' + idx + ',this.checked)">' +
-      '<div class="group-info" style="cursor:pointer" onclick="toggleCleanupExpand(\\'' + type + '\\',' + idx + ')">' +
-        '<div class="group-name"><span style="color:#999;font-size:12px;margin-right:6px">' + escHtml(g.date) + '</span>' + escHtml(g.title) + '</div>' +
-        '<div class="group-meta">' + g.files.length + ' 个文件 | ' + fmtMB(g.totalSize) + (partial ? '（部分选中）' : '') + '</div>' +
-        '<div id="' + detailId + '"' + detailHidden + ' style="font-size:12px;color:#999;margin-top:4px">' +
-          g.files.map(function(f) { return '<div>· ' + escHtml(f.name) + '（' + fmtMB(f.size) + '）</div>'; }).join('') +
-        '</div>' +
-      '</div>' +
-    '</div>';
-  }).join('');
-}
-
-function renderCleanup() {
-  var segGroups = groupCleanupItems(cleanupData.segments);
-  var mergedGroups = groupCleanupItems(cleanupData.merged);
-  document.getElementById('cleanupSegGroups').innerHTML = cleanupGroupHtml('segments', segGroups, cleanupSegSelected);
-  document.getElementById('cleanupMergedGroups').innerHTML = cleanupGroupHtml('merged', mergedGroups, cleanupMergedSelected);
-
-  var segBtn = document.getElementById('cleanupSegDeleteBtn');
-  segBtn.disabled = cleanupSegSelected.size === 0;
-  segBtn.textContent = '删除选中原文件（' + cleanupSegSelected.size + '）';
-  var mergedBtn = document.getElementById('cleanupMergedDeleteBtn');
-  mergedBtn.disabled = cleanupMergedSelected.size === 0;
-  mergedBtn.textContent = '删除选中已合并文件（' + cleanupMergedSelected.size + '）';
-}
-
-function toggleCleanupGroup(type, idx, checked) {
-  var groups = groupCleanupItems(type === 'segments' ? cleanupData.segments : cleanupData.merged);
-  var g = groups[idx];
-  if (!g) return;
-  var sel = type === 'segments' ? cleanupSegSelected : cleanupMergedSelected;
-  g.files.forEach(function(f) { if (checked) sel.add(f.path); else sel.delete(f.path); });
-  renderCleanup();
-}
-
-function toggleCleanupExpand(type, idx) {
-  var key = type + '_' + idx;
-  cleanupExpanded[key] = !cleanupExpanded[key];
-  var el = document.getElementById(type + '_detail_' + idx);
-  if (el) el.classList.toggle('hidden');
-}
-
-async function deleteCleanupSelected(type) {
-  var sel = type === 'segments' ? cleanupSegSelected : cleanupMergedSelected;
-  if (sel.size === 0) return;
-  var label = type === 'segments' ? '原文件' : '已合并文件';
-  if (!confirm('确定删除选中的 ' + sel.size + ' 个' + label + '？\\n文件将移至回收站，删除后不可恢复。')) return;
-  toast('正在删除...');
-  try {
-    const data = await api('POST', '/api/files/delete', { paths: Array.from(sel) });
-    if (data && data.error) { toast(data.error); return; }
-    var failed = (data.failed || []).length;
-    toast('已删除 ' + (data.deleted || 0) + ' 个文件' + (failed ? '，' + failed + ' 个失败' : ''));
-    await loadCleanup();
-  } catch (e) { toast('删除失败'); }
 }
 
 function formatMtime(ms) {
@@ -2248,79 +1785,6 @@ document.addEventListener('visibilitychange', function() {
   if (!document.hidden && !pollTimer) startPolling();
   else if (document.hidden && pollTimer) stopPolling();
 });
-
-// === 手机视频上传 ===
-var selectedVideos = [];
-
-function handleVideoSelect(input) {
-  selectedVideos = Array.from(input.files);
-  renderSelectedVideos();
-  document.getElementById('uploadAction').style.display = selectedVideos.length > 0 ? 'block' : 'none';
-  document.getElementById('uploadCount').textContent = selectedVideos.length;
-}
-
-function renderSelectedVideos() {
-  var list = document.getElementById('selectedVideoList');
-  if (selectedVideos.length === 0) { list.innerHTML = ''; return; }
-  var html = '<h4 style="padding:0 4px;">已选择 ' + selectedVideos.length + ' 个视频：</h4>';
-  selectedVideos.forEach(function(f, i) {
-    var size = (f.size / 1024 / 1024).toFixed(1);
-    html += '<div style="padding:8px 0; border-bottom:1px solid #f0f0f0; display:flex; justify-content:space-between;">' +
-      '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:70%;">' + escHtml(f.name) + '</span>' +
-      '<span style="color:#999; font-size:12px;">' + size + ' MB</span></div>';
-  });
-  list.innerHTML = html;
-}
-
-function uploadSelectedVideos() {
-  if (selectedVideos.length === 0) return;
-  var progressBar = document.getElementById('uploadProgressBar');
-  var statusEl = document.getElementById('uploadStatus');
-  document.getElementById('uploadProgress').style.display = 'block';
-
-  var total = selectedVideos.length;
-  var uploaded = 0;
-
-  function uploadNext(index) {
-    if (index >= total) {
-      statusEl.textContent = '全部上传完成！';
-      selectedVideos = [];
-      document.getElementById('videoFileInput').value = '';
-      renderSelectedVideos();
-      document.getElementById('uploadAction').style.display = 'none';
-      return;
-    }
-    var file = selectedVideos[index];
-    statusEl.textContent = '上传中 (' + (index+1) + '/' + total + '): ' + file.name;
-
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload/video?name=' + encodeURIComponent(file.name) + '&size=' + file.size);
-    xhr.setRequestHeader('X-Token', authToken);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = function(e) {
-      if (e.lengthComputable) {
-        var filePercent = (e.loaded / e.total) * 100;
-        var overallPercent = ((uploaded / total) + (filePercent / 100 / total)) * 100;
-        progressBar.style.width = overallPercent.toFixed(1) + '%';
-      }
-    };
-    xhr.onload = function() {
-      uploaded++;
-      progressBar.style.width = ((uploaded / total) * 100).toFixed(1) + '%';
-      if (xhr.status === 200) {
-        uploadNext(index + 1);
-      } else {
-        statusEl.textContent = '上传失败: ' + file.name + ' - ' + (xhr.responseText || '未知错误');
-      }
-    };
-    xhr.onerror = function() {
-      statusEl.textContent = '网络错误，上传中断';
-    };
-    xhr.send(file);
-  }
-
-  uploadNext(0);
-}
 
 updateStatus(); startPolling();
 </script>

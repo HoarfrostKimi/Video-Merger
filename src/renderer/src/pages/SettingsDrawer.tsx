@@ -1,4 +1,4 @@
-import { useState, useReducer, useEffect } from 'react'
+import { useState, useReducer, useEffect, useRef } from 'react'
 import { Drawer, Button, Space, Input, Switch, Typography, Divider, Select, message } from 'antd'
 
 const { Text } = Typography
@@ -76,36 +76,42 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
   const [networkIp, setNetworkIp] = useState('')
   const [networkPort, setNetworkPort] = useState(0)
 
-  // 打开时用当前配置初始化 draft 值 + 获取网络信息
+  // config prop 每次父组件渲染都是新对象，用 ref 保存最新值，
+  // 避免把 config 放进依赖数组导致 draft 被反复重置（用户刚改的开关会被冲掉）
+  const configRef = useRef(config)
+  configRef.current = config
+
+  // 打开时用当前配置初始化 draft 值 + 获取网络信息（只在「打开」那一刻初始化）
   useEffect(() => {
-    if (visible) {
-      dispatchDraft({
-        type: 'init',
-        payload: {
-          maxIntervalHours: config.maxIntervalHours ?? 2.5,
-          concurrency: config.concurrency ?? 3,
-          autoOpenFolder: config.autoOpenFolder ?? true,
-          autoOpenWebsite: config.autoOpenWebsite ?? true,
-          pluginLinkage: config.pluginLinkage ?? false,
-          autoCloseBrowser: config.autoCloseBrowser ?? false,
-          autoCloseApp: config.autoCloseApp ?? true,
-          runInBackground: config.runInBackground ?? false,
-          controlEnabled: config.controlEnabled ?? true,
-          controlPort: config.controlPort ?? 9820,
-          inputFolder2: config.inputFolder2 ?? '',
-          controlPassword: config.controlPassword ?? '',
-          autoCleanEnabled: config.autoCleanEnabled ?? true,
-          autoCleanDays: config.autoCleanDays ?? 7,
-          autoMergeEnabled: config.autoMergeEnabled ?? false,
-          autoMergeTime: config.autoMergeTime ?? '03:00',
-          autoMergeUpload: config.autoMergeUpload ?? false,
-          uploadEngine: config.uploadEngine === 'cdp' ? 'cdp' : 'extension',
-          uploadVisibility: config.uploadVisibility || '仅自己可见'
-        }
-      })
-      fetchNetworkInfo()
-    }
-  }, [visible, config])
+    if (!visible) return
+    const cfgNow = configRef.current
+    dispatchDraft({
+      type: 'init',
+      payload: {
+        maxIntervalHours: cfgNow.maxIntervalHours ?? 2.5,
+        concurrency: cfgNow.concurrency ?? 3,
+        autoOpenFolder: cfgNow.autoOpenFolder ?? true,
+        autoOpenWebsite: cfgNow.autoOpenWebsite ?? true,
+        pluginLinkage: cfgNow.pluginLinkage ?? false,
+        autoCloseBrowser: cfgNow.autoCloseBrowser ?? false,
+        autoCloseApp: cfgNow.autoCloseApp ?? true,
+        runInBackground: cfgNow.runInBackground ?? false,
+        controlEnabled: cfgNow.controlEnabled ?? true,
+        controlPort: cfgNow.controlPort ?? 9820,
+        inputFolder2: cfgNow.inputFolder2 ?? '',
+        controlPassword: cfgNow.controlPassword ?? '',
+        autoCleanEnabled: cfgNow.autoCleanEnabled ?? true,
+        autoCleanDays: cfgNow.autoCleanDays ?? 7,
+        autoMergeEnabled: cfgNow.autoMergeEnabled ?? false,
+        autoMergeTime: cfgNow.autoMergeTime || '03:00',
+        autoMergeUpload: cfgNow.autoMergeUpload ?? false,
+        uploadEngine: cfgNow.uploadEngine === 'cdp' ? 'cdp' : 'extension',
+        uploadVisibility: cfgNow.uploadVisibility || '仅自己可见'
+      }
+    })
+    fetchNetworkInfo()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible])
 
   // 监听 config:updated 时刷新网络信息
   useEffect(() => {

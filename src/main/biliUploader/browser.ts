@@ -161,8 +161,17 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
     opts.startUrl || 'about:blank',
   ]
 
+  // detached 必须为 true。
+  //
+  // 2026-12-05 用户反馈「关掉合并软件，正在投稿的浏览器也跟着关了」，实测复现：
+  // 用 detached: false 启动 chrome，父进程（App 主进程）一退出，chrome 立刻消失
+  // （父子同在一个进程组 / 随父进程回收）；改成 detached: true 后父进程退出，
+  // chrome 依然活着、调试端口照样可连（node 与 Electron 两种父进程都验证过）。
+  //
+  // 这一点对投稿流程是硬要求：点了「立即投稿」之后，B站 要等视频传完才真正提交，
+  // 这段时间 App 被关掉是常事 —— 浏览器必须自己把上传跑完，不能被 App 带走。
   const child = spawn(detected.exePath, args, {
-    detached: false,
+    detached: true,
     stdio: 'ignore',
     windowsHide: false,
   })
@@ -188,6 +197,120 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
     `等待浏览器调试端口 ${port} 超时（30s）。` +
     '若浏览器已在运行，请先全部关闭后重试 —— Chrome/Edge 不允许同一用户目录启动两个实例。'
   )
+}
+
+/**
+ * 「空白 / 新标签页」判定 —— 这种标签不承载任何上传任务，可以放心关掉。
+ *
+ * 2026-12-07：用户反馈「投稿一次打开好几个一样的网页」。根因之一就是
+ * launchBrowser 启动浏览器时自带一个落地页标签，而真正干活的标签是
+ * openUploadPage 里另建的 —— 于是冷启动固定 2 个页面。
+ */
+function isBlankTabUrl(url: string): boolean {
+  const u = (url || '').trim().toLowerCase()
+  if (!u) return true
+  return (
+    u.startsWith('about:blank') ||
+    u.startsWith('chrome://newtab') ||
+    u.startsWith('edge://newtab') ||
+    u.startsWith('chrome-search://') ||
+    u.startsWith('chrome://blank')
+  )
+}
+
+/** 旧投稿页的现场状态（只读探针，不注入任何 agent，不改动页面） */
+interface OldTabState {
+  url: string
+  cards: number
+  uploading: number
+  waiting: number
+  failed: number
+  waitAuto: boolean
+  submitting: boolean
+  landed: boolean
+  error?: string
+}
+
+/**
+ * 只读探针：读某个旧标签的卡片数 / 上传状态 / 是否还在等自动提交。
+ *
+ * 用独立的 Runtime.evaluate（不 enable 任何域、不注入 pageAgent），
+ * 对正在上传的页面零干扰；读不到就返回 null，由调用方保守保留。
+ */
+const INSPECT_TAB_EXPR = `(() => {
+  try {
+    var txt = (document.body && document.body.innerText) || ''
+    var cards = document.querySelectorAll('.task')
+    var out = {
+      url: location.href || '', cards: cards.length,
+      uploading: 0, waiting: 0, failed: 0,
+      waitAuto: false, submitting: false, landed: false
+    }
+    for (var i = 0; i < cards.length; i++) {
+      var t = (cards[i].textContent || '').replace(/\\s+/g, '')
+      var raw = (cards[i].innerText || cards[i].textContent || '').replace(/\\s+/g, ' ').trim()
+      var pct = /(\\d{1,3})\\s*%/.test(raw)
+      if (/上传失败|失败/.test(t)) out.failed++
+      else if (t.indexOf('上传中') >= 0 || pct) out.uploading++
+      else if (t.indexOf('等待上传') >= 0 || t.indexOf('排队') >= 0) out.waiting++
+    }
+    out.waitAuto = txt.indexOf('等待视频上传完成后自动提交') >= 0
+    out.submitting = /投稿中|正在提交/.test(txt)
+    out.landed = /投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)
+    return out
+  } catch (e) {
+    return { error: String(e) }
+  }
+})()`
+
+async function inspectUploadTab(conn: CdpConnection, targetId: string): Promise<OldTabState | null> {
+  let sessionId = ''
+  try {
+    const attached = await conn.send<{ sessionId: string }>(
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+      undefined,
+      8000
+    )
+    sessionId = attached.sessionId
+    const res = await conn.send<{ result?: { value?: OldTabState } }>(
+      'Runtime.evaluate',
+      { expression: INSPECT_TAB_EXPR, returnByValue: true, timeout: 5000 },
+      sessionId,
+      8000
+    )
+    const v = res?.result?.value
+    if (!v || typeof v !== 'object') return null
+    if (v.error) return null
+    return v
+  } catch {
+    return null
+  } finally {
+    if (sessionId) {
+      try { await conn.send('Target.detachFromTarget', { sessionId }, undefined, 3000) } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * 旧投稿页能不能关。
+ *
+ * 保守原则：只有「确定没有任何东西会因为我关掉它而丢」才关 ——
+ *   - 已投稿完成（页面出现成功提示）→ 关
+ *   - 没有任何视频卡片、也没在等自动提交 / 提交中 → 空闲页，关
+ *   - 还在传 / 还在排队 / 还在等自动提交 / 读不到状态 → 一律保留
+ * 之前一律不关（keepExistingUploadTabs=true）导致标签页跨轮次无限累积。
+ */
+function decideOldUploadTab(st: OldTabState | null): { close: boolean; reason: string } {
+  if (!st) return { close: false, reason: '读不到页面状态，保守保留' }
+  if (st.landed) return { close: true, reason: '已投稿完成' }
+  if (st.uploading > 0 || st.waiting > 0) {
+    return { close: false, reason: `还有视频在传（上传中 ${st.uploading} / 排队 ${st.waiting}）` }
+  }
+  if (st.submitting) return { close: false, reason: '正在提交中' }
+  if (st.waitAuto) return { close: false, reason: '等待视频上传完成后自动提交' }
+  if (st.cards > 0) return { close: false, reason: `还有 ${st.cards} 个视频卡片未提交` }
+  return { close: true, reason: '页面空闲（无视频卡片、无待提交任务）' }
 }
 
 /** 建立 CDP 连接并打开/复用一个投稿页 target */
@@ -236,17 +359,48 @@ export async function openUploadPage(
   const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
   const targetId = created.targetId
 
-  // keepExistingUploadTabs = true 时**不关旧投稿页**：
+  // keepExistingUploadTabs = true 时**不关还在干活的旧投稿页**：
   // 2026-12-05 用户要求「点完投稿就继续下一个视频」，而点了「立即投稿」之后
   // B站 是「等视频传完后自动提交」—— 关掉那个页面就等于取消自动投稿。
-  // 所以第 2 个视频起只开新标签，旧标签留着让它自己传完、提交。
-  if (!keepExistingUploadTabs) {
+  // 所以还在传 / 还在等自动提交的旧标签一律留着。
+  //
+  // 2026-12-07 修正「投稿一次开好几个一样网页」：以前这里一刀切「什么都不关」，
+  // 于是空白落地页 + 上一轮遗留的空闲投稿页会跨轮次无限累积（2 个、4 个……）。
+  // 现在改成「按状态回收」：空白标签直接关；旧投稿页先只读探针看一眼，
+  // 确认没有任何在传 / 待提交任务才关，读不到状态就保守保留。
+  {
     let targets: CdpTarget[] = []
     try { targets = await listTargets(port) } catch { /* 忽略，直接用刚建好的新标签 */ }
+
     for (const t of targets) {
-      if (t.type !== 'page' || !t.url.includes('member.bilibili.com/platform/upload')) continue
-      if (t.id === targetId) continue
-      await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+      if (t.type !== 'page' || t.id === targetId) continue
+      const url = t.url || ''
+
+      // 1) 空白 / 新标签页：什么都不承载，直接关
+      if (isBlankTabUrl(url)) {
+        await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+        onLog('已关闭多余的空白标签页')
+        continue
+      }
+
+      // 2) 只管 B站 投稿相关页面，别的页面（用户自己开的）一律不动
+      if (!url.includes('member.bilibili.com/platform/upload')) continue
+
+      // 3) keepExistingUploadTabs = false：老行为，旧投稿页全关
+      if (!keepExistingUploadTabs) {
+        await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => { /* 关不掉就算了 */ })
+        continue
+      }
+
+      // 4) keepExistingUploadTabs = true：只回收「已经空闲」的旧投稿页
+      const st = await inspectUploadTab(conn, t.id)
+      const decision = decideOldUploadTab(st)
+      if (decision.close) {
+        const closed = await conn.send('Target.closeTarget', { targetId: t.id }).catch(() => null)
+        if (closed) onLog(`已关闭空闲的旧投稿页（${decision.reason}）`)
+      } else {
+        onLog(`保留旧投稿页：${decision.reason}`)
+      }
     }
   }
 

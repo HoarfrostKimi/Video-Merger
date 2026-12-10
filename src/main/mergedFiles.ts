@@ -252,7 +252,8 @@ export function scanFolder(folderPath: string): MergedFile[] {
   try {
     const allFiles = readdirSync(folderPath)
     console.log('[scanFolder] 目录下所有文件:', allFiles)
-    const mp4Files = allFiles.filter((f) => f.toLowerCase().endsWith('.mp4'))
+    // 跳过 . 开头的隐藏文件（合并/转换中的临时产物 .merge-tmp-*.mp4 等，不是成品）
+    const mp4Files = allFiles.filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.mp4'))
     console.log('[scanFolder] MP4 文件:', mp4Files)
     const entries = mp4Files
       .map((f) => {

@@ -33,24 +33,23 @@ vi.mock('fluent-ffmpeg', () => {
   return { default: ffmpegFn }
 })
 
-let spawnCallCount = 0
 let latestMergeChild: (EventEmitter & { kill: ReturnType<typeof vi.fn>; stderr: EventEmitter }) | null = null
 
 vi.mock('child_process', () => ({
-  spawn: vi.fn(() => {
-    spawnCallCount++
-    // 奇数次调用 = ffmpegProbe，偶数次 = mergeVideos 的实际 spawn
-    if (spawnCallCount % 2 === 1) {
-      // probe child：立即返回数据
+  spawn: vi.fn((_cmd: string, args: string[]) => {
+    // 按参数区分调用类型（此前按奇偶次数区分，但 mergeVideos 现在对每个分段
+    // 都先探测一次剔除无视频流残片，一次合并可能产生多次 probe spawn，奇偶假设已失效）：
+    //   probe：ffmpeg -i <file>
+    //   merge：ffmpeg -f concat -safe 0 -i <list> ...
+    if (Array.isArray(args) && args[0] === '-i') {
       const probeChild = createMockChild()
       makeProbeChildResolve(probeChild)
       return probeChild
-    } else {
-      // merge child：由测试控制
-      const mergeChild = createMockChild()
-      latestMergeChild = mergeChild
-      return mergeChild
     }
+    // merge child：由测试控制
+    const mergeChild = createMockChild()
+    latestMergeChild = mergeChild
+    return mergeChild
   })
 }))
 
@@ -74,7 +73,6 @@ const { spawn } = await import('child_process')
 describe('ffmpegProbe 超时兜底', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    spawnCallCount = 0
     // 覆盖 spawn mock：只返回一个不回应的 probe child
     vi.mocked(spawn).mockImplementationOnce(() => {
       const child = createMockChild()
@@ -105,7 +103,6 @@ describe('ffmpegProbe 超时兜底', () => {
 describe('ffmpegProbe 正常解析', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    spawnCallCount = 0
   })
 
   afterEach(() => {
@@ -133,7 +130,6 @@ describe('ffmpegProbe 正常解析', () => {
 describe('cancelMerge 取消合并', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    spawnCallCount = 0
     latestMergeChild = null
   })
 
@@ -178,7 +174,6 @@ describe('cancelMerge 取消合并', () => {
 describe('mergeVideos 超时 kill 子进程', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    spawnCallCount = 0
     latestMergeChild = null
   })
 

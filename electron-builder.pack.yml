@@ -1,0 +1,31 @@
+# 仅用于「目录打包」部署到已安装目录的精简配置：
+# 在 electron-builder.yml 的基础上排除仓库里的大体积开发产物，避免 app.asar 被撑大。
+appId: com.videomerger.app
+productName: 视频合并工具
+directories:
+  buildResources: build
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!dist/**'
+  - '!electron-cache/**'
+  - '!.git/**'
+  - '!.uploads/**'
+  - '!user-data/**'
+  - '!tests/**'
+  - '!scripts/**'
+  - '!.qoder/**'
+  - '!.quality/**'
+  - '!.reasonix/**'
+  - '!.workbuddy/**'
+asarUnpack:
+  - resources/**
+  - node_modules/@ffmpeg-installer/**
+win:
+  executableName: video-merger
+  forceCodeSigning: false
+  target:
+    - nsis

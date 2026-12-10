@@ -92,12 +92,16 @@ export async function runBiliUpload(
   if (!filePaths.length) throw new Error('没有待投稿的文件')
 
   onLog('启动浏览器（已关闭后台节流，可黑屏/最小化运行）...')
+  // 2026-12-07：不再把投稿页当启动参数（startUrl）。
+  // 以前这里带 UPLOAD_URL，浏览器冷启动会自带一个投稿落地页，而真正干活的是
+  // openUploadPage 里另建的标签 —— 冷启动固定 2 个页面（用户反馈「一投稿就好几个一样网页」）。
+  // 现在启动只开 about:blank，那个空白标签会在 openUploadPage 里被回收。
   const browser = await launchBrowser({
     executablePath: opts.browserPath,
     userDataDir: opts.userDataDir,
     profileDirectory: opts.profileDirectory,
     debugPort: opts.debugPort,
-    startUrl: UPLOAD_URL,
+    startUrl: 'about:blank',
   })
   onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
 
@@ -114,7 +118,12 @@ export async function runBiliUpload(
     })
   }
 
-  const first = await openUploadPage(browser.port, UPLOAD_URL, onLog)
+  // 第 4 个参数 keepExistingUploadTabs = true：不关之前的投稿页。
+  //
+  // 浏览器现在是独立进程（App 关掉它也不退），上一轮点过「立即投稿」的页面
+  // 很可能还在上传，关掉那一页 = 取消 B站 的自动提交。所以一律保留旧页，
+  // 只在新建的空标签里干活（新标签恒为 0 卡片，不会继承旧任务）。
+  const first = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
   const conn = first.conn
   const sessionId = first.sessionId
   const targetId = first.targetId

@@ -1,7 +1,8 @@
 import ffmpeg from 'fluent-ffmpeg'
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
-import { join, dirname } from 'path'
-import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync, closeSync, statSync, copyFileSync } from 'fs'
+import { join, dirname, basename } from 'path'
+import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync, closeSync, statSync } from 'fs'
+import { rename, copyFile, unlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 
@@ -145,15 +146,17 @@ export function getVideoInfo(filePath: string): Promise<{
 }
 
 /**
- * 安全移动文件：优先 renameSync（同盘原子操作），失败时 fallback 到 copy+unlink（跨盘）
+ * 安全移动文件：优先 rename（同盘原子操作，零拷贝），失败时 fallback 到异步 copy+unlink。
+ * 临时文件已放在输出目录内，正常情况下必走同盘 rename；fallback 仅防御极端情况，
+ * 且用异步 API，不会像 copyFileSync 那样把主进程卡死数分钟。
  */
-function safeMoveFile(src: string, dest: string): void {
+async function safeMoveFile(src: string, dest: string): Promise<void> {
   try {
-    renameSync(src, dest)
+    await rename(src, dest)
   } catch {
-    // renameSync 不支持跨盘，fallback 到 copy + unlink
-    copyFileSync(src, dest)
-    unlinkSync(src)
+    // rename 不支持跨盘等场景，fallback 到异步 copy + unlink
+    await copyFile(src, dest)
+    await unlink(src)
   }
 }
 
@@ -201,6 +204,28 @@ export function mergeVideos(
       console.log(`警告：${lockedFiles.length}个文件正在录制中，已自动跳过`)
     }
 
+    // 关键防御（2026-12-06 事故）：录制器开播瞬间会生成一个体积很小的 _PART000 残片，
+    // 它只有音频流（实测 0.19 秒、仅 AAC）。concat + `-c copy` 的输出流布局由「第一个文件」决定，
+    // 这个残片时间戳又比主文件早 1 秒、排在最前，于是整份成品只有音频、没有画面，
+    // 后续画封面/投稿必然失败。合并前逐个快速探测，剔除没有视频流的分段。
+    const withVideo: string[] = []
+    for (const p of accessibleFiles) {
+      const info = await ffmpegProbe(p)
+      if (info.hasVideo) {
+        withVideo.push(p)
+      } else {
+        console.log(`[mergeVideos] 跳过无视频流的分段（可能是开播残片）: ${basename(p)}`)
+      }
+    }
+    if (withVideo.length === 0) {
+      reject(new Error('所选文件都没有视频流，无法合并'))
+      return
+    }
+    if (withVideo.length !== accessibleFiles.length) {
+      console.log(`[mergeVideos] ${accessibleFiles.length} 个文件中有 ${accessibleFiles.length - withVideo.length} 个无视频流，已剔除`)
+      accessibleFiles.splice(0, accessibleFiles.length, ...withVideo)
+    }
+
     const outDir = dirname(outputPath)
     try {
       mkdirSync(outDir, { recursive: true })
@@ -232,18 +257,30 @@ export function mergeVideos(
         totalDuration = 0
       }
     } else {
-      // 使用预探测时长，仅需计算总文件大小用于磁盘空间检查
-      console.log(`使用预探测时长: ${estimatedDuration.toFixed(1)}秒`)
+      // 使用预探测时长：预探测只测了「第一个分段」的时长，多分段分组必须按文件大小
+      // 比例折算成全组总时长，否则进度会在第一个分段的长度处就顶到 99.9% 并长时间停滞
       try {
+        const firstSize = statSync(accessibleFiles[0]).size
         for (const f of accessibleFiles) {
           try {
             totalSourceSize += statSync(f).size
           } catch { /* ignore */ }
         }
-      } catch { /* ignore */ }
+        if (firstSize > 0 && totalSourceSize > 0) {
+          totalDuration = estimatedDuration * (totalSourceSize / firstSize)
+        }
+        console.log(`使用预探测时长折算: 首段 ${estimatedDuration.toFixed(1)}秒 × 大小比 → 总时长 ${totalDuration.toFixed(1)}秒`)
+      } catch {
+        // 统计失败时退回预探测时长（进度可能偏快，但不影响合并本身）
+        for (const f of accessibleFiles) {
+          try {
+            totalSourceSize += statSync(f).size
+          } catch { /* ignore */ }
+        }
+      }
     }
 
-    // 磁盘空间预检
+    // 磁盘空间预检：临时文件与最终输出都在 outDir（同盘），检查 outDir 即覆盖了全部占用
     try {
       const statfs = require('fs').statfsSync
       if (typeof statfs === 'function') {
@@ -261,13 +298,19 @@ export function mergeVideos(
       console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
     }
 
-    const listFile = join(tmpdir(), `merge-list-${Date.now()}.txt`)
+    // 临时文件名必须全局唯一：并行合并时多个任务可能在同一毫秒启动，仅用 Date.now() 会撞名互相覆盖
+    const uniqueSuffix = `${Date.now()}-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    const listFile = join(tmpdir(), `merge-list-${uniqueSuffix}.txt`)
     const listContent = accessibleFiles
       .map((f) => `file '${f.replace(/'/g, "'\\''" )}'`)
       .join('\n')
     writeFileSync(listFile, listContent, 'utf-8')
 
-    const tempOutput = join(tmpdir(), `merge-temp-${Date.now()}.mp4`)
+    // 临时输出直接放在输出目录内（隐藏文件，扫描器会跳过 . 开头文件）：
+    // 之前写 os.tmpdir()（C: 盘），输出在 D: 盘时 rename 跨盘必失败，
+    // 只能 copyFileSync 同步复制数 GB —— 主进程全程卡死，且 C: 空间不在预检范围内。
+    // 同盘后 rename 只改目录项，零拷贝、瞬时完成。
+    const tempOutput = join(outDir, `.merge-tmp-${uniqueSuffix}.mp4`)
 
     // 一步到位：concat demuxer 直接拼接 FLV 并输出为 MP4（stream copy，不重新编码）
     // 添加 -progress pipe:2 让 FFmpeg 以行缓冲模式输出进度到 stderr
@@ -334,7 +377,7 @@ export function mergeVideos(
       }
     })
 
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       if (timedOut) return
       clearTimeout(timeoutHandle)
       if (taskId) activeMerges.delete(taskId)
@@ -375,7 +418,7 @@ export function mergeVideos(
           }
         }
 
-        safeMoveFile(tempOutput, outputPath)
+        await safeMoveFile(tempOutput, outputPath)
 
         // 验证目标文件存在且大小 > 0
         if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
@@ -425,7 +468,8 @@ export function convertToMp4(
       return
     }
 
-    const tempOutput = join(tmpdir(), `convert-temp-${Date.now()}.mp4`)
+    // 与 mergeVideos 同理：临时文件放输出目录内，同盘 rename 零拷贝；随机后缀防并行撞名
+    const tempOutput = join(outDir, `.convert-temp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.mp4`)
     let timedOut = false
 
     const command = ffmpeg(filePath)
@@ -441,7 +485,7 @@ export function convertToMp4(
           onProgress(Math.min(info.percent, 100))
         }
       })
-      .on('end', () => {
+      .on('end', async () => {
         if (timedOut) return
         clearTimeout(timeoutHandle)
         try {
@@ -450,7 +494,7 @@ export function convertToMp4(
               try { renameSync(outputPath, outputPath.replace(/\.mp4$/i, '_backup.mp4')) } catch { /* ignore */ }
             }
           }
-          safeMoveFile(tempOutput, outputPath)
+          await safeMoveFile(tempOutput, outputPath)
           resolve()
         } catch (err: any) {
           try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
