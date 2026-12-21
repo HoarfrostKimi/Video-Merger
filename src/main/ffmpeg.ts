@@ -1,7 +1,7 @@
 import ffmpeg from 'fluent-ffmpeg'
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
 import { join, dirname, basename } from 'path'
-import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync, closeSync, statSync } from 'fs'
+import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync, closeSync, statSync, statfsSync } from 'fs'
 import { rename, copyFile, unlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'
@@ -163,6 +163,11 @@ async function safeMoveFile(src: string, dest: string): Promise<void> {
 /**
  * 合并多个 FLV 视频文件为一个 MP4 文件
  * 使用 stream copy 模式（不重新编码），速度极快
+ *
+ * 实现为 async 函数（此前是 new Promise(async executor) 反模式：
+ * executor 内 await 之后抛异常会变成 unhandledRejection 而非 reject）。
+ * spawn 事件段用 settled 标志统一收口，超时/取消/出错/成功只会结算一次。
+ *
  * @param filePaths - 要合并的视频文件路径数组
  * @param outputPath - 输出文件路径
  * @param onProgress - 进度回调函数，参数为 0-100 的百分比
@@ -170,279 +175,272 @@ async function safeMoveFile(src: string, dest: string): Promise<void> {
  * @param estimatedDuration - 可选的外部预探测时长（秒），为 0 或不传时内部自动探测
  * @returns 如果有文件被跳过，返回警告信息；否则返回 undefined
  */
-export function mergeVideos(
+export async function mergeVideos(
   filePaths: string[],
   outputPath: string,
   onProgress?: (percent: number) => void,
   taskId?: string,
   estimatedDuration?: number
 ): Promise<string | undefined> {
-  return new Promise(async (resolve, reject) => {
-    if (filePaths.length === 0) {
-      reject(new Error('没有选择任何文件'))
-      return
-    }
+  if (filePaths.length === 0) {
+    throw new Error('没有选择任何文件')
+  }
 
-    const accessibleFiles: string[] = []
-    const lockedFiles: string[] = []
-    for (const p of filePaths) {
-      try {
-        const fd = openSync(p, 'r')
-        closeSync(fd)
-        accessibleFiles.push(p)
-      } catch {
-        lockedFiles.push(p)
-      }
-    }
-
-    if (accessibleFiles.length === 0) {
-      reject(new Error(`所有源文件都被占用：${lockedFiles.length}个文件正在录制中，无法读取`))
-      return
-    }
-
-    if (lockedFiles.length > 0) {
-      console.log(`警告：${lockedFiles.length}个文件正在录制中，已自动跳过`)
-    }
-
-    // 关键防御（2026-12-06 事故）：录制器开播瞬间会生成一个体积很小的 _PART000 残片，
-    // 它只有音频流（实测 0.19 秒、仅 AAC）。concat + `-c copy` 的输出流布局由「第一个文件」决定，
-    // 这个残片时间戳又比主文件早 1 秒、排在最前，于是整份成品只有音频、没有画面，
-    // 后续画封面/投稿必然失败。合并前逐个快速探测，剔除没有视频流的分段。
-    const withVideo: string[] = []
-    for (const p of accessibleFiles) {
-      const info = await ffmpegProbe(p)
-      if (info.hasVideo) {
-        withVideo.push(p)
-      } else {
-        console.log(`[mergeVideos] 跳过无视频流的分段（可能是开播残片）: ${basename(p)}`)
-      }
-    }
-    if (withVideo.length === 0) {
-      reject(new Error('所选文件都没有视频流，无法合并'))
-      return
-    }
-    if (withVideo.length !== accessibleFiles.length) {
-      console.log(`[mergeVideos] ${accessibleFiles.length} 个文件中有 ${accessibleFiles.length - withVideo.length} 个无视频流，已剔除`)
-      accessibleFiles.splice(0, accessibleFiles.length, ...withVideo)
-    }
-
-    const outDir = dirname(outputPath)
+  const accessibleFiles: string[] = []
+  const lockedFiles: string[] = []
+  for (const p of filePaths) {
     try {
-      mkdirSync(outDir, { recursive: true })
-    } catch (err: any) {
-      reject(new Error(`无法创建输出目录: ${err.message}`))
-      return
-    }
-
-    let totalDuration = estimatedDuration && estimatedDuration > 0 ? estimatedDuration : 0
-    let totalSourceSize = 0
-    // 只有未提供预探测时长时才内部探测（批量合并时已在外部并行探测）
-    if (!estimatedDuration || estimatedDuration <= 0) {
-      try {
-        const firstInfo = await ffmpegProbe(accessibleFiles[0])
-        const firstSize = statSync(accessibleFiles[0]).size
-        let totalSize = 0
-        for (const f of accessibleFiles) {
-          try {
-            totalSize += statSync(f).size
-          } catch { /* ignore */ }
-        }
-        totalSourceSize = totalSize
-        if (firstInfo.duration > 0 && firstSize > 0) {
-          const bitrate = firstSize / firstInfo.duration
-          totalDuration = totalSize / bitrate
-        }
-        console.log(`估算总时长: ${totalDuration.toFixed(1)}秒 (基于第一个文件推算)`)
-      } catch {
-        totalDuration = 0
-      }
-    } else {
-      // 使用预探测时长：预探测只测了「第一个分段」的时长，多分段分组必须按文件大小
-      // 比例折算成全组总时长，否则进度会在第一个分段的长度处就顶到 99.9% 并长时间停滞
-      try {
-        const firstSize = statSync(accessibleFiles[0]).size
-        for (const f of accessibleFiles) {
-          try {
-            totalSourceSize += statSync(f).size
-          } catch { /* ignore */ }
-        }
-        if (firstSize > 0 && totalSourceSize > 0) {
-          totalDuration = estimatedDuration * (totalSourceSize / firstSize)
-        }
-        console.log(`使用预探测时长折算: 首段 ${estimatedDuration.toFixed(1)}秒 × 大小比 → 总时长 ${totalDuration.toFixed(1)}秒`)
-      } catch {
-        // 统计失败时退回预探测时长（进度可能偏快，但不影响合并本身）
-        for (const f of accessibleFiles) {
-          try {
-            totalSourceSize += statSync(f).size
-          } catch { /* ignore */ }
-        }
-      }
-    }
-
-    // 磁盘空间预检：临时文件与最终输出都在 outDir（同盘），检查 outDir 即覆盖了全部占用
-    try {
-      const statfs = require('fs').statfsSync
-      if (typeof statfs === 'function') {
-        const stats = statfs(outDir)
-        const availableSpace = stats.bavail * stats.bsize
-        const requiredSpace = totalSourceSize * 1.1
-        if (availableSpace < requiredSpace) {
-          const requiredMB = Math.ceil(requiredSpace / (1024 * 1024))
-          const availableMB = Math.ceil(availableSpace / (1024 * 1024))
-          reject(new Error(`磁盘空间不足，需要 ${requiredMB} MB，剩余 ${availableMB} MB`))
-          return
-        }
-      }
+      const fd = openSync(p, 'r')
+      closeSync(fd)
+      accessibleFiles.push(p)
     } catch {
-      console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
+      lockedFiles.push(p)
     }
+  }
 
-    // 临时文件名必须全局唯一：并行合并时多个任务可能在同一毫秒启动，仅用 Date.now() 会撞名互相覆盖
-    const uniqueSuffix = `${Date.now()}-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-    const listFile = join(tmpdir(), `merge-list-${uniqueSuffix}.txt`)
-    const listContent = accessibleFiles
-      .map((f) => `file '${f.replace(/'/g, "'\\''" )}'`)
-      .join('\n')
-    writeFileSync(listFile, listContent, 'utf-8')
+  if (accessibleFiles.length === 0) {
+    throw new Error(`所有源文件都被占用：${lockedFiles.length}个文件正在录制中，无法读取`)
+  }
+  if (lockedFiles.length > 0) {
+    console.log(`警告：${lockedFiles.length}个文件正在录制中，已自动跳过`)
+  }
 
-    // 临时输出直接放在输出目录内（隐藏文件，扫描器会跳过 . 开头文件）：
-    // 之前写 os.tmpdir()（C: 盘），输出在 D: 盘时 rename 跨盘必失败，
-    // 只能 copyFileSync 同步复制数 GB —— 主进程全程卡死，且 C: 空间不在预检范围内。
-    // 同盘后 rename 只改目录项，零拷贝、瞬时完成。
-    const tempOutput = join(outDir, `.merge-tmp-${uniqueSuffix}.mp4`)
+  // 关键防御（2026-12-06 事故）：录制器开播瞬间会生成一个体积很小的 _PART000 残片，
+  // 它只有音频流（实测 0.19 秒、仅 AAC）。concat + `-c copy` 的输出流布局由「第一个文件」决定，
+  // 这个残片时间戳又比主文件早 1 秒、排在最前，于是整份成品只有音频、没有画面，
+  // 后续画封面/投稿必然失败。合并前逐个快速探测，剔除没有视频流的分段。
+  // 4 路并发探测：几十段的场次比串行快约 4 倍（探测只读文件头，毫秒级）。
+  const hasVideoFlags = new Array<boolean>(accessibleFiles.length).fill(false)
+  let probeIdx = 0
+  const probeWorker = async (): Promise<void> => {
+    while (probeIdx < accessibleFiles.length) {
+      const i = probeIdx++
+      const info = await ffmpegProbe(accessibleFiles[i])
+      hasVideoFlags[i] = info.hasVideo
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, accessibleFiles.length) }, () => probeWorker()))
+  const withVideo = accessibleFiles.filter((_, i) => hasVideoFlags[i])
+  accessibleFiles.forEach((p, i) => {
+    if (!hasVideoFlags[i]) console.log(`[mergeVideos] 跳过无视频流的分段（可能是开播残片）: ${basename(p)}`)
+  })
+  if (withVideo.length === 0) {
+    throw new Error('所选文件都没有视频流，无法合并')
+  }
+  if (withVideo.length !== accessibleFiles.length) {
+    console.log(`[mergeVideos] ${accessibleFiles.length} 个文件中有 ${accessibleFiles.length - withVideo.length} 个无视频流，已剔除`)
+    accessibleFiles.splice(0, accessibleFiles.length, ...withVideo)
+  }
 
-    // 一步到位：concat demuxer 直接拼接 FLV 并输出为 MP4（stream copy，不重新编码）
-    // 添加 -progress pipe:2 让 FFmpeg 以行缓冲模式输出进度到 stderr
-    const args = [
-      '-f', 'concat',
-      '-safe', '0',
-      '-i', listFile,
-      '-c', 'copy',
-      '-progress', 'pipe:2',
-      '-y',
-      tempOutput
-    ]
+  const outDir = dirname(outputPath)
+  try {
+    mkdirSync(outDir, { recursive: true })
+  } catch (err: any) {
+    throw new Error(`无法创建输出目录: ${err.message}`)
+  }
 
-    console.log('FFmpeg 合并命令: ffmpeg', args.join(' '))
+  let totalDuration = estimatedDuration && estimatedDuration > 0 ? estimatedDuration : 0
+  let totalSourceSize = 0
+  // 只有未提供预探测时长时才内部探测（批量合并时已在外部并行探测）
+  if (!estimatedDuration || estimatedDuration <= 0) {
+    try {
+      const firstInfo = await ffmpegProbe(accessibleFiles[0])
+      const firstSize = statSync(accessibleFiles[0]).size
+      let totalSize = 0
+      for (const f of accessibleFiles) {
+        try {
+          totalSize += statSync(f).size
+        } catch { /* ignore */ }
+      }
+      totalSourceSize = totalSize
+      if (firstInfo.duration > 0 && firstSize > 0) {
+        const bitrate = firstSize / firstInfo.duration
+        totalDuration = totalSize / bitrate
+      }
+      console.log(`估算总时长: ${totalDuration.toFixed(1)}秒 (基于第一个文件推算)`)
+    } catch {
+      totalDuration = 0
+    }
+  } else {
+    // 使用预探测时长：预探测只测了「第一个分段」的时长，多分段分组必须按文件大小
+    // 比例折算成全组总时长，否则进度会在第一个分段的长度处就顶到 99.9% 并长时间停滞
+    try {
+      const firstSize = statSync(accessibleFiles[0]).size
+      for (const f of accessibleFiles) {
+        try {
+          totalSourceSize += statSync(f).size
+        } catch { /* ignore */ }
+      }
+      if (firstSize > 0 && totalSourceSize > 0) {
+        totalDuration = estimatedDuration * (totalSourceSize / firstSize)
+      }
+      console.log(`使用预探测时长折算: 首段 ${estimatedDuration.toFixed(1)}秒 × 大小比 → 总时长 ${totalDuration.toFixed(1)}秒`)
+    } catch {
+      // 统计失败时退回预探测时长（进度可能偏快，但不影响合并本身）
+      for (const f of accessibleFiles) {
+        try {
+          totalSourceSize += statSync(f).size
+        } catch { /* ignore */ }
+      }
+    }
+  }
 
+  // 磁盘空间预检：临时文件与最终输出都在 outDir（同盘），检查 outDir 即覆盖了全部占用
+  try {
+    if (typeof statfsSync === 'function') {
+      const stats = statfsSync(outDir)
+      const availableSpace = stats.bavail * stats.bsize
+      const requiredSpace = totalSourceSize * 1.1
+      if (availableSpace < requiredSpace) {
+        const requiredMB = Math.ceil(requiredSpace / (1024 * 1024))
+        const availableMB = Math.ceil(availableSpace / (1024 * 1024))
+        throw new Error(`磁盘空间不足，需要 ${requiredMB} MB，剩余 ${availableMB} MB`)
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.startsWith('磁盘空间不足')) throw err
+    console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
+  }
+
+  // 临时文件名必须全局唯一：并行合并时多个任务可能在同一毫秒启动，仅用 Date.now() 会撞名互相覆盖
+  const uniqueSuffix = `${Date.now()}-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const listFile = join(tmpdir(), `merge-list-${uniqueSuffix}.txt`)
+  const listContent = accessibleFiles
+    .map((f) => `file '${f.replace(/'/g, "'\\''")}'`)
+    .join('\n')
+  writeFileSync(listFile, listContent, 'utf-8')
+
+  // 临时输出直接放在输出目录内（隐藏文件，扫描器会跳过 . 开头文件）：
+  // 之前写 os.tmpdir()（C: 盘），输出在 D: 盘时 rename 跨盘必失败，
+  // 只能 copyFileSync 同步复制数 GB —— 主进程全程卡死，且 C: 空间不在预检范围内。
+  // 同盘后 rename 只改目录项，零拷贝、瞬时完成。
+  const tempOutput = join(outDir, `.merge-tmp-${uniqueSuffix}.mp4`)
+
+  // 一步到位：concat demuxer 直接拼接 FLV 并输出为 MP4（stream copy，不重新编码）
+  // 添加 -progress pipe:2 让 FFmpeg 以行缓冲模式输出进度到 stderr
+  const args = [
+    '-f', 'concat',
+    '-safe', '0',
+    '-i', listFile,
+    '-c', 'copy',
+    '-progress', 'pipe:2',
+    '-y',
+    tempOutput
+  ]
+
+  console.log('FFmpeg 合并命令: ffmpeg', args.join(' '))
+
+  return await new Promise<string | undefined>((resolve, reject) => {
     const child = spawn(FFMPEG_PATH, args)
+    if (taskId) activeMerges.set(taskId, child)
 
-    // 注册到活跃合并映射
-    if (taskId) {
-      activeMerges.set(taskId, child)
+    // settled 收口：超时 / 出错 / 成功只结算一次，晚到的事件不再重复 reject/resolve
+    let settled = false
+    const cleanupTemps = (): void => {
+      try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
+      try { if (existsSync(listFile)) unlinkSync(listFile) } catch { /* ignore */ }
+    }
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutHandle)
+      if (taskId) activeMerges.delete(taskId)
+      fn()
     }
 
-    // 超时设置（放在 child 声明之后，以便回调中引用 child）
-    let timedOut = false
+    // 30 分钟超时兜底
     const timeoutHandle = setTimeout(() => {
-      timedOut = true
       try { child.kill('SIGTERM') } catch { /* ignore */ }
       setTimeout(() => {
         try { child.kill('SIGKILL') } catch { /* already exited */ }
       }, 5000)
-      try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-      try { if (existsSync(listFile)) unlinkSync(listFile) } catch { /* ignore */ }
-      if (taskId) activeMerges.delete(taskId)
-      reject(new Error('合并超时（30分钟），部分源文件可能正在录制中'))
+      cleanupTemps()
+      finish(() => reject(new Error('合并超时（30分钟），部分源文件可能正在录制中')))
     }, 30 * 60 * 1000)
 
     let stderrBuf = ''
-
-    // 实时解析 stderr 中的进度信息（保留原有 time= 解析作为 fallback）
     child.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString()
       stderrBuf += text
+      if (!onProgress || totalDuration <= 0) return
 
       // 优先解析 -progress 格式的 out_time_ms（微秒）
       const progressMatch = text.match(/out_time_ms=(\d+)/)
-      if (progressMatch && onProgress && totalDuration > 0) {
+      if (progressMatch) {
         const currentSeconds = parseInt(progressMatch[1]) / 1_000_000
-        const percent = Math.min((currentSeconds / totalDuration) * 100, 99.9)
-        console.log(`[进度] ${currentSeconds.toFixed(1)}s/${totalDuration.toFixed(1)}s = ${percent.toFixed(1)}%`)
-        onProgress(percent)
+        onProgress(Math.min((currentSeconds / totalDuration) * 100, 99.9))
         return
       }
-
       // fallback: 解析传统 time= 格式
       const timeMatch = text.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d{2})/)
-      if (timeMatch && onProgress && totalDuration > 0) {
+      if (timeMatch) {
         const currentSeconds =
           parseFloat(timeMatch[1]) * 3600 +
           parseFloat(timeMatch[2]) * 60 +
           parseFloat(timeMatch[3])
-        const percent = Math.min((currentSeconds / totalDuration) * 100, 99.9)
-        console.log(`[进度] ${currentSeconds.toFixed(1)}s/${totalDuration.toFixed(1)}s = ${percent.toFixed(1)}%`)
-        onProgress(percent)
+        onProgress(Math.min((currentSeconds / totalDuration) * 100, 99.9))
       }
     })
 
-    child.on('close', async (code) => {
-      if (timedOut) return
-      clearTimeout(timeoutHandle)
-      if (taskId) activeMerges.delete(taskId)
+    child.on('close', (code) => {
+      if (settled) return
+      clearTimeout(timeoutHandle) // 子进程已退出，先停超时，避免收尾阶段误杀/误删
 
-      // 清理列表文件
       try { if (existsSync(listFile)) unlinkSync(listFile) } catch { /* ignore */ }
 
       if (code !== 0) {
         const friendlyMsg = formatFfmpegError(stderrBuf, code ?? -1)
         console.error('FFmpeg 合并失败, exit code:', code, '\n', stderrBuf.split('\n').slice(-20).join('\n'))
         try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-        reject(new Error(friendlyMsg))
+        finish(() => reject(new Error(friendlyMsg)))
         return
       }
 
-      // 合并成功，安全移动输出文件
-      try {
-        // 确认 tempOutput 存在且有效
-        const tempStat = statSync(tempOutput)
-        if (!existsSync(tempOutput) || tempStat.size === 0) {
-          reject(new Error('合并产出的文件无效（大小为 0 或不存在）'))
-          return
-        }
+      // 合并成功，安全移动输出文件（异步收尾，异常统一走 finish）
+      void (async () => {
+        try {
+          if (!existsSync(tempOutput) || statSync(tempOutput).size === 0) {
+            finish(() => reject(new Error('合并产出的文件无效（大小为 0 或不存在）')))
+            return
+          }
 
-        if (existsSync(outputPath)) {
-          try {
-            unlinkSync(outputPath)
-          } catch {
-            const backupPath = outputPath.replace(/\.mp4$/i, '_backup.mp4')
+          if (existsSync(outputPath)) {
             try {
-              if (existsSync(backupPath)) unlinkSync(backupPath)
-              renameSync(outputPath, backupPath)
-            } catch (e: any) {
-              try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-              reject(new Error(`无法覆盖已有文件: ${outputPath}, ${e.message}`))
-              return
+              unlinkSync(outputPath)
+            } catch {
+              const backupPath = outputPath.replace(/\.mp4$/i, '_backup.mp4')
+              try {
+                if (existsSync(backupPath)) unlinkSync(backupPath)
+                renameSync(outputPath, backupPath)
+              } catch (e: any) {
+                try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
+                finish(() => reject(new Error(`无法覆盖已有文件: ${outputPath}, ${e.message}`)))
+                return
+              }
             }
           }
+
+          await safeMoveFile(tempOutput, outputPath)
+
+          if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
+            finish(() => reject(new Error('输出文件验证失败：文件不存在或大小为 0')))
+            return
+          }
+
+          const msg = lockedFiles.length > 0
+            ? `合并完成！但跳过了${lockedFiles.length}个正在录制中的片段`
+            : undefined
+          finish(() => resolve(msg))
+        } catch (err: any) {
+          try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
+          finish(() => reject(new Error(`移动输出文件失败: ${err.message}`)))
         }
-
-        await safeMoveFile(tempOutput, outputPath)
-
-        // 验证目标文件存在且大小 > 0
-        if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
-          reject(new Error('输出文件验证失败：文件不存在或大小为 0'))
-          return
-        }
-
-        const msg = lockedFiles.length > 0
-          ? `合并完成！但跳过了${lockedFiles.length}个正在录制中的片段`
-          : undefined
-        resolve(msg)
-      } catch (err: any) {
-        try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-        reject(new Error(`移动输出文件失败: ${err.message}`))
-      }
+      })()
     })
 
     child.on('error', (err) => {
-      if (timedOut) return
-      clearTimeout(timeoutHandle)
-      if (taskId) activeMerges.delete(taskId)
-      try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-      try { if (existsSync(listFile)) unlinkSync(listFile) } catch { /* ignore */ }
-      reject(new Error(`启动 FFmpeg 失败: ${err.message}`))
+      cleanupTemps()
+      finish(() => reject(new Error(`启动 FFmpeg 失败: ${err.message}`)))
     })
   })
 }
@@ -468,9 +466,35 @@ export function convertToMp4(
       return
     }
 
+    // 磁盘空间预检（与 mergeVideos 同款）：重编码输出大小不定，按源文件 1.5 倍预留
+    try {
+      if (typeof statfsSync === 'function') {
+        const stats = statfsSync(outDir)
+        const availableSpace = stats.bavail * stats.bsize
+        const requiredSpace = statSync(filePath).size * 1.5
+        if (availableSpace < requiredSpace) {
+          const requiredMB = Math.ceil(requiredSpace / (1024 * 1024))
+          const availableMB = Math.ceil(availableSpace / (1024 * 1024))
+          reject(new Error(`磁盘空间不足，需要 ${requiredMB} MB，剩余 ${availableMB} MB`))
+          return
+        }
+      }
+    } catch (err: any) {
+      if (err?.message?.startsWith('磁盘空间不足')) { reject(err); return }
+      console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
+    }
+
     // 与 mergeVideos 同理：临时文件放输出目录内，同盘 rename 零拷贝；随机后缀防并行撞名
     const tempOutput = join(outDir, `.convert-temp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.mp4`)
-    let timedOut = false
+
+    // settled 收口：end / error / 超时只结算一次，晚到事件不再重复 resolve/reject
+    let settled = false
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutHandle)
+      fn()
+    }
 
     const command = ffmpeg(filePath)
       .output(tempOutput)
@@ -485,38 +509,37 @@ export function convertToMp4(
           onProgress(Math.min(info.percent, 100))
         }
       })
-      .on('end', async () => {
-        if (timedOut) return
-        clearTimeout(timeoutHandle)
-        try {
-          if (existsSync(outputPath)) {
-            try { unlinkSync(outputPath) } catch {
-              try { renameSync(outputPath, outputPath.replace(/\.mp4$/i, '_backup.mp4')) } catch { /* ignore */ }
+      .on('end', () => {
+        if (settled) return
+        clearTimeout(timeoutHandle) // 先停超时，避免收尾阶段误删临时文件
+        void (async () => {
+          try {
+            if (existsSync(outputPath)) {
+              try { unlinkSync(outputPath) } catch {
+                try { renameSync(outputPath, outputPath.replace(/\.mp4$/i, '_backup.mp4')) } catch { /* ignore */ }
+              }
             }
+            await safeMoveFile(tempOutput, outputPath)
+            finish(() => resolve())
+          } catch (err: any) {
+            try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
+            finish(() => reject(new Error(`移动输出文件失败: ${err.message}`)))
           }
-          await safeMoveFile(tempOutput, outputPath)
-          resolve()
-        } catch (err: any) {
-          try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-          reject(new Error(`移动输出文件失败: ${err.message}`))
-        }
+        })()
       })
       .on('error', (err) => {
-        if (timedOut) return
-        clearTimeout(timeoutHandle)
         try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-        reject(new Error(`转换失败: ${err.message}`))
+        finish(() => reject(new Error(`转换失败: ${err.message}`)))
       })
 
     // 30 分钟超时机制
     const timeoutHandle = setTimeout(() => {
-      timedOut = true
       try { command.kill('SIGTERM') } catch { /* ignore */ }
       setTimeout(() => {
         try { command.kill('SIGKILL') } catch { /* already exited */ }
       }, 5000)
       try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-      reject(new Error('转换超时（30分钟）'))
+      finish(() => reject(new Error('转换超时（30分钟）')))
     }, 30 * 60 * 1000)
 
     command.run()

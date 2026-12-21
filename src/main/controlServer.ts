@@ -8,6 +8,10 @@ import { createReadStream, statSync } from 'fs'
 import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
+import { mergeScanGroups } from './scanUtils'
+import { parseRange } from './httpUtils'
+import { sanitizeConfigPatch } from './configUtils'
+import { isPathUnderBases } from './pathUtils'
 
 // ============ 类型定义 ============
 
@@ -97,6 +101,14 @@ let mobileHtmlCache = ''
 
 // 视频文件信息缓存（避免每次 Range 请求都 statSync）
 const videoFileCache = new Map<string, { path: string; size: number }>()
+
+/** 清空视频文件信息缓存与合并列表缓存。
+ *  桌面端删除文件 / 自动清理后必须调用，否则手机端预览会拿着已删除文件的旧路径/旧大小继续服务。 */
+export function clearVideoFileCache(): void {
+  videoFileCache.clear()
+  cachedMergedFiles = []
+  cachedMergedFilesTime = 0
+}
 
 // ============ 工具函数 ============
 
@@ -410,6 +422,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     try {
       const clientIp = req.socket.remoteAddress || 'unknown'
       const now = Date.now()
+      // 惰性清理过期限频记录，防止 Map 随不同 IP 无限增长
+      for (const [ip, a] of loginAttempts) {
+        if (now - a.lastTime >= 60000) loginAttempts.delete(ip)
+      }
       const attempt = loginAttempts.get(clientIp)
       // 检查是否被锁定（60秒内失败5次）
       if (attempt && now - attempt.lastTime < 60000 && attempt.count >= 5) {
@@ -449,7 +465,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       // 缓存文件路径和大小，避免每次 Range 请求都 statSync
       let cached = videoFileCache.get(nameParam)
       if (!cached) {
-        const files = cachedMergedFiles.length > 0 ? cachedMergedFiles : mergedFiles.scanFolder(configRef.outputFolder || '')
+        const files = cachedMergedFiles.length > 0 ? cachedMergedFiles : await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
         const found = files.find((f: any) => f.name === nameParam || String(f.index) === nameParam)
         if (!found) { res.writeHead(404); res.end('Not found'); return }
         const fp = found.path
@@ -457,14 +473,18 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         catch { res.writeHead(404); res.end('Not found'); return }
       }
       const { path: fp, size: fileSize } = cached
-      const range = req.headers.range
+      // Range 解析：非法区间回 416，end 钳制到文件尾，支持 bytes=-N 后缀区间
+      const parsed = parseRange(req.headers.range, fileSize)
+      if (parsed === 'invalid') {
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}`, 'Access-Control-Allow-Origin': '*' })
+        res.end('Range Not Satisfiable')
+        return
+      }
       let stream
       // highWaterMark=1MB 减少 syscall，提升局域网吞吐
       const streamOpts = { highWaterMark: 1024 * 1024 }
-      if (range) {
-        const parts = range.replace(/bytes=/, '').split('-')
-        const s = parseInt(parts[0])
-        const e = parts[1] ? parseInt(parts[1]) : fileSize - 1
+      if (parsed) {
+        const { start: s, end: e } = parsed
         res.writeHead(206, {
           'Content-Range': `bytes ${s}-${e}/${fileSize}`,
           'Accept-Ranges': 'bytes',
@@ -482,6 +502,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         })
         stream = createReadStream(fp, streamOpts)
       }
+      stream.on('error', (err) => {
+        console.error('[ControlServer] 视频流读取失败:', err.message)
+        if (!res.headersSent) res.writeHead(500)
+        res.end()
+      })
       req.on('close', () => { if (stream) stream.destroy() })
       stream.pipe(res)
     } catch {
@@ -516,7 +541,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     // 使用缓存的合并文件数量（避免每秒扫描目录）
     const now = Date.now()
     if (now - cachedMergedFilesTime > MERGED_FILES_CACHE_TTL) {
-      cachedMergedFiles = mergedFiles.scanFolder(configRef.outputFolder || '')
+      cachedMergedFiles = await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
       cachedMergedFilesTime = now
     }
     sendJson(res, 200, {
@@ -538,7 +563,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   // GET /api/merged-files - 获取待投稿文件列表（扫描输出文件夹）
   if (path === '/api/merged-files' && method === 'GET') {
     // 显式请求时刷新缓存
-    cachedMergedFiles = mergedFiles.scanFolder(configRef.outputFolder || '')
+    cachedMergedFiles = await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
     cachedMergedFilesTime = Date.now()
     sendJson(res, 200, {
       files: cachedMergedFiles
@@ -579,17 +604,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         return
       }
       lastGroups = await doScan(inputFolder, maxInterval)
-      // 如果配置了第二个目录，也扫描并合并
+      // 如果配置了第二个目录，也扫描并合并（共享 helper，与桌面端一致）
       const folder2 = configRef.inputFolder2
       if (folder2 && folder2 !== inputFolder) {
         const groups2 = await doScan(folder2, maxInterval)
-        const merged = new Map<string, VideoGroup>()
-        for (const g of [...lastGroups, ...groups2]) {
-          const existing = merged.get(g.key)
-          if (existing) { existing.fileCount += g.fileCount; existing.totalSize += g.totalSize; existing.files.push(...g.files) }
-          else { merged.set(g.key, { ...g }) }
-        }
-        lastGroups = Array.from(merged.values())
+        lastGroups = mergeScanGroups([lastGroups, groups2])
       }
       // 应用排除列表（强制读取磁盘最新配置，避免缓存陈旧导致已排除分组重新显示）
       refreshConfigFromDisk()
@@ -659,23 +678,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       invalidateCache()
       videoFileCache.clear()
 
-      // 重新扫描（使用主 App 的扫描逻辑，保证列表一致）
+      // 重新扫描（使用主 App 的扫描逻辑 + 共享双目录合并，保证列表一致）
       const inputFolder = configRef.inputFolder
       const maxInterval = configRef.maxIntervalHours || 2.5
       if (inputFolder) {
-        lastGroups = await doScan(inputFolder, maxInterval)
-        var f2 = configRef.inputFolder2
-        if (f2 && f2 !== inputFolder) {
-          var g2 = await doScan(f2, maxInterval)
-          var m = new Map()
-          for (var _i = 0; _i < lastGroups.length; _i++) m.set(lastGroups[_i].key, Object.assign({}, lastGroups[_i]))
-          for (var _j = 0; _j < g2.length; _j++) {
-            var g = g2[_j], e = m.get(g.key)
-            if (e) { e.fileCount += g.fileCount; e.totalSize += g.totalSize; Array.prototype.push.apply(e.files, g.files) }
-            else { m.set(g.key, Object.assign({}, g)) }
-          }
-          lastGroups = Array.from(m.values())
-        }
+        const lists = [await doScan(inputFolder, maxInterval)]
+        const folder2 = configRef.inputFolder2
+        if (folder2 && folder2 !== inputFolder) lists.push(await doScan(folder2, maxInterval))
+        lastGroups = mergeScanGroups(lists)
       }
       // 合并后重新应用排除列表
       if (loadConfigFn) configRef = loadConfigFn()
@@ -707,10 +717,15 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       let filePaths: string[] = body.filePaths
       if ((!filePaths || filePaths.length === 0) && body.fileNames && body.fileNames.length > 0) {
         // 从共享模块映射文件名到完整路径
-        filePaths = mergedFiles.findByNames(configRef.outputFolder || '', body.fileNames as string[])
+        filePaths = await mergedFiles.findByNames(configRef.outputFolder || '', body.fileNames as string[])
       }
       if (!filePaths || filePaths.length === 0) {
         sendJson(res, 400, { error: '未指定文件' })
+        return
+      }
+      // 路径校验：投稿文件必须位于输出目录内（防越权读取任意磁盘文件）
+      if (!configRef.outputFolder || !filePaths.every((p: string) => isPathUnderBases(p, [configRef.outputFolder]))) {
+        sendJson(res, 400, { error: '文件路径不合法（必须位于输出目录内）' })
         return
       }
 
@@ -740,20 +755,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return
   }
 
-  // GET /api/config
+  // GET /api/config（控制密码脱敏：手机端设置页不使用该字段，明文回传徒增泄露面）
   if (path === '/api/config' && method === 'GET') {
     if (loadConfigFn) configRef = loadConfigFn()
-    sendJson(res, 200, configRef)
+    sendJson(res, 200, { ...configRef, controlPassword: configRef.controlPassword ? '***' : '' })
     return
   }
 
-  // POST /api/config
+  // POST /api/config（键白名单 + 类型校验 + 数值钳制；HTTP 端禁改控制密码与场次记录）
   if (path === '/api/config' && method === 'POST') {
     try {
       const body = JSON.parse(await readBody(req))
       if (saveConfigFn) {
         if (loadConfigFn) configRef = loadConfigFn()
-        const newConfig = { ...configRef, ...body }
+        const patch = sanitizeConfigPatch(body, { http: true })
+        const newConfig = { ...configRef, ...patch }
         saveConfigFn(newConfig)
         configRef = newConfig
       }
@@ -931,11 +947,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       invalidateCache()
       videoFileCache.clear()
 
-      // 重新扫描
+      // 重新扫描（双目录都要扫：此前只扫 inputFolder，批量合并后第二目录的分组会凭空消失）
       const inputFolder = configRef.inputFolder
       const maxInterval = configRef.maxIntervalHours || 2.5
       if (inputFolder) {
-        lastGroups = await doScan(inputFolder, maxInterval)
+        const lists = [await doScan(inputFolder, maxInterval)]
+        const folder2 = configRef.inputFolder2
+        if (folder2 && folder2 !== inputFolder) lists.push(await doScan(folder2, maxInterval))
+        lastGroups = mergeScanGroups(lists)
       }
       // 重新应用排除列表（手机端不提供排除入口，但仍需与桌面端保持一致）
       refreshConfigFromDisk()

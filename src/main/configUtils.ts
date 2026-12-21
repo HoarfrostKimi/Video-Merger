@@ -1,0 +1,92 @@
+// configUtils.ts - 配置写入校验：键白名单 + 类型校验 + 数值钳制
+// IPC config:save 与手机端 POST /api/config 共用。
+// HTTP 模式额外禁止改 controlPassword / mergedSessions（移动端设置页实际只发 7 个设置键）。
+
+export interface SanitizeOptions {
+  /** true = 来自手机端 HTTP：禁改控制密码与已合并场次记录 */
+  http?: boolean
+}
+
+const BOOL_KEYS = new Set([
+  'darkMode', 'autoOpenWebsite', 'autoOpenFolder', 'autoCloseBrowser', 'autoCloseApp',
+  'runInBackground', 'controlEnabled', 'pluginLinkage',
+  'autoCleanEnabled', 'autoMergeEnabled', 'autoMergeUpload'
+])
+
+const STRING_KEYS = new Set([
+  'inputFolder', 'inputFolder2', 'outputFolder', 'outputFileName',
+  'uploadVisibility', 'biliBrowserPath', 'biliProfileDir', 'controlPassword'
+])
+
+/** 数值键：[min, max, 是否取整] */
+const NUMBER_RULES: Record<string, [number, number, boolean]> = {
+  concurrency: [1, 4, true],
+  maxIntervalHours: [0.1, 24, false],
+  controlPort: [1024, 65535, true],
+  autoCleanDays: [1, 365, true],
+  biliDebugPort: [1024, 65535, true]
+}
+
+const HTTP_FORBIDDEN = new Set(['controlPassword', 'mergedSessions'])
+
+function isValidSession(s: unknown): boolean {
+  if (!s || typeof s !== 'object') return false
+  const o = s as Record<string, unknown>
+  return typeof o.date === 'string' && typeof o.title === 'string' &&
+    typeof o.startTs === 'number' && Number.isFinite(o.startTs) &&
+    typeof o.endTs === 'number' && Number.isFinite(o.endTs) &&
+    typeof o.mergedAt === 'number' && Number.isFinite(o.mergedAt)
+}
+
+/**
+ * 过滤配置补丁：只保留已知键且值合法的部分。
+ * - 未知键：丢弃
+ * - 类型不对：丢弃该键（不影响其他键）
+ * - 数值越界：钳制到边界
+ * - autoMergeTime：仅接受 HH:mm（24 小时制）
+ * - uploadEngine：仅接受 'extension' | 'cdp'
+ */
+export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
+  const src = input as Record<string, unknown>
+
+  for (const [key, value] of Object.entries(src)) {
+    if (opts.http && HTTP_FORBIDDEN.has(key)) continue
+
+    if (BOOL_KEYS.has(key)) {
+      if (typeof value === 'boolean') out[key] = value
+      continue
+    }
+    if (STRING_KEYS.has(key)) {
+      if (typeof value === 'string') out[key] = value
+      continue
+    }
+    if (key in NUMBER_RULES) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue
+      const [min, max, int] = NUMBER_RULES[key]
+      let v = Math.min(max, Math.max(min, value))
+      if (int) v = Math.round(v)
+      out[key] = v
+      continue
+    }
+    if (key === 'autoMergeTime') {
+      if (typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) out[key] = value
+      continue
+    }
+    if (key === 'uploadEngine') {
+      if (value === 'extension' || value === 'cdp') out[key] = value
+      continue
+    }
+    if (key === 'hiddenFolderKeys') {
+      if (Array.isArray(value) && value.every((k) => typeof k === 'string')) out[key] = value
+      continue
+    }
+    if (key === 'mergedSessions') {
+      if (Array.isArray(value) && value.every(isValidSession)) out[key] = value
+      continue
+    }
+    // 未知键：丢弃
+  }
+  return out
+}

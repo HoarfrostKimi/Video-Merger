@@ -211,3 +211,37 @@ describe('mergeVideos 超时 kill 子进程', () => {
     expect(result).toContain('超时')
   })
 })
+
+describe('mergeVideos 结算收口（settled）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    latestMergeChild = null
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('空文件列表应 reject（async 化后异常必须走 reject 而非 unhandledRejection）', async () => {
+    await expect(mergeVideos([], '/fake/out.mp4')).rejects.toThrow('没有选择任何文件')
+  })
+
+  it('超时结算后，晚到的 close/error 事件不得改变结果或抛出未处理异常', async () => {
+    const mergePromise = mergeVideos(['/fake/file1.flv'], '/fake/output.mp4', undefined, 'late-event-task')
+    mergePromise.catch(() => {})
+    await vi.advanceTimersByTimeAsync(100)
+    expect(latestMergeChild).not.toBeNull()
+
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
+    const result = await mergePromise.then(() => 'resolved', (err) => err.message)
+    expect(result).toContain('超时')
+
+    // 晚到事件：旧实现里 close 仍会走成功分支 / error 仍会重复 reject
+    latestMergeChild!.emit('close', 0)
+    latestMergeChild!.emit('error', new Error('late error'))
+    await vi.advanceTimersByTimeAsync(10)
+    // 结果保持超时 reject，且没有额外异常抛出即视为收口成功
+    expect(result).toContain('超时')
+  })
+})

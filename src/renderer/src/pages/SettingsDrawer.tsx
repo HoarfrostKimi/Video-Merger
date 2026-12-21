@@ -387,7 +387,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
             size="small"
           />
         </div>
-        <Text type="secondary" style={descStyle}>每 24 小时把过期的录制片段与合并视频移到回收站（可从回收站找回）</Text>
+        <Text type="secondary" style={descStyle}>每 24 小时把过期的录制片段与合并视频永久删除（不进回收站，删除后无法恢复）</Text>
 
         <div style={settingRowStyle}>
           <Text style={labelStyle}>旧文件保留天数</Text>

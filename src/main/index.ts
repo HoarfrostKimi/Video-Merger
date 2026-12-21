@@ -1,12 +1,10 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme } from 'electron'
-import { join, relative, dirname, extname, basename, resolve, isAbsolute } from 'path'
-import { statSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, createReadStream, watch, renameSync, unlinkSync } from 'fs'
-import { readdir, stat, unlink } from 'fs/promises'
-import { createServer, Server } from 'http'
+import { join, basename } from 'path'
+import { existsSync, writeFileSync, appendFileSync } from 'fs'
+import { readdir, stat } from 'fs/promises'
 import { execFile } from 'child_process'
 import { freemem } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { createHash } from 'crypto'
 import { getVideoInfo, convertToMp4, mergeVideos } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import {
@@ -27,8 +25,18 @@ import {
   setCdpUploadCallback,
   setIsMainAppMergingCallback,
   setMergeLockCallbacks,
-  applyExcludeFilter
+  applyExcludeFilter,
+  clearVideoFileCache
 } from './controlServer'
+import * as cleanup from './cleanup'
+import { mergeScanGroups } from './scanUtils'
+import { isPathUnderBases } from './pathUtils'
+import { sanitizeConfigPatch } from './configUtils'
+import { getIsMerging, setIsMerging } from './mergeState'
+import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
+import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
+import { registerFileForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
+import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import * as mergedFiles from './mergedFiles'
 import {
   type MergedSession,
@@ -36,9 +44,6 @@ import {
   upsertMergedSessions,
   removeMergedSessionsByGroup,
   removeMergedSessionsForDeletedMp4,
-  hasMergedSessionForGroup,
-  isSessionMerged,
-  hasLegacyMergedVideo,
   parseMergedFileName
 } from './mergedFiles'
 
@@ -48,122 +53,15 @@ let mainWindow: BrowserWindow | null = null
 let mergeProgress = 0
 let convertProgress = 0
 
-// 合并互斥锁（防止桌面端和手机端同时合并）
-let isMerging = false
-
-export function getIsMerging(): boolean { return isMerging }
-export function setIsMerging(value: boolean): void { isMerging = value }
+// 合并互斥锁（防止桌面端和手机端同时合并）：实现见 mergeState.ts，此处 re-export 保持兼容
+export { getIsMerging, setIsMerging } from './mergeState'
 
 // 批量合并进度存储：Map<taskId, progress>
 const batchMergeProgress = new Map<string, number>()
 
-// 扫描结果缓存（避免排除/恢复分组时重复遍历文件夹）
-const scanCache = new Map<string, { data: { rootPath: string; folders: any[] }; timestamp: number }>()
-const SCAN_CACHE_TTL = 10_000 // 10秒 TTL
+// 扫描结果缓存：实现见 scan.ts（clearScanCache 供合并/删除/清理后失效）
 
-// ============ 本地文件服务器（给 Chrome 插件提供合并后的视频文件） ============
-
-let fileServer: Server | null = null
-let fileServerPort = 0
-const servedFiles = new Map<string, { filePath: string; lastAccess: number }>() // fileId -> { filePath, lastAccess }
-let uploadDone = false // 插件投稿完成信号
-let uploadDoneTimer: NodeJS.Timeout | null = null // 超时自动重置
-const UPLOAD_DONE_TIMEOUT = 15 * 60 * 1000 // 15分钟超时
-
-/** 启动本地文件服务器（如果还没启动） */
-function ensureFileServer(): Promise<number> {
-  if (fileServer) return Promise.resolve(fileServerPort)
-  return new Promise((resolve, reject) => {
-    const server = createServer((req, res) => {
-      const url = new URL(req.url || '/', 'http://localhost')
-
-      // 处理插件完成信号
-      if (url.searchParams.get('signal') === 'done') {
-        uploadDone = true
-        // 启动超时自动重置（防止插件异常未发送重置信号时状态卡死）
-        if (uploadDoneTimer) clearTimeout(uploadDoneTimer)
-        uploadDoneTimer = setTimeout(() => {
-          uploadDone = false
-          uploadDoneTimer = null
-          console.log('[FileServer] 投稿完成状态超时，已自动重置')
-        }, UPLOAD_DONE_TIMEOUT)
-        console.log('[FileServer] 收到插件完成信号')
-        res.writeHead(200, {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': 'text/plain'
-        })
-        res.end('OK')
-        return
-      }
-
-      const fileId = url.searchParams.get('fileId')
-      if (!fileId || !servedFiles.has(fileId)) {
-        res.writeHead(404)
-        res.end('File not found')
-        return
-      }
-      const fileInfo = servedFiles.get(fileId)!
-      fileInfo.lastAccess = Date.now() // 更新访问时间
-      const filePath = fileInfo.filePath
-      try {
-        const stat = statSync(filePath)
-        const ext = extname(filePath).toLowerCase()
-        const mime = ext === '.mp4' ? 'video/mp4' : 'application/octet-stream'
-        res.writeHead(200, {
-          'Content-Type': mime,
-          'Content-Length': stat.size,
-          'Access-Control-Allow-Origin': '*',
-          'Accept-Ranges': 'bytes'
-        })
-        const stream = createReadStream(filePath)
-        stream.on('error', (err) => {
-          console.error('[FileServer] 读取文件失败:', err.message)
-          if (!res.headersSent) res.writeHead(500)
-          res.end('Internal error')
-        })
-        stream.pipe(res)
-      } catch (err) {
-        console.error('[FileServer] 文件访问异常:', (err as Error).message)
-        if (!res.headersSent) res.writeHead(404)
-        res.end('File not found')
-      }
-    })
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address()
-      if (addr && typeof addr === 'object') {
-        fileServer = server
-        fileServerPort = addr.port
-        console.log('[FileServer] 已启动，端口:', fileServerPort)
-        resolve(fileServerPort)
-      } else {
-        reject(new Error('无法获取服务器端口'))
-      }
-    })
-    server.on('error', reject)
-  })
-}
-
-/** 注册文件并返回访问 URL */
-async function registerFileForServe(filePath: string): Promise<string> {
-  const port = await ensureFileServer()
-  const fileId = createHash('sha256').update(filePath).digest('hex').slice(0, 16)
-  servedFiles.set(fileId, { filePath, lastAccess: Date.now() })
-  const fileName = basename(filePath)
-  return `http://127.0.0.1:${port}/?fileId=${fileId}&name=${encodeURIComponent(fileName)}`
-}
-
-/** 清理过期的文件注册（30分钟未访问） */
-function cleanupServedFiles(): void {
-  const now = Date.now()
-  const MAX_AGE = 30 * 60 * 1000 // 30分钟
-  for (const [fileId, info] of servedFiles.entries()) {
-    if (now - info.lastAccess > MAX_AGE) {
-      servedFiles.delete(fileId)
-    }
-  }
-}
-// 每小时清理一次过期文件注册
-setInterval(cleanupServedFiles, 60 * 60 * 1000)
+// ============ 本地文件服务器（给 Chrome 插件提供视频）：实现见 fileServer.ts ============
 
 /** 获取当前前台窗口句柄（Windows） */
 function getForegroundWindow(): Promise<number> {
@@ -207,107 +105,7 @@ public class Win32 {
   execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {})
 }
 
-// ============ 配置管理：记住用户设置 ============
-
-let configCache: AppConfig | null = null
-
-interface AppConfig {
-  inputFolder?: string
-  inputFolder2?: string
-  outputFolder?: string
-  outputFileName?: string
-  darkMode?: boolean
-  concurrency?: number
-  maxIntervalHours?: number
-  autoOpenWebsite?: boolean
-  autoOpenFolder?: boolean
-  autoCloseBrowser?: boolean
-  autoCloseApp?: boolean
-  runInBackground?: boolean
-  controlEnabled?: boolean
-  controlPort?: number
-  hiddenFolderKeys?: string[]
-  /** 已合并的直播场次清单（精确匹配用，方案 A） */
-  mergedSessions?: MergedSession[]
-  /** 自动清理：定时把 N 天前的录制片段与合并产物移至回收站（默认开启） */
-  autoCleanEnabled?: boolean
-  /** 自动清理保留天数（默认 7 天） */
-  autoCleanDays?: number
-  /** 定时自动合并：到点自动扫描并合并所有待合并分组（默认关闭） */
-  autoMergeEnabled?: boolean
-  /** 定时自动合并时间，格式 HH:mm（24 小时制） */
-  autoMergeTime?: string
-  /** 定时合并完成后自动打开 B站投稿页（配合插件自动上传） */
-  autoMergeUpload?: boolean
-  /**
-   * 投稿引擎：
-   *   'extension' = 旧方案（打开浏览器 + autoFiles 参数 + Chrome 扩展 content script）
-   *   'cdp'       = 新方案（主进程经 CDP 接管已登录浏览器，抗节流、无静默跳过）
-   * 默认 extension —— 旧流程完全保留，出问题切回去即可。
-   */
-  uploadEngine?: 'extension' | 'cdp'
-  /** 投稿可见范围（CDP 方案用），默认「仅自己可见」（隐私优先） */
-  uploadVisibility?: string
-  /** CDP 方案：浏览器可执行文件（不填自动探测 Chrome → Edge） */
-  biliBrowserPath?: string
-  /**
-   * CDP 方案：浏览器用户数据目录。
-   * 留空 = 用独立目录（<userData>/bili-profile），不与日常浏览器冲突，首次需登录一次 B站。
-   * 填 Chrome/Edge 的真实 User Data 路径可复用现有登录态，但要求该浏览器未在运行。
-   */
-  biliProfileDir?: string
-  /** CDP 方案：远程调试端口，默认 9333 */
-  biliDebugPort?: number
-}
-
-function getConfigPath(): string {
-  const dir = join(app.getPath('userData'))
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true })
-  }
-  return join(dir, 'config.json')
-}
-
-function loadConfig(): AppConfig {
-  if (configCache) return configCache
-  try {
-    const path = getConfigPath()
-    if (existsSync(path)) {
-      const data = JSON.parse(readFileSync(path, 'utf-8'))
-      // 只打印非敏感信息（不打印密码）
-      const safeData = { ...data }
-      if (safeData.controlPassword) safeData.controlPassword = '***'
-      console.log('[loadConfig] 读取到:', JSON.stringify(safeData))
-      configCache = data
-      return data
-    }
-    console.log('[loadConfig] 文件不存在')
-  } catch (e) {
-    console.error('[loadConfig] 失败:', e)
-  }
-  return {}
-}
-
-function saveConfig(config: AppConfig): void {
-  try {
-    const current = configCache || loadConfig()
-    const merged = { ...current, ...config }
-    const path = getConfigPath()
-    console.log('[saveConfig] 写入:', JSON.stringify(merged))
-    // 原子写入：先写临时文件再重命名，防止写入中断导致配置损坏
-    const tmpPath = path + '.tmp'
-    writeFileSync(tmpPath, JSON.stringify(merged, null, 2), 'utf-8')
-    renameSync(tmpPath, path)
-    configCache = merged
-    console.log('[saveConfig] 写入成功')
-  } catch (e) {
-    console.error('[saveConfig] 写入失败:', e)
-  }
-}
-
-function invalidateConfigCache(): void {
-  configCache = null
-}
+// ============ 配置管理：实现见 config.ts（读写/缓存/原子写入/文件监听） ============
 
 /** 记录一次成功合并的直播场次（方案 A：精确到某一天某主播的某一场） */
 function recordMergedSessionFromPaths(filePaths: string[]): void {
@@ -317,80 +115,14 @@ function recordMergedSessionFromPaths(filePaths: string[]): void {
   const sessions = upsertMergedSessions(config.mergedSessions || [], session)
   saveConfig({ mergedSessions: sessions })
   // 合并成功会改变「已合并场次」判定，立即失效扫描缓存，避免旧列表残留
-  scanCache.clear()
+  clearScanCache()
   console.log(
     `[recordMergedSession] 记录已合并场次: ${session.date} ${session.title} ` +
       `${new Date(session.startTs).toLocaleTimeString()} - ${new Date(session.endTs).toLocaleTimeString()}`
   )
 }
 
-// ============ 配置文件监听（手机端修改配置时同步到电脑端） ============
-
-let configWatcher: ReturnType<typeof watch> | null = null
-let lastConfigMtime = 0
-let configDebounceTimer: NodeJS.Timeout | null = null // 防抖计时器
-
-/** 启动配置文件监听 */
-function startConfigWatcher(): void {
-  if (configWatcher) return
-  const configPath = getConfigPath()
-  if (!existsSync(configPath)) return
-
-  // 启动时清理可能残留的 .tmp 文件（上次原子写入中断导致）
-  const tmpPath = configPath + '.tmp'
-  if (existsSync(tmpPath)) {
-    try {
-      unlinkSync(tmpPath)
-      console.log('[startConfigWatcher] 清理残留临时文件:', tmpPath)
-    } catch (e) {
-      console.warn('[startConfigWatcher] 清理临时文件失败:', e)
-    }
-  }
-
-  try {
-    const stat = statSync(configPath)
-    lastConfigMtime = stat.mtimeMs
-
-    configWatcher = watch(configPath, (eventType) => {
-      if (eventType === 'change' && mainWindow) {
-        // 防抖：500ms 内的多次变更只触发一次
-        if (configDebounceTimer) clearTimeout(configDebounceTimer)
-        configDebounceTimer = setTimeout(() => {
-          configDebounceTimer = null
-          try {
-            const stat = statSync(configPath)
-            if (stat.mtimeMs !== lastConfigMtime) {
-              lastConfigMtime = stat.mtimeMs
-              // 清除配置缓存，下次读取时重新加载
-              invalidateConfigCache()
-              // 刷新控制服务器的配置缓存
-              refreshConfig()
-              // 同步排除列表过滤（手机端排除后桌面端即时生效）
-              applyExcludeFilter()
-              // 通知渲染进程配置已变
-              mainWindow.webContents.send('config-changed')
-              console.log('[configWatcher] 配置文件变更，已通知渲染进程')
-            }
-          } catch (e) {
-            // 文件可能正在写入，忽略错误
-          }
-        }, 500)
-      }
-    })
-    console.log('[configWatcher] 已开始监听配置文件')
-  } catch (e) {
-    console.error('[configWatcher] 启动监听失败:', e)
-  }
-}
-
-/** 停止配置文件监听 */
-function stopConfigWatcher(): void {
-  if (configWatcher) {
-    configWatcher.close()
-    configWatcher = null
-    console.log('[configWatcher] 已停止监听')
-  }
-}
+// ============ 配置文件监听：实现见 config.ts，变更回调在启动处注入 ============
 
 // ============ 窗口创建 ============
 
@@ -552,9 +284,9 @@ ipcMain.handle('config:load', async () => {
   return { success: true, data: loadConfig() }
 })
 
-// 保存配置
+// 保存配置（键白名单 + 类型校验 + 数值钳制，防非法值写入磁盘）
 ipcMain.handle('config:save', async (_event, config: AppConfig) => {
-  saveConfig(config)
+  saveConfig(sanitizeConfigPatch(config) as AppConfig)
   // 同步到控制服务器（排除列表变更时手机端即时生效）
   refreshConfig()
   applyExcludeFilter()
@@ -575,344 +307,7 @@ ipcMain.handle('dialog:selectFolder', async () => {
   return { success: true, data: folder }
 })
 
-// 支持的视频格式（不含 .ts：大航海直播会生成 TS 文件，合并会导致文件错误）
-const VIDEO_EXTENSIONS = ['.flv', '.m4s', '.blv']
-
-function isVideoFile(fileName: string): boolean {
-  const lower = fileName.toLowerCase()
-  return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext))
-}
-
-function stripVideoExtension(fileName: string): string {
-  let name = fileName
-  for (const ext of VIDEO_EXTENSIONS) {
-    if (name.toLowerCase().endsWith(ext)) {
-      name = name.slice(0, -ext.length)
-      break
-    }
-  }
-  return name
-}
-
-/** 取 _PART00X 的序号；无 PART 后缀的主文件返回 0，保证合并顺序为「主文件 → PART001 → PART002 …」 */
-function getPartIndex(fileName: string): number {
-  const m = fileName.match(/_PART(\d+)/i)
-  return m ? parseInt(m[1], 10) : 0
-}
-
-// 2. 扫描文件夹中的视频文件（按日期+标题分组判断是否为同一场直播）
-// 提取为独立函数，供 IPC 和控制服务器共享
-async function performScan(
-  folderPath: string,
-  maxIntervalHours: number = 2.5,
-  outputFolder: string = '',
-  bypassCache: boolean = false
-): Promise<{
-  rootPath: string
-  folders: Array<{
-    key: string
-    folderName: string
-    folderPath: string
-    fileCount: number
-    totalSize: number
-    files: Array<{ name: string; path: string; size: number; modifiedAt: string }>
-    date: string
-    title: string
-    lastTimestamp: number
-    startTimestamp: number
-  }>
-}> {
-  // 检查扫描缓存
-  if (!bypassCache) {
-    const cacheKey = `${folderPath}|${maxIntervalHours}|${outputFolder}`
-    const cached = scanCache.get(cacheKey)
-    if (cached && Date.now() - cached.timestamp < SCAN_CACHE_TTL) {
-      console.log('[performScan] 命中扫描缓存')
-      // 返回浅层克隆：调用方（IPC 双目录合并、controlServer）会往 files 数组 push，
-      // 直接返回缓存对象会被原地污染，导致下次命中缓存时数据翻倍
-      return {
-        rootPath: cached.data.rootPath,
-        folders: cached.data.folders.map((f) => ({ ...f, files: [...f.files] }))
-      }
-    }
-  }
-
-  interface FlvFile {
-    name: string
-    path: string
-    size: number
-    modifiedAt: string
-    /** 文件最后写入时间（毫秒），用于判断是否仍在录制中 */
-    mtimeMs: number
-  }
-
-  interface FileInfo extends FlvFile {
-    date: string
-    time: string
-    title: string
-    timestamp: number
-  }
-
-  const files: FileInfo[] = []
-
-  const parseFileName = (fileName: string): { date: string; time: string; title: string } => {
-    // 去掉 _PART00X 后缀，让同一场直播的 PART 文件和非 PART 文件归到同一组
-    const nameWithoutExt = stripVideoExtension(fileName).replace(/_PART\d+$/i, '')
-    const match = nameWithoutExt.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}-\d{2}-\d{2}-\d{3})\s*(.+)$/)
-    if (match) {
-      return {
-        date: match[1],
-        time: match[2],
-        title: match[3].trim() || '未命名'
-      }
-    }
-    return {
-      date: '未知日期',
-      time: '未知时间',
-      title: nameWithoutExt.trim() || '未命名'
-    }
-  }
-
-  // 先异步收集候选文件路径（readdir withFileTypes 自带类型，无需逐项 stat 判断目录），
-  // 再用并发池批量 stat：串行逐项 await stat 在分段多时是纯等待，16 路并发可大幅缩短
-  const candidatePaths: string[] = []
-  const collectDir = async (dir: string): Promise<void> => {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue
-      const fullPath = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await collectDir(fullPath)
-      } else if (entry.isFile() && isVideoFile(entry.name)) {
-        candidatePaths.push(fullPath)
-      }
-    }
-  }
-  await collectDir(folderPath)
-
-  let statIndex = 0
-  const statWorker = async (): Promise<void> => {
-    while (statIndex < candidatePaths.length) {
-      const fullPath = candidatePaths[statIndex++]
-      const name = basename(fullPath)
-      try {
-        const s = await stat(fullPath)
-        const { date, time, title } = parseFileName(name)
-        const timeParts = time.split('-')
-        const timestamp = timeParts.length >= 4
-          ? new Date(`${date}T${timeParts[0]}:${timeParts[1]}:${timeParts[2]}`).getTime()
-          : s.mtime.getTime()
-
-        files.push({
-          name,
-          path: fullPath,
-          size: s.size,
-          modifiedAt: s.mtime.toISOString(),
-          mtimeMs: s.mtimeMs,
-          date,
-          time,
-          title,
-          timestamp
-        })
-      } catch {
-        // 跳过无法访问的文件
-      }
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(16, candidatePaths.length) }, () => statWorker())
-  )
-
-  // 同一时间戳下按 PART 序号排序，避免 readdir 顺序把 _PART001 排到主文件前面导致合并顺序错乱
-  files.sort((a, b) => a.timestamp - b.timestamp || getPartIndex(a.name) - getPartIndex(b.name))
-
-  const groups: Array<{
-    key: string
-    folderName: string
-    folderPath: string
-    fileCount: number
-    totalSize: number
-    files: FlvFile[]
-    date: string
-    title: string
-    lastTimestamp: number
-    /** 该场直播开始时间戳（组内最早分段文件时间），用于时间排序 */
-    startTimestamp: number
-  }> = []
-
-  if (files.length > 0) {
-    let currentGroup: {
-      key: string
-      folderName: string
-      folderPath: string
-      fileCount: number
-      totalSize: number
-      files: FlvFile[]
-      date: string
-      title: string
-      lastTimestamp: number
-      startTimestamp: number
-    } | null = null
-
-    const MAX_INTERVAL_MS = maxIntervalHours * 60 * 60 * 1000
-
-    // key/folderName 带上该场开始时间，保证同一天多场直播互不混淆（key 唯一）
-    const pad2 = (n: number): string => String(n).padStart(2, '0')
-    const makeKey = (date: string, title: string, ts: number): string => {
-      const d = new Date(ts)
-      return `${date}_${title}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`
-    }
-    const makeFolderName = (date: string, title: string, ts: number): string => {
-      const d = new Date(ts)
-      return `${date} ${pad2(d.getHours())}:${pad2(d.getMinutes())} ${title}`
-    }
-
-    for (const file of files) {
-      if (!currentGroup) {
-        currentGroup = {
-          key: makeKey(file.date, file.title, file.timestamp),
-          folderName: makeFolderName(file.date, file.title, file.timestamp),
-          folderPath: dirname(file.path),
-          fileCount: 1,
-          totalSize: file.size,
-          files: [file],
-          date: file.date,
-          title: file.title,
-          lastTimestamp: file.timestamp,
-          startTimestamp: file.timestamp
-        }
-      } else {
-        const interval = file.timestamp - currentGroup.lastTimestamp
-
-        if (file.title === currentGroup.title && interval <= MAX_INTERVAL_MS) {
-          // 和当前分组标题相同且间隔在阈值内，直接加入
-          currentGroup.fileCount++
-          currentGroup.totalSize += file.size
-          currentGroup.files.push(file)
-          currentGroup.lastTimestamp = file.timestamp
-        } else {
-          // 标题不同或间隔太大，先搜索所有已有分组看能否合并
-          let matched = false
-          for (const group of groups) {
-            if (group.title === file.title) {
-              const gap = file.timestamp - group.lastTimestamp
-              if (gap <= MAX_INTERVAL_MS) {
-                group.fileCount++
-                group.totalSize += file.size
-                group.files.push(file)
-                group.lastTimestamp = file.timestamp
-                matched = true
-                break
-              }
-            }
-          }
-          if (!matched) {
-            // 没有匹配的已有分组，先保存当前分组，再创建新分组
-            groups.push(currentGroup)
-            currentGroup = {
-              key: makeKey(file.date, file.title, file.timestamp),
-              folderName: makeFolderName(file.date, file.title, file.timestamp),
-              folderPath: dirname(file.path),
-              fileCount: 1,
-              totalSize: file.size,
-              files: [file],
-              date: file.date,
-              title: file.title,
-              lastTimestamp: file.timestamp,
-              startTimestamp: file.timestamp
-            }
-          }
-        }
-      }
-    }
-
-    if (currentGroup) {
-      groups.push(currentGroup)
-    }
-  }
-
-  // 按直播开始时间倒序（最新直播在前），同一天多场按开始时间细分先后
-  groups.sort((a, b) => b.startTimestamp - a.startTimestamp)
-
-  console.log(`[performScan] 共找到 ${files.length} 个文件，分成 ${groups.length} 组`)
-  groups.forEach((g, i) => {
-    console.log(`[performScan] 组${i}: key=${g.key}, fileCount=${g.fileCount}, files=${g.files.map(f => f.name).join(', ')}`)
-  })
-
-  // 过滤掉「还在录制中」的直播：
-  // 旧逻辑是「组内只要有 _PART00X 文件就整组隐藏」，但录制结束后 PART 文件会一直留在目录里，
-  // 这场直播就永远扫不到（用户反馈的 bug）。
-  // 新逻辑：只有「含 PART 文件」且「组内最新文件在最近 RECORDING_IDLE_MS 内还在被写入」才算录制中；
-  // 录制已结束（文件不再变化）的 PART 分段正常显示并可合并。
-  const RECORDING_IDLE_MS = 10 * 60 * 1000 // 10 分钟无写入视为录制已结束
-  const isRecording = (group: { files: FlvFile[] }): boolean => {
-    const hasPartFile = group.files.some((f) => /_PART\d+/i.test(f.name))
-    if (!hasPartFile) return false
-    const now = Date.now()
-    return group.files.some((f) => {
-      const mtime = typeof f.mtimeMs === 'number' ? f.mtimeMs : Date.parse(f.modifiedAt)
-      return Number.isFinite(mtime) && now - mtime < RECORDING_IDLE_MS
-    })
-  }
-  const nonRecordingGroups = groups.filter((g) => !isRecording(g))
-  if (nonRecordingGroups.length !== groups.length) {
-    console.log(`[performScan] 隐藏 ${groups.length - nonRecordingGroups.length} 组仍在录制中的直播`)
-  }
-
-  // 过滤掉已经合并过的分组（输出文件夹中已有对应 MP4）
-  // 方案 A：优先用「已合并场次清单」精确匹配（区分同一天的多场直播）；
-  // 仅当该 (日期,标题) 从无记录时（升级前的旧数据），回退到旧的文件名粗匹配兜底。
-  // 一次性扫描输出文件夹，收集所有 MP4 文件名
-  // 异步递归 + withFileTypes 判型：不再对每个条目 statSync（同步 I/O 会冻结主进程，
-  // 实测机械盘上 ~3ms/文件，几千个分段时界面和手机端接口会卡死数秒）
-  const collectMergedFiles = async (dir: string, result: Set<string>): Promise<void> => {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return // 目录不存在或不可读
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue // 跳过隐藏文件（含合并中的 .merge-tmp-*.mp4）
-      if (entry.isFile()) {
-        if (entry.name.toLowerCase().endsWith('.mp4')) result.add(entry.name)
-      } else if (entry.isDirectory()) {
-        await collectMergedFiles(join(dir, entry.name), result)
-      }
-    }
-  }
-
-  // 在输出文件夹中搜索已合并的 MP4（合并后的文件保存在输出文件夹，不是输入文件夹）
-  const searchDir = outputFolder || folderPath
-  const mergedFilesSet = new Set<string>()
-  await collectMergedFiles(searchDir, mergedFilesSet)
-
-  // 读取已合并场次清单（合并成功时写入）
-  const mergedSessions = loadConfig().mergedSessions || []
-
-  const filteredGroups = nonRecordingGroups.filter((group) => {
-    if (hasMergedSessionForGroup(mergedSessions, group.date, group.title)) {
-      // 该主播当天已有精确场次记录 → 按时间区间精确匹配，同一主播当天其他场次不被误伤
-      const startTs = Math.min(...group.files.map((f) => (f as FileInfo).timestamp))
-      const endTs = group.lastTimestamp
-      return !isSessionMerged(mergedSessions, group.date, group.title, startTs, endTs)
-    }
-    // 升级前合并的旧数据（无场次记录）→ 保持旧行为兜底
-    return !hasLegacyMergedVideo(group.date, group.title, mergedFilesSet)
-  })
-
-  // 写入扫描缓存
-  const result = { rootPath: folderPath, folders: filteredGroups }
-  scanCache.set(`${folderPath}|${maxIntervalHours}|${outputFolder}`, { data: result, timestamp: Date.now() })
-
-  console.log(`[performScan] 过滤后剩余 ${filteredGroups.length} 组`)
-  return result
-}
+// 扫描逻辑：实现见 scan.ts（performScan / isVideoFile / stripVideoExtension / clearScanCache）
 
 // IPC 处理器：渲染进程调用扫描
 // bypassCache：手动点「扫描」传 true（默认，用户期望立即看到最新结果）；
@@ -924,17 +319,7 @@ ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHo
     let result = await performScan(folderPath, maxIntervalHours, outputFolder, bypass)
     if (folderPath2 && folderPath2 !== folderPath) {
       const result2 = await performScan(folderPath2, maxIntervalHours, outputFolder, bypass)
-      const allFolders = [...result.folders, ...result2.folders]
-      const merged = new Map<string, typeof result.folders[0]>()
-      for (const f of allFolders) {
-        const existing = merged.get(f.key)
-        if (existing) {
-          existing.fileCount += f.fileCount; existing.totalSize += f.totalSize
-          existing.files.push(...f.files)
-          existing.startTimestamp = Math.min(existing.startTimestamp, f.startTimestamp)
-        } else { merged.set(f.key, { ...f }) }
-      }
-      result = { rootPath: folderPath, folders: Array.from(merged.values()) }
+      result = { rootPath: folderPath, folders: mergeScanGroups([result.folders, result2.folders]) }
     }
     // 同步扫描结果到控制服务器（手机列表与 App 一致，包含排除列表过滤）
     const latestConfig = loadConfig()
@@ -996,10 +381,19 @@ ipcMain.handle('video:getInfo', async (_event, filePath: string) => {
 // 5. 合并视频
 ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: string) => {
   // 检查是否正在合并（防止与手机端冲突）
-  if (isMerging) {
+  if (getIsMerging()) {
     return { success: false, message: '当前忙碌，请等待合并完成' }
   }
-  isMerging = true
+  // 路径校验：输出必须在输出目录内，源文件必须在配置目录内（防越权覆盖/读取任意路径）
+  const cfg = loadConfig()
+  if (!cfg.outputFolder || !isPathUnderBases(outputPath, [cfg.outputFolder])) {
+    return { success: false, message: '输出路径必须位于设置的输出目录内' }
+  }
+  if (!Array.isArray(filePaths) || filePaths.length === 0 ||
+      !filePaths.every((p) => isPathUnderBases(p, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder]))) {
+    return { success: false, message: '源文件路径不合法（必须位于设置的输入目录内）' }
+  }
+  setIsMerging(true)
 
   try {
     mergeProgress = 0
@@ -1014,7 +408,7 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
     mergeProgress = 0
     return { success: false, message: error.message }
   } finally {
-    isMerging = false
+    setIsMerging(false)
   }
 })
 
@@ -1036,10 +430,27 @@ interface BatchMergeResult {
 
 ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concurrency: number = 3) => {
   // 检查是否正在合并（防止与手机端冲突）
-  if (isMerging) {
+  if (getIsMerging()) {
     return { success: false, message: '当前忙碌，请等待合并完成' }
   }
-  isMerging = true
+  // 路径校验：非法任务直接标记失败，不进入合并队列
+  const cfg0 = loadConfig()
+  const bases0 = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
+  const rejectedTasks: BatchMergeResult[] = []
+  const validTasks = (Array.isArray(tasks) ? tasks : []).filter((t) => {
+    const ok = t && Array.isArray(t.filePaths) && t.filePaths.length > 0 &&
+      t.filePaths.every((p) => isPathUnderBases(p, bases0)) &&
+      isPathUnderBases(t.outputPath, [cfg0.outputFolder])
+    if (!ok) {
+      rejectedTasks.push({ taskId: t?.taskId ?? '', folderName: t?.folderName ?? '', success: false, error: '路径不合法（必须位于设置的输入/输出目录内）' })
+    }
+    return ok
+  })
+  if (validTasks.length === 0) {
+    return { success: false, message: rejectedTasks[0]?.error || '没有可合并的任务' }
+  }
+  tasks = validTasks
+  setIsMerging(true)
 
   try {
     // 并发上限限制为 4（即使设置中写了更大值）
@@ -1134,9 +545,9 @@ ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concu
       }
     }
 
-    return { success: true, data: results }
+    return { success: true, data: [...results, ...rejectedTasks] }
   } finally {
-    isMerging = false
+    setIsMerging(false)
   }
 })
 
@@ -1151,6 +562,12 @@ ipcMain.handle('progress:getBatch', () => {
 
 // 6. 转换视频
 ipcMain.handle('video:convert', async (event, filePath: string, outputPath: string) => {
+  // 路径校验：与合并入口一致，防越权覆盖/读取任意路径
+  const cfg = loadConfig()
+  if (!cfg.outputFolder || !isPathUnderBases(outputPath, [cfg.outputFolder]) ||
+      !isPathUnderBases(filePath, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder])) {
+    return { success: false, message: '路径不合法（必须位于设置的输入/输出目录内）' }
+  }
   try {
     convertProgress = 0
     await convertToMp4(filePath, outputPath, (percent) => {
@@ -1172,6 +589,11 @@ ipcMain.handle('progress:get', () => {
 // 12. 注册文件到本地服务器（给 Chrome 插件提供视频文件）
 ipcMain.handle('fileServer:register', async (_event, filePath: string) => {
   try {
+    // 只允许注册输出目录内的文件（否则可把磁盘任意文件暴露给本机 HTTP 读取）
+    const cfg = loadConfig()
+    if (!cfg.outputFolder || !isPathUnderBases(filePath, [cfg.outputFolder])) {
+      return { success: false, message: '只能注册输出目录内的文件' }
+    }
     const url = await registerFileForServe(filePath)
     return { success: true, data: url }
   } catch (error: any) {
@@ -1181,7 +603,7 @@ ipcMain.handle('fileServer:register', async (_event, filePath: string) => {
 
 // 13. 检查插件是否已完成投稿
 ipcMain.handle('fileServer:checkDone', () => {
-  return uploadDone
+  return getUploadDone()
 })
 
 // 14. 获取当前前台窗口句柄（用于判断浏览器是否抢了焦点）
@@ -1259,12 +681,9 @@ ipcMain.handle('theme:set', async (_event, darkMode: boolean) => {
 })
 
 // 22. 获取已合并文件列表（投稿页使用，扫描输出文件夹）
-ipcMain.handle('mergedFiles:get', () => {
+ipcMain.handle('mergedFiles:get', async () => {
   const config = loadConfig()
-  const outputFolder = config.outputFolder || ''
-  console.log('[mergedFiles:get] outputFolder:', outputFolder)
-  const files = mergedFiles.scanFolder(outputFolder)
-  console.log('[mergedFiles:get] 找到文件数:', files.length, files.map(f => f.name))
+  const files = await mergedFiles.scanFolderAsync(config.outputFolder || '')
   return { success: true, data: files }
 })
 
@@ -1278,10 +697,17 @@ ipcMain.handle('segments:delete', async (_event, groups: Array<{ key: string; fo
 
     let totalSegmentsDeleted = 0
     const deletedGroups: string[] = []
+    // 路径白名单：只允许删除配置目录内的文件（与 files:delete 同一套校验）
+    const cfg0 = loadConfig()
+    const allowedBases = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
 
     for (const group of groups) {
       // 1. 删除该分组的分段源文件（按前端传入的精确路径逐个删，不按文件名猜）
       for (const file of group.files) {
+        if (!isPathUnderBases(file.path, allowedBases)) {
+          console.warn('[delete] 跳过越界路径:', file.path)
+          continue
+        }
         try {
           if (existsSync(file.path)) {
             await shell.trashItem(file.path)
@@ -1313,8 +739,9 @@ ipcMain.handle('segments:delete', async (_event, groups: Array<{ key: string; fo
     }
 
     // 使扫描缓存失效，让列表刷新
-    scanCache.clear()
+    clearScanCache()
     mergedFiles.invalidateCache()
+    clearVideoFileCache()
 
     console.log(`[delete] 已删除 ${deletedGroups.length} 个分组，分段源文件 ${totalSegmentsDeleted} 个`)
     return {
@@ -1345,7 +772,8 @@ ipcMain.handle('mergedFiles:delete', async (_event, fileName: string) => {
     await shell.trashItem(mp4Path)
 
     mergedFiles.invalidateCache()
-    scanCache.clear()
+    clearScanCache()
+    clearVideoFileCache()
     // 清理对应的场次记录：分段源文件仍在，重新扫描后该场次会重新出现在分组里，可再次合并；
     // 同一天其他场次若还有合并 MP4，保留其记录（新格式按场次精确清理，旧格式由 legacy 兜底隐藏）
     {
@@ -1516,16 +944,8 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
 
     // 路径白名单：只允许删除输入目录或输出目录下的文件，防止越权删除任意路径
     const cfg0 = loadConfig()
-    const allowedBases = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder].filter(Boolean) as string[]
-    const isAllowed = (p: string): boolean => {
-      if (!p) return false
-      const abs = resolve(p)
-      return allowedBases.some((base) => {
-        if (!base) return false
-        const rel = relative(resolve(base), abs)
-        return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
-      })
-    }
+    const allowedBases = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
+    const isAllowed = (p: string): boolean => isPathUnderBases(p, allowedBases)
     const validPaths = paths.filter(isAllowed)
     const failed: string[] = paths.filter((p) => !isAllowed(p)).concat(validPaths.filter((p) => !existsSync(p)))
 
@@ -1561,8 +981,9 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
     }
 
     // 失效所有相关缓存
-    scanCache.clear()
+    clearScanCache()
     mergedFiles.invalidateCache()
+    clearVideoFileCache()
 
     console.log(`[files:delete] 删除 ${deleted} 个文件，失败 ${failed.length} 个`)
     return { success: true, data: { deleted, failed } }
@@ -1572,289 +993,30 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
   }
 })
 
-// 28b. 自动清理：把超过保留天数的录制片段与合并产物移至回收站（默认开启，可在设置里关闭）
-const AUTO_CLEAN_INTERVAL_MS = 24 * 60 * 60 * 1000 // 每 24 小时检查一次
-const DAY_MS = 24 * 60 * 60 * 1000
+// 28b. 自动清理：以「直播场次」为单位，到期分段与合并 MP4 联动永久删除（不进回收站，默认开启）
+// 实现见 cleanup.ts（含纯函数 selectCleanupTargets，可单测）；此处仅注入依赖。
+let cdpUploadPaths: string[] = [] // CDP 投稿中的 MP4 路径（供自动清理的投稿保护）
 
-/** 从分段文件名解析直播时间戳（与 parseSessionFromFilePaths 规则一致），解析不到返回 0 */
-function parseSegmentTimestamp(fileName: string): number {
-  const base = basename(fileName).replace(/\.(flv|m4s|blv)$/i, '').replace(/_PART\d+$/i, '')
-  const m = base.match(/^(\d{4}-\d{2}-\d{2}) (\d{2})-(\d{2})-(\d{2})-\d{3}/)
-  if (!m) return 0
-  const ts = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}`).getTime()
-  return Number.isNaN(ts) ? 0 : ts
-}
-
-/** 递归列出目录下指定扩展名的文件（含主播子目录），可排除某些目录（如输出目录）。
- *  异步收集 + 并发池 stat，避免同步 I/O 冻结主进程。 */
-async function listVideoFiles(
-  folder: string | undefined,
-  re: RegExp,
-  opts: { depth?: number; exclude?: string[] } = {},
-): Promise<Array<{ path: string; name: string; mtime: number }>> {
-  const exclude = opts.exclude ?? []
-  const candidates: string[] = []
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > 4) return
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return // 目录不可读
+const cleanupDeps: cleanup.CleanupDeps = {
+  loadConfig,
+  saveConfig,
+  isMerging: getIsMerging,
+  getUploadingMp4Paths: () => [
+    ...getServedFilePaths(),
+    ...cdpUploadPaths
+  ],
+  scanMergedFolder: (folder) => mergedFiles.scanFolderAsync(folder),
+  onFilesChanged: () => {
+    clearScanCache()
+    mergedFiles.invalidateCache()
+    clearVideoFileCache()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('files:changed')
     }
-    for (const entry of entries) {
-      const full = join(dir, entry.name)
-      // 跳过需要排除的目录（如 outputFolder 本身，避免把合并产物当分段处理）
-      if (exclude.some((e) => e && resolve(e) === resolve(full))) continue
-      if (entry.isFile()) {
-        if (re.test(entry.name)) candidates.push(full)
-      } else if (entry.isDirectory()) {
-        // 分段文件在「主播名」子目录里，必须递归找
-        await walk(full, depth + 1)
-      }
-    }
-  }
-  if (folder && existsSync(folder)) await walk(folder, opts.depth ?? 0)
-
-  const out: Array<{ path: string; name: string; mtime: number }> = []
-  let idx = 0
-  const worker = async (): Promise<void> => {
-    while (idx < candidates.length) {
-      const full = candidates[idx++]
-      try {
-        const st = await stat(full)
-        out.push({ path: full, name: basename(full), mtime: st.mtimeMs })
-      } catch { /* 跳过读不到的项 */ }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(16, candidates.length) }, () => worker()))
-  return out
-}
-
-/**
- * 自动清理：把超过保留天数的分段源文件与合并 MP4 移至回收站（可恢复）。
- * 判定时间优先用文件名里的直播时间，取不到时退回文件修改时间。
- * 开关关闭（autoCleanEnabled === false）时不执行。
- */
-export async function autoCleanupOldFiles(reason = 'schedule'): Promise<{ segments: number; mp4: number }> {
-  const cfg = loadConfig()
-  if (cfg.autoCleanEnabled === false) return { segments: 0, mp4: 0 }
-  const days = Math.max(1, cfg.autoCleanDays ?? 7)
-  const cutoff = Date.now() - days * DAY_MS
-
-  // 1) 分段源文件（inputFolder / inputFolder2，递归含主播子目录；排除输出目录）
-  const segments: string[] = []
-  for (const folder of [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[]) {
-    for (const f of await listVideoFiles(folder, /\.(flv|m4s|blv)$/i, { exclude: [cfg.outputFolder || ''] })) {
-      const t = parseSegmentTimestamp(f.name) || f.mtime
-      if (t < cutoff) segments.push(f.path)
-    }
-  }
-
-  // 2) 合并产物（outputFolder）：scanFolder 返回的 mtime 即直播间时间戳（解析不到时退回文件时间）
-  const mp4s: string[] = []
-  for (const f of mergedFiles.scanFolder(cfg.outputFolder || '')) {
-    if ((f.mtime || 0) < cutoff) mp4s.push(f.path)
-  }
-
-  if (segments.length === 0 && mp4s.length === 0) {
-    console.log(`[autoCleanup] (${reason}) 无超过 ${days} 天的文件`)
-    return { segments: 0, mp4: 0 }
-  }
-
-  let nSeg = 0
-  let nMp4 = 0
-  const deletedMp4Names: string[] = []
-  for (const p of segments) {
-    try {
-      if (existsSync(p)) { await shell.trashItem(p); nSeg++ }
-    } catch (e) {
-      console.warn('[autoCleanup] 片段移至回收站失败:', p, e)
-    }
-  }
-  for (const p of mp4s) {
-    try {
-      if (existsSync(p)) { await shell.trashItem(p); nMp4++; deletedMp4Names.push(basename(p)) }
-    } catch (e) {
-      console.warn('[autoCleanup] 合并视频移至回收站失败:', p, e)
-    }
-  }
-
-  // 清理被删合并视频对应的场次记录（片段被删但 MP4 还在时保留记录）
-  if (deletedMp4Names.length) {
-    const cfg2 = loadConfig()
-    let sessions = cfg2.mergedSessions || []
-    for (const name of deletedMp4Names) sessions = removeMergedSessionsForDeletedMp4(sessions, name)
-    if (sessions.length !== (cfg2.mergedSessions || []).length) saveConfig({ mergedSessions: sessions })
-  }
-
-  scanCache.clear()
-  mergedFiles.invalidateCache()
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('files:changed')
-  }
-  console.log(`[autoCleanup] (${reason}) 保留 ${days} 天：片段 ${nSeg} 个、合并视频 ${nMp4} 个 已移至回收站`)
-  return { segments: nSeg, mp4: nMp4 }
-}
-
-/** 清理上次异常退出残留的合并/转换临时文件（临时产物现在写在输出目录内，启动时必无任务在跑，可安全删除） */
-async function cleanupStaleMergeTemps(outputFolder: string | undefined): Promise<void> {
-  if (!outputFolder) return
-  try {
-    const entries = await readdir(outputFolder)
-    for (const name of entries) {
-      if (/^\.(merge-tmp|convert-temp)-.+\.mp4$/i.test(name)) {
-        try {
-          await unlink(join(outputFolder, name))
-          console.log('[cleanupStaleMergeTemps] 清理残留临时文件:', name)
-        } catch { /* 占用中或已删除，忽略 */ }
-      }
-    }
-  } catch { /* 目录不存在 */ }
-}
-
-/** 启动自动清理：应用启动后延迟跑一次 + 每 24 小时一次（开关关闭则不跑） */
-function startAutoCleanup(): void {
-  const cfg = loadConfig()
-  if (cfg.autoCleanEnabled === false) {
-    console.log('[autoCleanup] 已在设置中关闭，跳过')
-    return
-  }
-  const days = cfg.autoCleanDays ?? 7
-  // 启动后 30 秒跑一次（避开启动高峰）
-  setTimeout(() => {
-    autoCleanupOldFiles('startup').catch((e) => console.error('[autoCleanup] 启动清理异常:', e))
-  }, 30 * 1000)
-  // 之后每 24 小时一次
-  setInterval(() => {
-    autoCleanupOldFiles('schedule').catch((e) => console.error('[autoCleanup] 定时清理异常:', e))
-  }, AUTO_CLEAN_INTERVAL_MS)
-  console.log(`[autoCleanup] 已启用：每 24 小时清理超过 ${days} 天的片段与合并视频（移至回收站）`)
-}
-
-// ============ 定时自动合并 ============
-
-/** 合并输出文件名（与渲染层 genMergeFileName 一致：标题_日期_时分秒） */
-function genAutoMergeFileName(folder: { title: string; date: string; startTimestamp: number }): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const d = new Date(folder.startTimestamp || 0)
-  const hhmmss = Number.isNaN(d.getTime())
-    ? ''
-    : `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-  return `${folder.title}_${folder.date}${hhmmss ? '_' + hhmmss : ''}`
-}
-
-/** 已执行过的定时槽位，防止同一时间点重复触发 */
-let lastAutoMergeSlot = ''
-
-/**
- * 执行一次「定时自动合并」：扫描 → 合并所有待合并场次 → 按开关决定是否投稿。
- * 串行合并：定时任务多在夜间无人值守时跑，稳定优先。
- * 已合并过的场次（精确到时间区间）和用户排除的分组都会自动跳过。
- */
-async function runAutoMerge(): Promise<void> {
-  const cfg = loadConfig()
-  if (!cfg.autoMergeEnabled) return
-  if (!cfg.inputFolder || !cfg.outputFolder) {
-    console.log('[autoMerge] 未配置输入/输出文件夹，跳过')
-    return
-  }
-  if (isMerging) {
-    console.log('[autoMerge] 当前正在合并，跳过本次')
-    return
-  }
-
-  console.log('[autoMerge] ===== 开始定时合并 =====')
-  const scan = await performScan(cfg.inputFolder, cfg.maxIntervalHours || 2.5, cfg.outputFolder, true)
-  const hidden = new Set(cfg.hiddenFolderKeys || [])
-  const sessions = cfg.mergedSessions || []
-
-  // 只合并「昨天」的场次：定时任务多在凌晨跑，今天还在录的分组不能动，
-  // 更早的日期也不碰（可能是漏跑或用户特意保留的）
-  const pad2 = (n: number) => String(n).padStart(2, '0')
-  const nowD = new Date()
-  nowD.setDate(nowD.getDate() - 1)
-  const yesterday = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())}`
-
-  const pending = scan.folders.filter((f) => {
-    if (f.date !== yesterday) return false
-    if (hidden.has(f.key) || hidden.has(`${f.date}_${f.title}`)) return false
-    return !isSessionMerged(sessions, f.date, f.title, f.startTimestamp, f.lastTimestamp)
-  })
-
-  if (!pending.length) {
-    console.log(`[autoMerge] 没有待合并的场次（仅处理昨天 ${yesterday}）`)
-    return
-  }
-  console.log(`[autoMerge] 发现 ${pending.length} 个待合并场次（昨天 ${yesterday}）`)
-
-  isMerging = true
-  const mergedPaths: string[] = []
-  try {
-    for (const f of pending) {
-      const name = genAutoMergeFileName(f)
-      const outPath = join(cfg.outputFolder, name + '.mp4')
-      if (existsSync(outPath)) {
-        console.log(`[autoMerge] 输出已存在，跳过: ${name}.mp4`)
-        continue
-      }
-      const filePaths = f.files.map((x) => x.path)
-      try {
-        console.log(`[autoMerge] 正在合并: ${name}`)
-        await mergeVideos(filePaths, outPath, () => { /* 定时任务不对外上报进度 */ })
-        recordMergedSessionFromPaths(filePaths)
-        mergedPaths.push(outPath)
-        console.log(`[autoMerge] 合并完成: ${name}`)
-      } catch (e: any) {
-        console.error(`[autoMerge] 合并失败: ${name} -`, e?.message || e)
-      }
-    }
-  } finally {
-    isMerging = false
-  }
-
-  if (!mergedPaths.length) {
-    console.log('[autoMerge] 本次没有产出新文件')
-    return
-  }
-  console.log(`[autoMerge] 本次合并完成 ${mergedPaths.length} 个文件`)
-
-  if (cfg.autoMergeUpload) {
-    try {
-      await uploadMergedFiles(mergedPaths)
-      console.log('[autoMerge] 已打开投稿页，等待插件自动上传')
-    } catch (e: any) {
-      console.error('[autoMerge] 打开投稿页失败:', e?.message || e)
-    }
-  } else {
-    console.log('[autoMerge] 未开启自动投稿，仅完成合并')
   }
 }
 
-/**
- * 启动定时合并调度：每 30 秒检查一次是否到达设定时间。
- * 30 秒而非 60 秒，避免整分钟边界抖动导致错过；用槽位去重保证同一分钟只跑一次。
- */
-function startAutoMergeTimer(): void {
-  const tick = async (): Promise<void> => {
-    try {
-      const cfg = loadConfig()
-      if (!cfg.autoMergeEnabled) return
-      const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
-      if ((cfg.autoMergeTime || '03:00') !== hhmm) return
-      const slot = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${hhmm}`
-      if (lastAutoMergeSlot === slot) return
-      lastAutoMergeSlot = slot
-      await runAutoMerge()
-    } catch (e: any) {
-      console.error('[autoMerge] 调度异常:', e?.message || e)
-    }
-  }
-  setInterval(() => { void tick() }, 30 * 1000)
-  console.log('[autoMerge] 定时合并调度已启动（每 30 秒检查一次）')
-}
+// ============ 定时自动合并：实现见 autoMerge.ts ============
 
 // 25. 获取网络信息（已由 18b 注册，不再重复）
 
@@ -1869,15 +1031,14 @@ function startAutoMergeTimer(): void {
  */
 async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: string[] }> {
   // 重置投稿完成状态
-  uploadDone = false
-  if (uploadDoneTimer) { clearTimeout(uploadDoneTimer); uploadDoneTimer = null }
+  resetUploadDone()
 
   const cfg = loadConfig()
   if (isCdpEngine(cfg)) {
     // CDP 方案：不等插件，直接在这里跑完并置完成信号
     const { ok } = await runCdpUpload(filePaths)
     if (ok) {
-      uploadDone = true
+      markUploadDone()
       console.log('[uploadMergedFiles] CDP 投稿完成')
     } else {
       console.error('[uploadMergedFiles] CDP 投稿未全部成功，详见日志')
@@ -1948,6 +1109,11 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
 let cdpUploadRunning = false
 
 async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
+  // 路径校验：投稿文件必须位于输出目录内（IPC / 手机端 / 定时任务三条入口共用）
+  const cfgGuard = loadConfig()
+  if (!cfgGuard.outputFolder || !filePaths.every((p) => isPathUnderBases(p, [cfgGuard.outputFolder]))) {
+    return { ok: false, error: '文件路径不合法（必须位于输出目录内）' }
+  }
   if (cdpUploadRunning) {
     const message = '已有投稿任务正在进行中，本次请求已忽略（避免同时开多个投稿页）。请等当前投稿结束后再试。'
     console.warn('[BiliCDP]', message)
@@ -1965,10 +1131,12 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
   }
 
   cdpUploadRunning = true
+  cdpUploadPaths = filePaths.slice()
   try {
     return await runCdpUploadInner(filePaths)
   } finally {
     cdpUploadRunning = false
+    cdpUploadPaths = []
   }
 }
 
@@ -2035,23 +1203,10 @@ app.whenReady().then(() => {
     // 返回全量列表（由调用方按排除列表过滤）
     return result.folders
   })
-  // 设置投稿完成状态查询回调（手机控制面板可获取投稿是否完成）
-  setUploadDoneCallback(() => uploadDone)
-  // 设置投稿完成状态重置回调（新一轮投稿开始时清除旧状态）
-  setResetUploadDoneCallback(() => {
-    uploadDone = false
-    if (uploadDoneTimer) { clearTimeout(uploadDoneTimer); uploadDoneTimer = null }
-  })
-  // 设置「标记投稿完成」回调（手机端走 CDP 方案时，由 controlServer 在跑完后调用）
-  setMarkUploadDoneCallback(() => {
-    uploadDone = true
-    if (uploadDoneTimer) clearTimeout(uploadDoneTimer)
-    uploadDoneTimer = setTimeout(() => {
-      uploadDone = false
-      uploadDoneTimer = null
-      console.log('[App] 投稿完成状态超时，已自动重置')
-    }, UPLOAD_DONE_TIMEOUT)
-  })
+  // 设置投稿完成状态查询/重置/标记回调（手机控制面板用，实现见 fileServer.ts）
+  setUploadDoneCallback(getUploadDone)
+  setResetUploadDoneCallback(resetUploadDone)
+  setMarkUploadDoneCallback(markUploadDone)
   // 设置 CDP 投稿回调：handled:false = 当前不是 CDP 引擎，controlServer 回落到扩展流程
   setCdpUploadCallback(async (filePaths: string[], probeOnly?: boolean) => {
     if (!isCdpEngine(loadConfig())) {
@@ -2064,7 +1219,7 @@ app.whenReady().then(() => {
     return { handled: true, ok, error }
   })
   // 设置主 App 合并状态检查回调（防止手机端与桌面端同时合并）
-  setIsMainAppMergingCallback(() => isMerging)
+  setIsMainAppMergingCallback(getIsMerging)
   setMergeLockCallbacks(getIsMerging, setIsMerging)
   if (config.controlEnabled !== false) {
     startControlServer(config.controlPort || 9820).catch((e) => {
@@ -2073,16 +1228,22 @@ app.whenReady().then(() => {
   }
 
   // 启动配置文件监听（手机端修改配置时同步到电脑端）
-  startConfigWatcher()
+  startConfigWatcher(() => {
+    refreshConfig()
+    applyExcludeFilter()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('config-changed')
+    }
+  })
 
   // 清理上次崩溃残留的合并临时文件（不受自动清理开关影响，属于垃圾回收）
-  void cleanupStaleMergeTemps(config.outputFolder)
+  void cleanup.cleanupStaleMergeTemps(config.outputFolder)
 
-  // 自动清理：删除 N 天前的录制片段与合并产物（移至回收站，默认开启）
-  startAutoCleanup()
+  // 自动清理：以场次为单位删除 N 天前的录制片段与合并产物（永久删除，默认开启）
+  cleanup.startAutoCleanup(cleanupDeps)
 
   // 定时自动合并：到点扫描并合并待处理场次（默认关闭）
-  startAutoMergeTimer()
+  startAutoMergeTimer({ recordMergedSessionFromPaths, uploadMergedFiles })
 
   // 后台运行模式：创建托盘图标
   if (config.runInBackground) {
@@ -2115,4 +1276,9 @@ app.on('before-quit', () => {
   forceQuit = true
   stopControlServer()
   destroyTray()
+  // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O
+  stopConfigWatcher()
+  cleanup.stopAutoCleanup()
+  stopFileServer()
+  stopAutoMergeTimer()
 })

@@ -9,15 +9,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const mockReaddirSync = vi.fn()
 const mockStatSync = vi.fn()
 const mockExistsSync = vi.fn()
+const mockReaddir = vi.fn()
+const mockStat = vi.fn()
 
 vi.mock('fs', () => ({
   readdirSync: (...args: any[]) => mockReaddirSync(...args),
   statSync: (...args: any[]) => mockStatSync(...args),
   existsSync: (...args: any[]) => mockExistsSync(...args)
 }))
+vi.mock('fs/promises', () => ({
+  readdir: (...args: any[]) => mockReaddir(...args),
+  stat: (...args: any[]) => mockStat(...args)
+}))
 
 // 导入被测模块
-const { scanFolder, invalidateCache } = await import('../src/main/mergedFiles')
+const { scanFolder, scanFolderAsync, invalidateCache } = await import('../src/main/mergedFiles')
 
 describe('mergedFiles 缓存 TTL', () => {
   beforeEach(() => {
@@ -103,5 +109,61 @@ describe('mergedFiles 缓存 TTL', () => {
 
     const result = scanFolder('/nonexistent')
     expect(result).toEqual([])
+  })
+})
+
+describe('scanFolderAsync（异步扫描，与同步版共享缓存语义）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    invalidateCache()
+    mockExistsSync.mockReturnValue(true)
+    mockReaddir.mockResolvedValue(['test.mp4'])
+    mockStat.mockResolvedValue({ mtimeMs: 1000000 })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('首次扫描触发异步 readdir，TTL 内二次调用命中缓存', async () => {
+    await scanFolderAsync('/output')
+    expect(mockReaddir).toHaveBeenCalledTimes(1)
+    await scanFolderAsync('/output')
+    expect(mockReaddir).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidateCache 后重新扫描', async () => {
+    await scanFolderAsync('/output')
+    invalidateCache()
+    await scanFolderAsync('/output')
+    expect(mockReaddir).toHaveBeenCalledTimes(2)
+  })
+
+  it('TTL 过期后重新扫描', async () => {
+    await scanFolderAsync('/output')
+    vi.advanceTimersByTime(13000)
+    await scanFolderAsync('/output')
+    expect(mockReaddir).toHaveBeenCalledTimes(2)
+  })
+
+  it('只返回 .mp4（大小写不敏感），跳过隐藏临时文件', async () => {
+    mockReaddir.mockResolvedValue(['a.mp4', 'b.flv', '.merge-tmp-x.mp4', 'c.MP4'])
+    invalidateCache()
+    const r = await scanFolderAsync('/output')
+    expect(r.map((f) => f.name).sort()).toEqual(['a.mp4', 'c.MP4'])
+  })
+
+  it('路径不存在返回空数组', async () => {
+    mockExistsSync.mockReturnValue(false)
+    invalidateCache()
+    expect(await scanFolderAsync('/nonexistent')).toEqual([])
+  })
+
+  it('与同步版共享缓存：异步扫描后同步调用命中，不再触发 readdirSync', async () => {
+    await scanFolderAsync('/output')
+    scanFolder('/output')
+    expect(mockReaddirSync).not.toHaveBeenCalled()
   })
 })
