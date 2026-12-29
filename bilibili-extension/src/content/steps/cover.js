@@ -1,6 +1,6 @@
 // steps/cover.js - Step 6: 视频截帧 + 封面上传与确认（逻辑最重的一步）
 import { sleep, waitFor } from '../core/wait.js'
-import { findButtonByText, findButtonInScope, findCoverDialog, toClickable, dispatchClickSequence } from '../core/find.js'
+import { findButtonByText, findButtonInScope, findCoverDialog, toClickable, dispatchClickSequence, isToolbarInput } from '../core/find.js'
 import { BUTTON_LABELS, TIMEOUTS, SELECTORS } from '../config.js'
 import { captureFrameWithWebCodecs } from '../core/webcodecsFrame.js'
 
@@ -9,7 +9,7 @@ import { captureFrameWithWebCodecs } from '../core/webcodecsFrame.js'
  * 错误诊断细化：区分「编码不支持/文件损坏」「视频数据加载卡住」「seek/解码卡住」，
  * 不再笼统报「截帧超时」，方便定位是文件问题还是页面问题
  */
-export async function captureFrameFromFile(file) {
+export async function captureFrameFromFile(file, ratio = '4:3') {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video')
     video.src = URL.createObjectURL(file)
@@ -48,8 +48,8 @@ export async function captureFrameFromFile(file) {
       const vw = video.videoWidth || 1280
       const vh = video.videoHeight || 720
 
-      // 计算 4:3 居中裁剪区域
-      const targetRatio = 4 / 3
+      // 按比例居中裁剪（默认 4:3，支持 16:9）
+      const targetRatio = ratio === '16:9' ? 16 / 9 : 4 / 3
       const videoRatio = vw / vh
       let sx, sy, sw, sh
       if (videoRatio > targetRatio) {
@@ -111,16 +111,19 @@ export async function captureFrameFromFile(file) {
  *   2. WebCodecs 不可用（老浏览器/编码不支持）时回退 <video> 元素方案（仅页面可见时有效）；
  *   3. 页面不可见且 WebCodecs 不可用 → 直接抛错（上层降级为系统推荐封面）。
  */
-export async function captureFrameSmart(file, onLog) {
+export async function captureFrameSmart(file, onLog, ratio = '4:3') {
   const hasWebCodecs = typeof window !== 'undefined' &&
     'VideoDecoder' in window && 'EncodedVideoChunk' in window && typeof OffscreenCanvas !== 'undefined'
   if (hasWebCodecs) {
     try {
-      const blob = await captureFrameWithWebCodecs(file)
-      onLog('（截帧方式: WebCodecs 解码，页面可见性无影响）')
+      const blob = await captureFrameWithWebCodecs(file, 2, 15000, ratio)
+      onLog(`（截帧方式: WebCodecs 解码，比例 ${ratio}）`)
       return blob
     } catch (err) {
       onLog(`提示: WebCodecs 截帧不可用(${err.message})，回退 video 元素方案`)
+      if (/HEVC|hev1|hvc1|H\.265/i.test(err.message || '')) {
+        onLog('提示: 检测到 H.265/HEVC 编码——若 video 回退也不可用，建议切换 CDP 模式（Node ffmpeg 原生支持 HEVC）')
+      }
     }
   } else {
     onLog('提示: 当前浏览器不支持 WebCodecs，使用 video 元素截帧')
@@ -128,7 +131,7 @@ export async function captureFrameSmart(file, onLog) {
   if (document.hidden) {
     throw new Error('页面不可见且 WebCodecs 截帧不可用（浏览器挂起 video 元素解码）')
   }
-  return captureFrameFromFile(file)
+  return captureFrameFromFile(file, ratio)
 }
 
 /** 设置文件到 input（浏览器原生 setter，兼容 Vue） */
@@ -151,7 +154,7 @@ export function setFileToInput(input, file) {
  * @param {number} timeout
  * @returns {Promise<boolean>}
  */
-export function waitForCoverUploaded(timeout = TIMEOUTS.coverUploaded) {
+export function waitForCoverUploaded(timeout = TIMEOUTS.coverUploaded, signal) {
   const getRoot = () => findCoverDialog() || document
   const isDone = () => {
     const root = getRoot()
@@ -179,12 +182,21 @@ export function waitForCoverUploaded(timeout = TIMEOUTS.coverUploaded) {
   }
   if (isDone()) return Promise.resolve(true)
   return new Promise((resolve) => {
-    // 监听 document.body（稳定节点），而非可能被 Vue patch 替换的弹窗元素
-    const obs = new MutationObserver(() => {
-      if (isDone()) { obs.disconnect(); resolve(true) }
-    })
+    let settled = false
+    let timer = null
+    const finish = (val) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      obs.disconnect()
+      if (signal) signal.removeEventListener('abort', onAbort)
+      resolve(val)
+    }
+    const onAbort = () => finish(false)
+    const obs = new MutationObserver(() => { if (isDone()) finish(true) })
     obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'class', 'style'] })
-    setTimeout(() => { obs.disconnect(); resolve(false) }, timeout)
+    timer = setTimeout(() => finish(false), timeout)
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -288,6 +300,20 @@ export async function confirmCoverDialog(onLog) {
       await sleep(500)
       return
     }
+    // 「封面未修改」拦截处理：出现 未修改 提示时点「确认同步」，防止盲点多轮后卡死中止
+    if ((document.body.innerText || '').includes('未修改')) {
+      const syncBtn = findButtonInScope('确认同步', document)
+      if (syncBtn) {
+        onLog('检测到「封面未修改」确认提示，点击「确认同步」完成封面')
+        dispatchClickSequence(syncBtn)
+        const closedAfterSync = await waitFor(isCoverDialogClosed, 5000, 250)
+        if (closedAfterSync) {
+          onLog('封面弹窗已关闭')
+          await sleep(500)
+          return
+        }
+      }
+    }
   }
   throw new Error('封面「完成」按钮点击后弹窗未关闭（已中止该视频，请手动设置封面）')
 }
@@ -295,7 +321,7 @@ export async function confirmCoverDialog(onLog) {
 /**
  * Step 6: 设置封面（所有视频统一走「视频截帧」封面）
  */
-export async function stepSetCover(file, onLog) {
+export async function stepSetCover(file, onLog, opts = {}) {
   onLog('设置封面...')
 
   // ---- 1. 找到封面上传入口按钮 ----
@@ -342,9 +368,18 @@ export async function stepSetCover(file, onLog) {
     const check = () => findCoverDialog()
     const existing = check()
     if (existing) return resolve(existing)
-    const obs = new MutationObserver(() => { const d = check(); if (d) { obs.disconnect(); resolve(d) } })
+    let settled = false
+    let timer = null
+    const finish = (val) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      obs.disconnect()
+      resolve(val)
+    }
+    const obs = new MutationObserver(() => { const d = check(); if (d) finish(d) })
     obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
-    setTimeout(() => { obs.disconnect(); resolve(null) }, timeout)
+    timer = setTimeout(() => finish(null), timeout)
   })
 
   let dialog = await waitForDialog(TIMEOUTS.coverDialogFirst)
@@ -378,13 +413,14 @@ export async function stepSetCover(file, onLog) {
   // ---- 4. 截帧（WebCodecs 优先：页面黑屏/最小化时也能解码；失败回退 video 元素方案） ----
   let frameBlob
   try {
-    frameBlob = await captureFrameSmart(file, onLog)
-    onLog('视频截帧成功')
+    frameBlob = await captureFrameSmart(file, onLog, '4:3')
+    onLog('视频截帧成功（4:3）')
   } catch (err) {
-    // 截帧失败：若页面此时不可见（中途黑屏），降级用系统封面；可见则中止
-    if (document.hidden) {
-      onLog(`⚠️ 截帧失败且页面不可见（${err.message}），改用系统封面`)
-      await useRecommendedCover(onLog)
+    // 页面不可见自动降级，或用户显式开启「截帧失败降级系统封面」时降级；降级失败会抛错，不静默提交无封面稿件
+    if (document.hidden || (opts && opts.allowSystemFallback)) {
+      onLog(`⚠️ 截帧失败（${err.message}），尝试改用系统推荐封面`)
+      const ok = await useRecommendedCover(onLog)
+      if (!ok) throw new Error('截帧失败且系统推荐封面降级也未成功，已中止该视频')
       return
     }
     throw new Error(`封面截帧失败: ${err.message}（已中止该视频，请手动设置封面）`)
@@ -398,14 +434,13 @@ export async function stepSetCover(file, onLog) {
   // 不再保证存在「拖拽图片」文案且与按钮同元素，故这里直接定位隐藏的 image file input。
   // 若按 accept 过滤找不到，则在封面弹窗作用域内兜底匹配任意 file input
   // （弹窗范围内只会存在封面图 input，主视频上传 input 在弹窗之外，不会误匹配）。
+  // 严格限制在封面弹窗作用域内查找 image input，排除贴纸/滤镜/工具栏输入框（杜绝封面写进贴纸工具）
   const findCoverInput = () => {
-    const allInputs = document.querySelectorAll('input[type="file"]')
-    const byAccept = Array.from(allInputs).find(inp =>
-      (inp.getAttribute('accept') || '').toLowerCase().includes('image'))
-    if (byAccept) return byAccept
     const root = findCoverDialog() || document
-    const inDialog = Array.from(root.querySelectorAll('input[type="file"]'))
-    return inDialog.length ? inDialog[0] : null
+    const allInputs = Array.from(root.querySelectorAll('input[type="file"]')).filter((inp) => !isToolbarInput(inp))
+    const byAccept = allInputs.find(inp => (inp.getAttribute('accept') || '').toLowerCase().includes('image'))
+    if (byAccept) return byAccept
+    return allInputs.length ? allInputs[0] : null
   }
 
   const coverInput = await waitFor(findCoverInput, 8000)
@@ -418,20 +453,38 @@ export async function stepSetCover(file, onLog) {
   setFileToInput(coverInput, coverFile)
   onLog('已设置封面文件，等待上传完成...')
 
-  // ---- 5b. 补齐另一个比例的封面 ----
-  // 2026-10 改版：封面要求同时配置「首页推荐 4:3」和「个人空间 16:9」两个比例，
-  // 各自对应一个隐藏的 image input。只注入第一个会漏掉另一个，
-  // 提交时 B站会报「请上传首页推荐4:3封面～」/「请上传个人空间16:9封面～」。
-  const imageInputsNow = () => Array.from(document.querySelectorAll('input[type="file"]'))
-    .filter((inp) => (inp.getAttribute('accept') || '').toLowerCase().includes('image'))
+  // ---- 5b. 补齐另一个比例的封面（弹窗内不同比例分别裁图，不再把同一张 4:3 图塞给所有 input） ----
+  const imageInputsNow = () => {
+    const root = findCoverDialog() || document
+    return Array.from(root.querySelectorAll('input[type="file"]'))
+      .filter((inp) => !isToolbarInput(inp) && (inp.getAttribute('accept') || '').toLowerCase().includes('image'))
+  }
+  const is169Input = (inp) => {
+    let node = inp
+    for (let up = 0; up < 8 && node; up++) {
+      const cls = (node.className || '').toString()
+      if (/16_9|16-9/.test(cls)) return true
+      const txt = (node.textContent || '').replace(/\s+/g, '')
+      if (txt.length < 60 && txt.includes('16:9')) return true
+      node = node.parentElement
+    }
+    return false
+  }
   const others = imageInputsNow().filter((inp) => inp !== coverInput)
   if (others.length) {
-    onLog(`检测到 ${others.length + 1} 个封面比例入口，补齐其余比例...`)
+    onLog(`检测到 ${others.length + 1} 个封面比例入口，按各自比例生成并注入...`)
+    let cover169File = coverFile
+    try {
+      const blob169 = await captureFrameSmart(file, onLog, '16:9')
+      cover169File = new File([blob169], 'cover-169.jpg', { type: 'image/jpeg' })
+    } catch (err) {
+      onLog(`提示: 16:9 独立裁图失败（${err.message}），暂以 4:3 图兜底并依赖未修改提示处理`)
+    }
     for (const inp of others) {
-      setFileToInput(inp, coverFile)
+      setFileToInput(inp, is169Input(inp) ? cover169File : coverFile)
       await sleep(300)
     }
-    onLog('两个比例的封面都已注入')
+    onLog('双比例封面注入完成')
   } else {
     onLog('提示: 只找到 1 个封面入口，若提交报缺 16:9 封面请手动补一张')
   }

@@ -4,13 +4,32 @@ import { SELECTORS, TEXT_KEYWORDS } from '../config.js'
 /** 文本归一化：去全部空白（B站按钮文案常带空格/换行，如「确 定」，需归一化后比较） */
 export const normalizeText = (s) => (s || '').replace(/\s+/g, '')
 
-/** 查找B站上传页面的文件输入框 */
+/** 判断 input 是否属于贴纸/滤镜/工具栏/侧边栏菜单等非主上传区（避免封面或视频写进贴纸 input） */
+export function isToolbarInput(el) {
+  if (!el) return true
+  if (el.closest && (el.closest('#bili-helper-panel') || el.closest('.cover-editor-head') && el.closest('[class*="tool"]'))) return true
+  let node = el
+  for (let depth = 0; node && node !== document.body && depth < 10; depth++) {
+    const cls = typeof node.className === 'string' ? node.className : ''
+    if (/(^|[\s_-])(tool|toolbar|sidebar|menu|tab|sticker)([\s_-]|$)/i.test(cls)) return true
+    const txt = (node.textContent || '').replace(/\s+/g, '')
+    if (txt.length < 40 && (txt.includes('贴纸') || txt.includes('滤镜') || txt.includes('模版'))) return true
+    node = node.parentElement
+  }
+  return false
+}
+
+/** 查找B站上传页面的主文件输入框：优先 .bcc-upload-wrapper，跳过贴纸/工具栏 input */
 export function findFileInput() {
+  const primary = document.querySelectorAll(SELECTORS.bccUploadWrapper)
+  for (const inp of primary) if (!isToolbarInput(inp)) return inp
   for (const sel of SELECTORS.fileInputSelectors) {
-    const el = document.querySelector(sel)
-    if (el) {
-      console.log('[B站投稿助手] 找到 file input:', sel)
-      return el
+    const list = document.querySelectorAll(sel)
+    for (const el of list) {
+      if (!isToolbarInput(el)) {
+        console.log('[B站投稿助手] 找到 file input:', sel)
+        return el
+      }
     }
   }
   return null
@@ -201,6 +220,8 @@ export function findCoverDialog() {
   //    向上取「最外层的 dialog/modal 类祖先」作为完整弹窗容器（含 header + body + footer）。
   //    不能用策略 2 的首个遮罩类祖先：中途带 cover/crop 类的内部小容器会先命中，
   //    返回的容器不含 footer，「完成」按钮查找必然落空（2026-08 批量投稿失败主因）
+  // 优先返回 DOM 中最后一个可见编辑器（新弹窗通常追加在旧残留弹窗之后，减少读到上一轮残留）
+  let lastVisibleEditorDialog = null
   for (const head of document.querySelectorAll(SELECTORS.coverEditorHead)) {
     if (isSelfPanel(head)) continue
     let node = head.parentElement
@@ -208,14 +229,18 @@ export function findCoverDialog() {
     while (node && node !== document.body) {
       if (node.id === 'bili-helper-panel') break
       const cls = (node.className || '').toString().toLowerCase()
-      if (cls.includes('dialog') || cls.includes('modal')) dialogRoot = node // 持续上溯，保留最外层
+      if (cls.includes('dialog') || cls.includes('modal')) dialogRoot = node
       node = node.parentElement
     }
     if (dialogRoot) {
       const style = window.getComputedStyle(dialogRoot)
-      if (style.display !== 'none' && style.visibility !== 'hidden') return dialogRoot
+      const rect = dialogRoot.getBoundingClientRect()
+      if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {
+        lastVisibleEditorDialog = dialogRoot
+      }
     }
   }
+  if (lastVisibleEditorDialog) return lastVisibleEditorDialog
 
   // 1. 已知选择器（兼容旧版）
   const known = document.querySelector(SELECTORS.coverDialogKnown.join(', '))

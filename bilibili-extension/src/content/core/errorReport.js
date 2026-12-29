@@ -1,6 +1,25 @@
 // core/errorReport.js - 错误自证：日志缓冲、步骤追踪、错误报告收集与格式化
 import { findButtonByText, findCoverDialog } from './find.js'
 import { SELECTORS, STORAGE_KEYS } from '../config.js'
+import { getStoredValue, setStoredValue, migrateLegacyLocalStorage } from './storage.js'
+
+/** 把日志追加到 <pre> 等文本节点并截断到最后 maxLines 行（防 DOM 文本无限增长导致卡顿） */
+export function appendLogLine(el, msg, maxLines = MAX_LOG_BUFFER) {
+  if (!el) return
+  const next = (el.textContent ? el.textContent + '\n' : '') + String(msg)
+  el.textContent = next.split('\n').slice(-maxLines).join('\n')
+  if (typeof el.scrollTop === 'number' && 'scrollHeight' in el) el.scrollTop = el.scrollHeight
+}
+
+/** URL 脱敏：去掉 query 与 hash，避免把 URL 参数写进持久化报告 */
+export function redactPageUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl)
+    return u.origin + u.pathname
+  } catch {
+    return ''
+  }
+}
 
 /** 日志缓冲：onLog 的所有输出同时累积于此，供错误包取尾部 */
 export const logBuffer = []
@@ -56,17 +75,25 @@ export function collectDomSnapshot() {
   return snap
 }
 
+// 写盘队列：并发 recordError 串行读写 chrome.storage.local，避免互相覆盖
+let reportWriteQueue = Promise.resolve()
+
+export async function loadErrorReports() {
+  await migrateLegacyLocalStorage([STORAGE_KEYS.errorReports, STORAGE_KEYS.visibility])
+  const list = await getStoredValue(STORAGE_KEYS.errorReports, [])
+  return Array.isArray(list) ? list : []
+}
+
 /**
- * 记录一次错误并自动保存到 localStorage（保留最近 5 份）。
- * @param {Error|string} err
- * @param {object} [extra] 附加上下文（如当前文件/批次）
+ * 记录一次错误并保存到 chrome.storage.local（扩展隔离存储，B站同源脚本读不到；保留最近 5 份）。
+ * 保持同步返回 report（调用方有的直接用返回值），落盘异步串行完成。
  */
 export function recordError(err, extra) {
   let dom = {}
   try { dom = collectDomSnapshot() } catch (e) { dom = { _error: String(e) } }
   const report = {
     time: new Date().toLocaleString(),
-    url: location.href,
+    url: redactPageUrl(typeof location !== 'undefined' ? location.href : ''),
     step: currentStep ? currentStep.name : 'unknown',
     error: err && err.message ? err.message : String(err),
     stack: err && err.stack ? err.stack.split('\n').slice(0, 5).join('\n') : '',
@@ -75,16 +102,14 @@ export function recordError(err, extra) {
     source: currentStep ? currentStep.source.slice(0, 4000) : '',
     extra: extra || {},
   }
-  try {
-    const key = STORAGE_KEYS.errorReports
-    const list = JSON.parse(localStorage.getItem(key) || '[]')
-    if (!Array.isArray(list)) throw new Error('bad data')
+  reportWriteQueue = reportWriteQueue.then(async () => {
+    const list = await loadErrorReports()
     list.push(report)
     while (list.length > 5) list.shift()
-    localStorage.setItem(key, JSON.stringify(list))
-  } catch (e) {
+    await setStoredValue(STORAGE_KEYS.errorReports, list)
+  }).catch((e) => {
     console.log('[B站投稿助手] 保存错误报告失败:', e)
-  }
+  })
   return report
 }
 

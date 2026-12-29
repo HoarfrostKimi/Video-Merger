@@ -24,6 +24,7 @@
   background: linear-gradient(135deg, #00a1d6, #00c0ff);
   border-radius: 8px 8px 0 0;
   color: #fff;
+  cursor: move;
 }
 
 .bili-helper-title {
@@ -179,6 +180,36 @@
 
 .bili-helper-setting-select:focus {
   border-color: #00a1d6;
+}
+
+.bili-helper-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #666;
+  margin-bottom: 8px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.bili-helper-stop-btn {
+  display: block;
+  width: 100%;
+  padding: 7px 0;
+  margin-top: 8px;
+  background: #fff;
+  color: #d4380d;
+  border: 1px solid #ffa39e;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bili-helper-stop-btn:disabled {
+  color: #999;
+  border-color: #ddd;
+  cursor: not-allowed;
 }
 
 #bili-helper-log-content {

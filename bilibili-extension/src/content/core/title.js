@@ -1,24 +1,33 @@
-// core/title.js - 标题解析纯函数（不依赖 DOM，可单测）
+// core/title.js - 标题解析纯函数（不依赖 DOM；与主进程 uploader.ts 的 parseTitle 由单测对齐防漂移）
 
-/** 从文件名提取核心标题（去掉日期与「合并版」后缀），用于页面定位等内部匹配 */
-export function cleanTitle(fileName) {
-  const name = fileName.replace(/\.mp4$/i, '')
-  const title = name
-    .replace(/^(?:\d{4}[-_]\d{2}[-_]\d{2})\s*[_\s]*/, '')  // 去前置日期（分隔符可选）
-    .replace(/(?:\s*_*\s*合并版)+$/g, '')                   // 去合并版后缀（先剥，避免残留日期被后置规则漏掉）
-    .replace(/(?:\s*_?\s*\d{4}[-_]\d{2}[-_]\d{2})$/, '')     // 去后置日期
-    .trim()
-  return title || name
+const VIDEO_EXT_RE = /\.(?:mp4|flv|mkv|avi|mov|webm|blv|m4s)$/i
+
+function limitTitle(text, max = 80) {
+  return Array.from(text || '').slice(0, max).join('')
 }
 
-/** 从文件名解析投稿标题：保留文件名中的日期（如有）并前置，不加时间 */
+/** 从文件名提取核心标题（去扩展名、前后日期、合并版与尾部 _HHMMSS 场次时间），上限 80 字 */
+export function cleanTitle(fileName) {
+  const name = String(fileName || '').replace(VIDEO_EXT_RE, '')
+  let title = name.replace(/^(?:\d{4}[-_]\d{2}[-_]\d{2})\s*[_\s]*/, '').trim()
+  for (let round = 0; round < 4; round++) {
+    const before = title
+    title = title
+      .replace(/(?:\s*_*\s*合并版)+$/g, '')
+      .replace(/\s*_\s*\d{6}$/, '')
+      .replace(/\s*_?\s*\d{4}[-_]\d{2}[-_]\d{2}$/, '')
+      .replace(/[\s_]+$/g, '')
+      .trim()
+    if (title === before) break
+  }
+  return limitTitle(title || name)
+}
+
+/** 从文件名解析投稿标题：保留文件名里的日期并前置，最长 80 字 */
 export function parseTitle(fileName) {
-  const name = fileName.replace(/\.mp4$/i, '')
+  const name = String(fileName || '').replace(VIDEO_EXT_RE, '')
   const dateMatch = name.match(/(\d{4})[-_](\d{2})[-_](\d{2})/)
   const title = cleanTitle(fileName)
-  // title === name 表示未提取出独立标题（如文件名就是「日期_合并版」），此时不拼重复日期
-  if (dateMatch && title !== name) {
-    return `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]} ${title}`
-  }
-  return title
+  const raw = dateMatch && title !== name ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]} ${title}` : title
+  return limitTitle(raw)
 }
