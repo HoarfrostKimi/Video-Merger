@@ -1,8 +1,29 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { isAllowedHttpUrl } from '../src/main/httpUtils'
 import { isSafeMp4FileName, isPathEqualOrUnderBases, isPathUnderBases } from '../src/main/pathUtils'
+
+const preloadHoisted = vi.hoisted(() => ({
+  exposed: {} as Record<string, any>,
+  listeners: {} as Record<string, Function[]>,
+}))
+
+vi.mock('electron', () => ({
+  contextBridge: {
+    exposeInMainWorld: (key: string, value: any) => { preloadHoisted.exposed[key] = value },
+  },
+  ipcRenderer: {
+    invoke: async () => ({}),
+    on: (channel: string, cb: Function) => {
+      preloadHoisted.listeners[channel] = preloadHoisted.listeners[channel] || []
+      preloadHoisted.listeners[channel].push(cb)
+    },
+    removeListener: () => {},
+  },
+}))
+
+import '../src/preload/index'
 
 describe('安全边界辅助函数', () => {
   it('isAllowedHttpUrl 只允许 http/https，拒绝 file/javascript/自定义协议/畸形串', () => {
@@ -38,26 +59,34 @@ describe('安全边界辅助函数', () => {
   })
 })
 
-describe('Preload 暴露面合同（防回归）', () => {
-  // 去掉行注释，避免断言命中注释里的说明文字
-  const preloadSrc = readFileSync(resolve(__dirname, '../src/preload/index.ts'), 'utf-8').replace(/\/\/.*$/gm, '')
+describe('Preload 暴露面合同（真实加载模块检查）', () => {
+  const api = preloadHoisted.exposed.api
 
-  it('不再暴露 electronAPI / window.electron / 非隔离回退分支', () => {
-    expect(preloadSrc).not.toContain('@electron-toolkit/preload')
-    expect(preloadSrc).not.toContain('electronAPI')
-    expect(preloadSrc).not.toContain('exposeInMainWorld(\'electron\'')
-    expect(preloadSrc).not.toContain('window.electron')
+  it('只暴露受控 window.api，不再暴露 electronAPI / window.electron', () => {
+    expect(Object.keys(preloadHoisted.exposed)).toEqual(['api'])
+    expect(api).toBeTypeOf('object')
   })
 
-  it('onConfigUpdated / onFilesChanged 不透传原始事件参数', () => {
-    expect(preloadSrc).not.toContain("ipcRenderer.on('config:updated', callback)")
-    expect(preloadSrc).not.toContain("ipcRenderer.on('files:changed', callback)")
-    expect(preloadSrc).toContain("ipcRenderer.on('config:updated', listener)")
-    expect(preloadSrc).toContain("ipcRenderer.on('files:changed', listener)")
+  it('onConfigUpdated / onFilesChanged 运行时不透传原始事件参数', () => {
+    const cb1 = vi.fn()
+    api.onConfigUpdated(cb1)
+    const l1 = preloadHoisted.listeners['config:updated'].slice(-1)[0]
+    l1({ sender: { send: () => {} } }, 'payload')
+    expect(cb1).toHaveBeenCalledTimes(1)
+    expect(cb1.mock.calls[0]).toEqual([])
+
+    const cb2 = vi.fn()
+    api.onFilesChanged(cb2)
+    const l2 = preloadHoisted.listeners['files:changed'].slice(-1)[0]
+    l2({ sender: {} })
+    expect(cb2.mock.calls[0]).toEqual([])
   })
 
-  it('渲染进程未使用的 deleteMergedFile / deleteSegments 桥已移除', () => {
-    expect(preloadSrc).not.toContain('deleteMergedFile')
-    expect(preloadSrc).not.toContain('deleteSegments')
+  it('渲染进程未使用的高危/冗余桥已移除，依赖里不含 @electron-toolkit/preload', () => {
+    expect('deleteMergedFile' in api).toBe(false)
+    expect('deleteSegments' in api).toBe(false)
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, '../package.json'), 'utf-8'))
+    expect(pkg.devDependencies['@electron-toolkit/preload']).toBeUndefined()
+    expect(pkg.dependencies?.['@electron-toolkit/preload']).toBeUndefined()
   })
 })

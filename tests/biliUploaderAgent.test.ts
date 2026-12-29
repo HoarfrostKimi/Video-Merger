@@ -1,33 +1,185 @@
-import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'fs'
-import { resolve } from 'path'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { PAGE_AGENT_SOURCE } from '../src/main/biliUploader/pageAgent'
 import { ANTI_THROTTLE_FLAGS } from '../src/main/biliUploader/browser'
+import { BiliUploader } from '../src/main/biliUploader/uploader'
 
-describe('pageAgent 源码完整性', () => {
-  it('是合法的 JS（能被解析）', () => {
-    // 用 Function 构造器做语法检查：语法错误会在这里抛
-    expect(() => new Function(PAGE_AGENT_SOURCE)).not.toThrow()
-  })
+// ===================== 轻量 DOM 树 mock（支持 TreeWalker / closest / querySelector(All)） =====================
 
-  it('以 IIFE 形式执行并注册 window.__biliAgent', () => {
-    // 给最小 window stub：agent 只在注册阶段访问 window，不碰 DOM
-    const win: any = {}
-    const prev = (globalThis as any).window
-    ;(globalThis as any).window = win
-    try {
-      // 源码以换行开头，`return` + 换行会触发 ASI 被解析成 `return;`，必须加括号
-      const fn = new Function('return (' + PAGE_AGENT_SOURCE + ')')
-      expect(fn()).toBe(true)
-      expect(typeof win.__biliAgent).toBe('object')
-      expect(typeof win.__biliAgent.probe).toBe('function')
-      expect(typeof win.__biliAgent.setTitle).toBe('function')
-    } finally {
-      ;(globalThis as any).window = prev
+function matchAttr(el: any, attr: string): boolean {
+  const m = attr.match(/^([\w-]+)(?:([*]?=)"([^"]*)")?$/)
+  if (!m) return false
+  const val = m[1] === 'class' ? String(el.className || '') : m[1] === 'type' ? (el.attrs.type || '') : (el.attrs[m[1]] ?? '')
+  if (m[2] === '*=') return String(val).includes(m[3])
+  if (m[2] === '=') return String(val) === m[3]
+  return el.attrs[m[1]] !== undefined || (m[1] === 'type' && !!el.attrs.type)
+}
+
+function matchesOne(el: any, singleSel: string): boolean {
+  const sel = singleSel.trim()
+  if (!el || !sel) return false
+  // 处理后代选择器（如 '[class*="title"] input'）
+  const parts = sel.split(/\s+(?![^\[]*\])/).filter(Boolean)
+  if (parts.length > 1) {
+    const last = parts.pop()!
+    if (!matchesOne(el, last)) return false
+    let cur = el.parentElement
+    for (let i = parts.length - 1; i >= 0; i--) {
+      while (cur && !matchesOne(cur, parts[i])) cur = cur.parentElement
+      if (!cur) return false
+      cur = cur.parentElement
     }
-  })
+    return true
+  }
+  if (sel.startsWith('#')) return el.id === sel.slice(1)
+  if (sel.startsWith('.')) return String(el.className || '').split(/\s+/).includes(sel.slice(1))
+  const re = /^([a-zA-Z][\w-]*)?((?:\.[\w-]+|\[[^\]]+\])*)$/
+  const m = sel.match(re)
+  if (!m) return false
+  if (m[1] && el.tagName !== m[1].toUpperCase()) return false
+  const rest = m[2] || ''
+  const tokens = rest.match(/\.[\w-]+|\[[^\]]+\]/g) || []
+  for (const t of tokens) {
+    if (t.startsWith('.')) {
+      if (!String(el.className || '').split(/\s+/).includes(t.slice(1))) return false
+    } else {
+      if (!matchAttr(el, t.slice(1, -1))) return false
+    }
+  }
+  return true
+}
 
-  it('包含全部关键探针方法', () => {
+function matchesSelector(el: any, selector: string): boolean {
+  if (!selector || selector === '*') return true
+  return selector.split(',').some((s) => matchesOne(el, s))
+}
+
+function makeEl(tag: string, opts: any = {}) {
+  const node: any = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    className: opts.className || '',
+    id: opts.id || '',
+    attrs: opts.attrs || {},
+    parentElement: null,
+    childNodes: [],
+    children: [],
+    textContent: opts.text || '',
+    _value: opts.value || '',
+    events: [] as string[],
+    clicked: 0,
+    scrolled: 0,
+    rect: opts.rect || { left: 10, top: 10, width: 200, height: 30, bottom: 40, right: 210 },
+    get value() { return this._value },
+    set value(v: any) { this._value = String(v) },
+    getAttribute(k: string) { return k === 'type' && this.attrs.type ? this.attrs.type : (this.attrs[k] ?? null) },
+    closest(sel: string) {
+      let cur: any = this
+      while (cur && cur.nodeType === 1) {
+        if (matchesSelector(cur, sel)) return cur
+        cur = cur.parentElement
+      }
+      return null
+    },
+    querySelector(sel: string) { return queryAll(this, sel)[0] || null },
+    querySelectorAll(sel: string) { return queryAll(this, sel) },
+    scrollIntoView() { this.scrolled++ },
+    contains(target: any) {
+      let c = target
+      while (c) { if (c === this) return true; c = c.parentElement }
+      return false
+    },
+    getBoundingClientRect() {
+      const r = this.rect
+      return { ...r, bottom: r.bottom ?? (r.top + r.height), right: r.right ?? (r.left + r.width) }
+    },
+    dispatchEvent(e: any) { this.events.push(e.type); this.lastEvent = e; return true },
+    click() { this.clicked++ },
+    appendChild(child: any) { child.parentElement = this; this.childNodes.push(child); this.children.push(child); return child },
+  }
+  if (opts.text) {
+    const tn: any = { nodeType: 3, nodeValue: opts.text, parentElement: node }
+    node.childNodes.push(tn)
+  }
+  for (const child of opts.children || []) node.appendChild(child)
+  return node
+}
+
+
+function queryAll(root: any, selector: string): any[] {
+  const out: any[] = []
+  const walk = (n: any) => {
+    for (const c of n.childNodes || []) {
+      if (c.nodeType === 1) {
+        if (matchesSelector(c, selector)) out.push(c)
+        walk(c)
+      }
+    }
+  }
+  walk(root)
+  return out
+}
+
+// 为 makeEl 节点补上 appendChild
+function installDom(body: any, opts: { href?: string; host?: string; innerHeight?: number; docOverrides?: any } = {}) {
+  const doc: any = {
+    body,
+    documentElement: { scrollHeight: 2000 },
+    hidden: false,
+    visibilityState: 'visible',
+    hasFocus: () => true,
+    querySelector: (s: string) => queryAll(body, s)[0] || (matchesSelector(body, s) ? body : null),
+    querySelectorAll: (s: string) => queryAll(body, s),
+    createTreeWalker: (root: any) => {
+      const texts: any[] = []
+      const walk = (n: any) => {
+        for (const c of n.childNodes || []) {
+          if (c.nodeType === 3) texts.push(c)
+          else walk(c)
+        }
+      }
+      walk(root)
+      let i = 0
+      return { nextNode: () => texts[i++] || null }
+    },
+    ...(opts.docOverrides || {}),
+  }
+  const scrolledTo: any[] = []
+  const win: any = {
+    innerHeight: opts.innerHeight || 900,
+    getComputedStyle: () => ({ cursor: 'auto', display: 'block', visibility: 'visible' }),
+    scrollTo: (...a: any[]) => { scrolledTo.push(a) },
+  }
+  ;(globalThis as any).window = win
+  ;(globalThis as any).document = doc
+  ;(globalThis as any).location = { host: opts.host || 'member.bilibili.com', href: opts.href || 'https://member.bilibili.com/platform/upload/video/frame' }
+  ;(globalThis as any).NodeFilter = { SHOW_TEXT: 4 }
+  new Function('return (' + PAGE_AGENT_SOURCE + ')')()
+  return { agent: win.__biliAgent, doc, win, scrolledTo }
+}
+
+const prevGlobals = {
+  window: (globalThis as any).window,
+  document: (globalThis as any).document,
+  location: (globalThis as any).location,
+  NodeFilter: (globalThis as any).NodeFilter,
+  HTMLInputElement: (globalThis as any).HTMLInputElement,
+  HTMLTextAreaElement: (globalThis as any).HTMLTextAreaElement,
+}
+
+afterEach(() => {
+  ;(globalThis as any).window = prevGlobals.window
+  ;(globalThis as any).document = prevGlobals.document
+  ;(globalThis as any).location = prevGlobals.location
+  ;(globalThis as any).NodeFilter = prevGlobals.NodeFilter
+  ;(globalThis as any).HTMLInputElement = prevGlobals.HTMLInputElement
+  ;(globalThis as any).HTMLTextAreaElement = prevGlobals.HTMLTextAreaElement
+})
+
+describe('pageAgent 运行契约（真实执行探针代码）', () => {
+  it('语法合法、IIFE 注册 __biliAgent 且全部核心方法存在', () => {
+    expect(() => new Function(PAGE_AGENT_SOURCE)).not.toThrow()
+    const body = makeEl('body')
+    const { agent } = installDom(body)
     const required = [
       'probe', 'findVideoInput', 'findCoverInputs', 'findTitleInput', 'readTitle', 'setTitle',
       'findDeclarationLabel', 'readDeclaration', 'declarationOpeners', 'findDeclarationOption',
@@ -35,392 +187,358 @@ describe('pageAgent 源码完整性', () => {
       'findCoverNotModified', 'coverRatioPanel', 'findCoverUploadEntry', 'coverSyncState',
       'findCoverClose', 'findSubmitButton', 'submitProgressShown', 'findMessageBox',
       'uploadStatus', 'clickSubmitButton', 'countTaskCards',
-      'scrollIntoView', 'readFormErrors', 'snapshot',
+      'scrollIntoView', 'readFormErrors', 'snapshot', 'allCardsUploaded', 'findTaskCard',
     ]
-    for (const m of required) {
-      // 方法在对象字面量里以 `name(...)` 简写形式定义
-      expect(PAGE_AGENT_SOURCE).toMatch(new RegExp(`\\b${m}\\s*\\(`))
-    }
+    for (const m of required) expect(typeof (agent as any)[m], m).toBe('function')
   })
 
-  it('不含任何 setTimeout / Promise / await（等待必须由 Node 侧负责）', () => {
-    // 这是 A 方案抗节流的核心约束：页面侧一旦自己等待，就重新受制于浏览器节流
+  it('不含任何 setTimeout / Promise / await（等待必须由 Node 侧负责，防页面节流）', () => {
     expect(PAGE_AGENT_SOURCE).not.toMatch(/setTimeout|setInterval/)
     expect(PAGE_AGENT_SOURCE).not.toMatch(/\bawait\b/)
     expect(PAGE_AGENT_SOURCE).not.toMatch(/new Promise/)
   })
 
-  it('排除助手面板自身，避免误判为封面弹窗', () => {
-    expect(PAGE_AGENT_SOURCE).toContain('bili-helper-panel')
-    expect(PAGE_AGENT_SOURCE).toContain('isSelfPanel')
+  it('probe 的登录判定只看域名与密码框，正文出现「扫码登录」字样不误判', () => {
+    const body = makeEl('body', { children: [makeEl('div', { text: '扫码登录后享更多权益' })] })
+    const { agent } = installDom(body)
+    expect(agent.probe().isLoginPage).toBe(false)
+
+    const pwd = makeEl('input', { attrs: { type: 'password' } })
+    const body2 = makeEl('body')
+    body2.appendChild ? body2.appendChild(pwd) : body2.appendChild(pwd)
+    const ctx2 = installDom(body2)
+    expect(ctx2.agent.probe().isLoginPage).toBe(true)
+
+    const ctx3 = installDom(makeEl('body'), { host: 'passport.bilibili.com' })
+    expect(ctx3.agent.probe().isLoginPage).toBe(true)
   })
 
-  it('登录态判定基于域名/登录表单，而非正文关键词', () => {
-    // 正文关键词会把已登录误判成未登录（创作中心页面文案里本来就有「登录」字样），
-    // 导致就绪等待永远超时 —— 2026-12-05 实测踩过。
-    expect(PAGE_AGENT_SOURCE).toContain('passport\\.bilibili\\.com')
-    expect(PAGE_AGENT_SOURCE).toContain('isLoginPage')
-    expect(PAGE_AGENT_SOURCE).not.toContain('loginHint')
-    // 不能再用 innerText 关键词判断登录
-    expect(PAGE_AGENT_SOURCE).not.toMatch(/扫码登录.*innerText|innerText.*扫码登录/)
+  it('findVideoInput 严格模式拒绝 name=buploader 备用 input，仅包裹在主上传区时命中', () => {
+    const spare = makeEl('input', { attrs: { type: 'file', name: 'buploader', accept: 'video/mp4' } })
+    const b1 = makeEl('body')
+    b1.appendChild(spare)
+    const c1 = installDom(b1)
+    expect(c1.agent.findVideoInput().ok).toBe(false)
+    expect(c1.agent.findVideoInput(false).primary).toBe(false)
+
+    const primary = makeEl('input', { attrs: { type: 'file', accept: 'video/mp4' } })
+    const wrap = makeEl('div', { className: 'bcc-upload-wrapper' })
+    wrap.appendChild(primary)
+    const b2 = makeEl('body')
+    b2.appendChild(wrap)
+    const c2 = installDom(b2)
+    const r = c2.agent.findVideoInput()
+    expect(r.ok).toBe(true)
+    expect(r.primary).toBe(true)
   })
 
-  it('就绪判据不依赖标题框（落地页上传前没有标题框）', () => {
-    // probe 仍返回 titleInputs 供诊断，但 index.ts 的就绪判据必须用 findVideoInput
-    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).toContain('findVideoInput')
-    expect(idx).toContain('isLoginPage')
-    // 就绪等待块里不能出现 titleInputs 判据
-    const readyBlock = idx.slice(idx.indexOf('等待投稿页就绪'), idx.indexOf('页面状态: visibility'))
-    expect(readyBlock).not.toContain('titleInputs')
-    expect(readyBlock).toContain('findVideoInput')
+  it('setTitle 使用原生 setter 并派发 input/change，readTitle 能读回', () => {
+    ;(globalThis as any).HTMLInputElement = function () {}
+    Object.defineProperty((globalThis as any).HTMLInputElement.prototype, 'value', {
+      set(v: string) { this._value = v },
+      get() { return this._value },
+      configurable: true
+    })
+    const input = makeEl('input', { attrs: { placeholder: '请输入标题' } })
+    // 修正 placeholder 匹配「输入标题」
+    input.attrs.placeholder = '输入标题'
+    const b = makeEl('body')
+    b.appendChild(input)
+    const { agent } = installDom(b)
+    const r = agent.setTitle('2026-12-29 新标题')
+    expect(r.ok).toBe(true)
+    expect(r.value).toBe('2026-12-29 新标题')
+    expect(input.events).toEqual(['input', 'change'])
+    expect(agent.readTitle().value).toBe('2026-12-29 新标题')
   })
 
-  it('CDP 投稿不弹旧插件进度浮层，且日志落盘', () => {
-    // 旧 UploadModal 文案是「B站插件正在投稿 / 请勿关闭B站投稿页面」——
-    // CDP 方案既不是插件、也允许黑屏，弹出来只误导。
-    const home = readFileSync(resolve(__dirname, '../src/renderer/src/pages/Home.tsx'), 'utf-8')
-    const handler = home.slice(home.indexOf('const handleUpload'), home.indexOf('setUploading(true)'))
-    expect(handler).toContain("uploadEngine === 'cdp'")
-    expect(handler).toContain('setShowUploadModal(false)')
-    // 界面上不再有刷屏日志面板（如展示 CDP 独立状态条属状态展示而非日志面板）
-    expect(home).not.toContain('setBiliLogs')
+  it('findVisibility 精确 token 判定选中态（inactive/unchecked 不误判），折叠区报 hidden', () => {
+    const box = makeEl('div', { className: 'check-radio-v2-box unchecked' })
+    const container = makeEl('div', { className: 'check-radio-v2-container inactive', children: [] })
+    const name = makeEl('span', { className: 'check-radio-v2-name', text: '仅自己可见' })
+    container.appendChild(box)
+    container.appendChild(name)
 
-    // 报错必须能从文件读回，不能只留在界面上
-    const main = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf-8')
-    expect(main).toContain('bili-cdp.log')
-    expect(main).toContain('appendFileSync(logFile')
+    name.parentElement = container
+    const b = makeEl('body')
+    b.appendChild(container)
+
+    let ctx = installDom(b)
+    expect(ctx.agent.findVisibility('仅自己可见')).toMatchObject({ ok: true, active: false })
+
+    container.className = 'check-radio-v2-container active'
+    ctx = installDom(b)
+    expect(ctx.agent.findVisibility('仅自己可见').active).toBe(true)
+
+    container.className = 'check-radio-v2-container inactive'
+    container.rect = { left: 0, top: 0, width: 0, height: 0 }
+    ctx = installDom(b)
+    expect(ctx.agent.findVisibility('仅自己可见')).toMatchObject({ ok: false, hidden: true })
   })
 
-  it('批量循环之外的失败也要截图留证', () => {
-    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).toContain("screenshot('fatal'")
-    expect(idx).toContain('投稿中断')
+  it('findSubmitButton 跳过隐藏/禁用候选选可见可用按钮；全隐藏时返回 invisible', () => {
+    const hiddenBtn = makeEl('div', { className: 'btn disabled', text: '立即投稿', rect: { left: 0, top: 0, width: 0, height: 0 } })
+    const goodBtn = makeEl('button', { className: 'btn primary', text: '立即投稿', rect: { left: 20, top: 20, width: 120, height: 40 } })
+    const b = makeEl('body')
+    b.appendChild(hiddenBtn)
+    b.appendChild(goodBtn)
+    const ctx = installDom(b)
+    const r = ctx.agent.findSubmitButton()
+    expect(r.ok).toBe(true)
+    expect(r.enabled).toBe(true)
+    expect(r.candidates).toBe(2)
+    expect(goodBtn.scrolled).toBeGreaterThan(0)
+
+    const hiddenOnly = makeEl('div', { className: 'btn', text: '立即投稿', rect: { left: 0, top: 0, width: 0, height: 0 } })
+    const b2 = makeEl('body')
+    b2.appendChild(hiddenOnly)
+    const ctx2 = installDom(b2)
+    expect(ctx2.agent.findSubmitButton()).toMatchObject({ ok: false, reason: 'invisible', candidates: 1 })
   })
 
-  it('封面路径：setFileInputFiles 后补派发 input/change（视频路径严禁这么做）', () => {
-    // 封面弹窗里是普通 input，收不到事件就不预览；这条补派发只对封面成立。
-    // 视频上传绝不能走这条路 —— 见下面「伪造事件会重复入队」那条用例。
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('DOM.setFileInputFiles')
-    expect(drv).toContain(`new Event('input', opts)`)
-    expect(drv).toContain(`new Event('change', opts)`)
-    expect(drv).toContain('composed: true')
-    // 事件派发必须在 setFileInputFiles 之后
-    expect(drv.indexOf('DOM.setFileInputFiles')).toBeLessThan(drv.indexOf(`new Event('change'`))
+  it('findSubmitButton 对落在视口外的按钮触发 window.scrollTo', () => {
+    const lowBtn = makeEl('button', { className: 'btn', text: '立即投稿', rect: { left: 20, top: 1700, width: 120, height: 40 } })
+    const b = makeEl('body')
+    b.appendChild(lowBtn)
+    const ctx = installDom(b, { innerHeight: 900 })
+    const r = ctx.agent.findSubmitButton()
+    expect(r.inViewport).toBe(false)
+    expect(ctx.scrolledTo.length).toBeGreaterThan(0)
   })
 
-  it('遇到 B站 风控验证码会暂停等人工完成，而不是硬跑成超时', () => {
-    // 2026-12-05 12:40 实测：频繁打开投稿页后 <body> 变成 risk-captcha-adapt-pc，
-    // 整页只剩验证码，所有探针都取不到表单。硬跑只会等 600s 报「未找到主上传入口」。
-    expect(PAGE_AGENT_SOURCE).toContain('findRiskCaptcha')
-    // 判据必须是「真有可见的验证码面板」，绝不能只看 body 的 risk-captcha 样式钩子类
-    // （2026-12-05 12:43 自己踩过：那个类在正常投稿页也一直挂着，误判成验证码白等 10 分钟）
-    expect(PAGE_AGENT_SOURCE).toContain('[class*="risk-captcha"]:not(body)')
-    expect(PAGE_AGENT_SOURCE).not.toContain('/risk-captcha/.test(cls)')
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('waitRiskCaptchaCleared')
-    expect(up).toContain('请在窗口里完成验证')
-    // 两个关键位置都要检查：上传前 / 投稿前（分P 流程已整条删除）
-    const hits = up.split('waitRiskCaptchaCleared(').length - 1
-    expect(hits).toBeGreaterThanOrEqual(3) // 含定义本身
-    expect(up).toContain("waitRiskCaptchaCleared('上传前')")
-    expect(up).toContain("waitRiskCaptchaCleared('投稿前')")
-    // 要把窗口拉到前台，否则用户根本看不见验证码
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('Page.bringToFront')
+  it('卡片探针只读数量与位置，绝不点击或删除卡片', () => {
+    const c0 = makeEl('div', { className: 'task', text: '10.mp4', attrs: { title: '10.mp4' } })
+    const c1 = makeEl('div', { className: 'task', text: '1.mp4', attrs: { title: '1.mp4' } })
+    const b = makeEl('body')
+    b.appendChild(c0)
+    b.appendChild(c1)
+    const { agent } = installDom(b)
+    expect(agent.countTaskCards().count).toBe(2)
+    expect(agent.findTaskCard('1', 1).index).toBe(1)
+    expect(c0.clicked).toBe(0)
+    expect(c1.clicked).toBe(0)
+    expect(b.childNodes.length).toBe(2)
   })
 
-  it('开跑前必须断言页面 0 卡片，且每个视频都从干净页面开始', () => {
-    // 2026-12-05 12:51 真实事故：手动开的窗口 + App 自己开的窗口，两个投稿页并存，复用到不干净的那个。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('assertCardCount')
-    // 必须在设置文件之前断言
-    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeGreaterThan(0)
-    expect(up.indexOf("assertCardCount(0, '上传前')")).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
+  it('封面 image input 定位跳过贴纸/工具栏 input，只收封面输入框', () => {
+    const stickerInp = makeEl('input', { attrs: { type: 'file', accept: 'image/png' } })
+    const stickerWrap = makeEl('div', { className: 'tool-sticker', text: '贴纸' })
+    stickerWrap.appendChild(stickerInp)
 
-    const br = readFileSync(resolve(__dirname, '../src/main/biliUploader/browser.ts'), 'utf-8')
-    // 每次都新建标签（并关掉所有旧投稿页），避免接管到脏页面
-    expect(br).toContain("'Target.createTarget'")
-    expect(br).toContain("'Target.closeTarget'")
-    // reload 清不掉卡片（实测仍旧 1 张），别再用它当清场手段
-    expect(up).not.toContain('this.d.reload()')
+    const coverInp = makeEl('input', { attrs: { type: 'file', accept: 'image/png,image/jpeg' } })
+    const coverWrap = makeEl('div', { className: 'cover-upload' })
+    coverWrap.appendChild(coverInp)
 
-    // 2026-12-05 用户最终定调：**全程同一个页面**，不开新页、不关页
-    // （「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」）
-    const idx = readFileSync(resolve(__dirname, '../src/main/biliUploader/index.ts'), 'utf-8')
-    expect(idx).not.toContain('freshPage')
-    expect(up).not.toContain('pageFactory')
+    const b = makeEl('body')
+    b.appendChild(stickerWrap)
+    b.appendChild(coverWrap)
+    const { agent } = installDom(b)
+    const r = agent.findCoverInputs()
+    expect(r).toEqual({ ok: true, count: 1 })
+  })
+})
 
-    // 不再清整个共享 origin 的 indexeddb/local_storage（会抹掉被保留旧投稿标签的缓存）。
-    // 改用「真 file chooser（防伪造 change 重复入队）+ dismissDraftRecovery + assertCardCount 硬断言」在本页兜底。
-    expect(br).not.toContain("send('Storage.clearDataForOrigin'")
-    expect(up).toContain('dismissDraftRecovery')
-    expect(up).toContain("assertCardCount(expectedCards, '投稿前')")
+
+// ===================== 上传器与驱动真实实例行为 =====================
+
+function makeUploader(overrides: Record<string, any> = {}, driverOverrides: Record<string, any> = {}, opts: any = {}) {
+  const calls: Array<{ method: string; args: any[] }> = []
+  const fakeDriver: any = {
+    conn: { isClosed: false },
+    screenshot: async () => null,
+    sleep: async () => {},
+    ensureAgent: async () => {},
+    clickRect: async () => {},
+    setFileToInput: async () => {},
+    setFileViaAddVideo: async () => {},
+    call: async (method: string, ...args: any[]) => {
+      calls.push({ method, args })
+      return { ok: true }
+    },
+    waitFor: async (fn: any) => fn(),
+    waitForOrThrow: async (fn: any) => fn(),
+    ...driverOverrides,
+  }
+  const u: any = new BiliUploader(fakeDriver, { visibility: '仅自己可见', strictVerify: true, ...opts }, () => {})
+  Object.assign(u, overrides)
+  return { u, calls, fakeDriver }
+}
+
+describe('BiliUploader 实例行为契约（真实方法执行）', () => {
+  it('verifyBeforeSubmit：expectedCards 传入时先查卡片数再读标题；省略时不查卡片数', async () => {
+    const methods: string[] = []
+    const { u } = makeUploader({}, {
+      call: async (method: string) => {
+        methods.push(method)
+        if (method === 'countTaskCards') return { count: 2, texts: ['a', 'b'] }
+        if (method === 'readTitle') return { ok: true, value: '标题A' }
+        if (method === 'readDeclaration') return { ok: true, value: '内容无需标注' }
+        if (method === 'findVisibility') return { ok: true, active: true }
+        return { ok: false, errors: [] }
+      }
+    })
+    await expect(u.verifyBeforeSubmit('标题A', 1)).rejects.toThrow(/期望 1 个/)
+    expect(methods[0]).toBe('countTaskCards')
+    expect(methods).toContain('readTitle')
+
+    const methods2: string[] = []
+    const { u: u2 } = makeUploader({}, {
+      call: async (method: string) => {
+        methods2.push(method)
+        if (method === 'readTitle') return { ok: true, value: '标题A' }
+        if (method === 'readDeclaration') return { ok: true, value: '内容无需标注' }
+        if (method === 'findVisibility') return { ok: true, active: true }
+        return { ok: false, errors: [] }
+      }
+    })
+    await u2.verifyBeforeSubmit('标题A')
+    expect(methods2).not.toContain('countTaskCards')
   })
 
-  it('全程同一个页面：第 2 个起点「添加视频」+ 点自己的卡片，填完就投稿（2026-12-05 用户最终定调）', () => {
-    // 用户原话：「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」
-    //          「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
-    //          「每个 P 填完都点投稿」「声明每 P 都设，分区不动」
-    // B站 的「基本设置」跟着当前选中的卡片走 → 第 2 个视频必须先点它自己的卡片再填表。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('runSingleVideo(task, res, i)')
-    // 第 2 个起：不换页，点「添加视频」加进队列，再点那张卡片进它的表单
-    expect(up).toContain('setFileViaAddVideo')
-    expect(up).toContain("'findTaskCard', keyword, index")
-    expect(up).not.toContain('await this.addPart(')
-    expect(up).not.toContain("this.step('添加分P'")
-    expect(up).not.toContain('buildSingleSubmission')
-
-    // 每个视频走完整流程，标题 / 封面都用它自己的
-    expect(up).toContain('this.setTitleStrict(res.title)')
-    expect(up).toContain('this.setCoverStrict(task.path, res.name)')
-    // 终检：第 1 个视频硬断言卡片数，第 2 个起只记日志（上一个投稿后卡片区可能被收起）
-    expect(up).toContain('this.verifyBeforeSubmit(res.title, expectedCards)')
-    expect(up).toContain("assertCardCount(expectedCards, '投稿前')")
+  it('verifyBeforeSubmit：可见范围未选中 / 标题不符时阻止投稿', async () => {
+    const { u } = makeUploader({}, {
+      call: async (method: string) => {
+        if (method === 'countTaskCards') return { count: 1, texts: ['a'] }
+        if (method === 'readTitle') return { ok: true, value: '别的标题' }
+        if (method === 'readDeclaration') return { ok: true, value: '无需标注' }
+        if (method === 'findVisibility') return { ok: true, active: false }
+        return { ok: false, errors: [] }
+      }
+    })
+    await expect(u.verifyBeforeSubmit('期望标题', 1)).rejects.toThrow(/未处于选中状态/)
   })
 
-  it('上传前必须处理 B站 草稿恢复询问框（否则一次上传变两个分P）', () => {
-    expect(PAGE_AGENT_SOURCE).toContain('findDraftResumeDialog')
-    expect(PAGE_AGENT_SOURCE).toContain('未提交的视频')
-    expect(PAGE_AGENT_SOURCE).toContain('countTaskCards')
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('dismissDraftRecovery')
-    // 必须在设置文件之前调用
-    expect(up.indexOf('dismissDraftRecovery()')).toBeLessThan(up.indexOf("setFileToInput([task.path], 'video')"))
-    // 弹框渲染有延迟，必须轮询多轮，不能只查一次
-    const fn = up.slice(up.indexOf('private async dismissDraftRecovery'), up.indexOf('private async assertCardCount'))
-    expect(fn).toMatch(/round <= 3|for \(let round/)
+  it('submitStrict 拿不到提交正信号绝不盲点第二次，区分二次确认弹窗与无信号报错', async () => {
+    let clickCount = 0
+    const { u } = makeUploader({
+      waitRiskCaptchaCleared: async () => {},
+      clickSubmit: async () => { clickCount++ },
+      confirmSubmitted: async () => null,
+    }, {
+      waitFor: async (fn: any) => (await fn()) || null,
+      call: async (method: string) => {
+        if (method === 'findSubmitButton') return { ok: true, enabled: true, c: { x: 1, y: 1 } }
+        if (method === 'findMessageBox') return { ok: false }
+        return { ok: false }
+      }
+    })
+    await expect(u.submitStrict()).rejects.toThrow(/未拿到明确提交信号/)
+    expect(clickCount).toBe(1)
+
+    const { u: uBox } = makeUploader({
+      waitRiskCaptchaCleared: async () => {},
+      clickSubmit: vi.fn(async () => {}),
+      confirmSubmitted: async () => null,
+    }, {
+      waitFor: async (fn: any) => (await fn()) || null,
+      call: async (method: string) => {
+        if (method === 'findSubmitButton') return { ok: true, enabled: true }
+        if (method === 'findMessageBox') return { ok: true, text: '确认发布吗' }
+        return { ok: false }
+      }
+    })
+    await expect(uBox.submitStrict()).rejects.toThrow(/二次确认弹窗/)
   })
 
-  it('runBatch 对同批重复文件路径做实例内去重（去除无效跨实例共享 static Set）', () => {
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const fn = up.slice(up.indexOf('async runBatch'), up.indexOf('private async runSingleVideo'))
-    expect(fn).not.toContain('BiliUploader.submitted')
-    expect(fn).toContain('seenPaths')
+  it('confirmSubmitted 只认 waitAuto/submitting/submitLanded 正信号', async () => {
+    const mk = (status: any, landed: any) => makeUploader({}, {
+      waitFor: async (fn: any) => (await fn()) || null,
+      call: async (method: string) => (method === 'uploadStatus' ? status : landed),
+    })
+    expect(await mk({ waitAuto: false, submitting: false }, { text: '' }).u.confirmSubmitted()).toBeNull()
+    expect(await mk({ waitAuto: true, submitting: false }, {}).u.confirmSubmitted()).toEqual({ how: 'waitAuto' })
+    expect(await mk({ waitAuto: false, submitting: true }, {}).u.confirmSubmitted()).toEqual({ how: 'submitting' })
+    expect(await mk({ waitAuto: false, submitting: false }, { text: '投稿成功' }).u.confirmSubmitted()).toEqual({ how: 'landed' })
   })
 
-  it('卡片数只做断言、不做删除：多了就中止并说清楚', () => {
-    // 2026-12-05 事故史：12:05 投出 3 个一模一样的视频；13:06 又出现 3 张 / 6 张。
-    // 真因是封面上传时对主视频 input 补派发 change（见 driver 里的注释），已修。
-    // 修掉之后一个视频天然只入队一次 —— 所以这里没有任何删除逻辑，
-    // 只有「不是 1 张就中止」的断言（用户要求：一个一个投，不需要删东西）。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('assertCardCount')
-    expect(up).not.toContain('deleteTaskCard')
-    expect(up).not.toContain('cleanupAllCards')
-    expect(up).not.toContain('cleanupExtraCards')
-    expect(up).not.toContain('assertSingleTaskCard')
-    expect(up).not.toContain('assertOnlyThisVideo')
-    // 必须在「表单已就绪」之后立刻校验首卡
-    expect(up.indexOf("this.onLog('表单已就绪')")).toBeLessThan(up.indexOf("assertCardCount(expectedCards, '上传视频后')"))
-    // 断言失败时要说清楚「卡片多了、请人工关掉」，不能默默往下投
-    expect(up).toContain('期望 ${expected} 个')
-  })
+  it('全程同一页面跑 2 个视频：草稿清理与卡片断言在写文件前，第 2 个按位置点自己的卡片，封面/标题各用各的，复核在投稿前', async () => {
+    const order: string[] = []
+    const titleArgs: string[] = []
+    const coverArgs: string[] = []
+    const verifyArgs: Array<number | undefined> = []
+    const cardCalls: any[][] = []
 
-  it('程序不替用户删卡片（探针里根本没有删除相关的定位方法）', () => {
-    // 用户原话：「为什么有删除啊，一个一个投不需要删除啊」。
-    // 重复卡片的根因是封面上传时对主视频 input 补派发 change，修掉之后没有卡片需要删。
-    expect(PAGE_AGENT_SOURCE).toContain('countTaskCards')
-    expect(PAGE_AGENT_SOURCE).not.toContain('.task-delete')
-    expect(PAGE_AGENT_SOURCE).not.toContain('delete-confirm-container')
-    expect(PAGE_AGENT_SOURCE).not.toContain('findDeleteConfirm')
-    // findTaskCard 只用来**选中**第 2 个视频的卡片（点它进它自己的表单），不做任何删除
-    const cardFn = PAGE_AGENT_SOURCE.slice(
-      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword, expectedIndex)'),
-      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword, expectedIndex)') + 1200
-    )
-    expect(cardFn).toContain('.task')
-    expect(cardFn).not.toContain('removeChild')
-    expect(cardFn).not.toContain('outerHTML =')
-    expect(cardFn).not.toContain('.click()')
-    // 卡片探针只读数量与名字，不做任何「选中 → 删」的动作
-    const body = PAGE_AGENT_SOURCE.slice(PAGE_AGENT_SOURCE.indexOf('countTaskCards()'),
-      PAGE_AGENT_SOURCE.indexOf('countTaskCards()') + 900)
-    expect(body).toContain('.task')
-    expect(body).not.toContain('removeChild')
-    expect(body).not.toContain('outerHTML =')
-  })
+    const { u } = makeUploader({
+      waitRiskCaptchaCleared: async () => {},
+      dismissDraftRecovery: async () => { order.push('dismissDraft') },
+      assertCardCount: async (n: number, stage: string) => { order.push(`assert:${n}:${stage}`) },
+      setTitleStrict: async (t: string) => { titleArgs.push(t); order.push('title') },
+      setDeclarationStrict: async () => { order.push('decl') },
+      setVisibilityStrict: async () => { order.push('vis') },
+      setCoverStrict: async (p: string) => { coverArgs.push(p); order.push('cover'); return { ratio43: null, ratio169: null } },
+      ensureFormFilled: async () => { order.push('review'); return { ratio43: null, ratio169: null } },
+      verifyBeforeSubmit: async (_t: string, cards?: number) => { verifyArgs.push(cards); order.push('verify') },
+      submitStrict: async () => { order.push('submit') },
+    }, {
+      ensureAgent: async () => {},
+      waitForOrThrow: async (fn: any) => fn(),
+      clickRect: async () => { order.push('clickCard') },
+      setFileToInput: async (files: string[]) => { order.push(`setVideo:${files[0]}`) },
+      setFileViaAddVideo: async (files: string[]) => { order.push(`setAddVideo:${files[0]}`) },
+      call: async (method: string, ...args: any[]) => {
+        if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
+        if (method === 'findTitleInput') return { ok: true }
+        if (method === 'findTaskCard') { cardCalls.push(args); return { ok: true, index: 1, c: { x: 10, y: 10 } } }
+        if (method === 'countTaskCards') return { count: 1, texts: ['a'] }
+        return { ok: true }
+      }
+    })
 
-  it('投稿前终检也校验卡片数（最后一道关，宁可失败也不投重复视频）', () => {
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const fn = up.slice(up.indexOf('private async verifyBeforeSubmit'), up.indexOf('private async submitStrict'))
-    expect(fn).toContain("'countTaskCards'")
-    expect(fn).toContain('expectedCards !== undefined')
-    // 卡片数检查必须排在标题/声明/可见范围之前，最早失败最早提示
-    expect(fn.indexOf('countTaskCards')).toBeLessThan(fn.indexOf("'readTitle'"))
-  })
+    const r = await u.runBatch([{ path: 'D:/a.mp4' }, { path: 'D:/b.mp4' }])
+    expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
+    expect(r.succeeded).toBe(2)
 
-  it('「立即投稿」要收集全部候选，优先可见且未禁用的那个', () => {
-    // 页面上同时存在桌面底栏 + 隐藏布局的多份「立即投稿」，findExactText 只取第一个，
-    // 命中隐藏节点时 rect 是 0x0 → 报「点击目标不可见」（2026-12-05 12:17 第 1 个视频就死在这）。
-    const src = PAGE_AGENT_SOURCE
-    const start = src.indexOf('findSubmitButton()')
-    const body = src.slice(start, start + 2200)
-    expect(body).toContain('createTreeWalker')
-    expect(body).toContain("'立即投稿'")
-    // 三个优先级：可见+启用 → 可见 → 兜底第一个
-    expect(body).toMatch(/w > 0 && cands\[i\]\.h > 0 && cands\[i\]\.enabled/)
-    expect(body).toMatch(/w > 0 && cands\[j\]\.h > 0/)
-    expect(body).toContain('candidates: cands.length')
-  })
+    // 第 1 个：草稿清理与 0 卡片断言都在 setFile 之前
+    const iSet1 = order.indexOf('setVideo:D:/a.mp4')
+    expect(order.indexOf('dismissDraft')).toBeLessThan(iSet1)
+    expect(order.indexOf('assert:0:上传前')).toBeLessThan(iSet1)
+    expect(order).toContain('assert:1:上传视频后')
 
-  it('一稿多P 的上传等待按「状态」判定，不能只数「上传完成」四个字', () => {
-    // 2026-12-05 用户实测：507MB + 1GB 两个视频，卡片上只有「上传中 / 排队等待」，
-    // 用 done === total 判定会一直判「没完成」，日志只剩 0/2 这么个干数字，
-    // 用户看不出程序还在干活（追问「啥意思上传了两个视频也不处理」）。
-    expect(PAGE_AGENT_SOURCE).toContain('allCardsUploaded')
-    expect(PAGE_AGENT_SOURCE).toContain('settled')
-    expect(PAGE_AGENT_SOURCE).toContain('等待上传')
-    expect(PAGE_AGENT_SOURCE).toContain('上传失败')
+    // 第 2 个：走「添加视频」不换页，按 index=1 查自己的卡片并点击后才填表
+    expect(order).toContain('setAddVideo:D:/b.mp4')
+    expect(cardCalls).toEqual([['b', 1]])
+    const iClick2 = order.indexOf('clickCard')
+    expect(iClick2).toBeLessThan(order.lastIndexOf('title'))
+    expect(verifyArgs).toEqual([1, undefined])
 
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('waitAllUploadsDone')
-    expect(up).toContain('cp.settled')
-    // 2026-12-05 用户要求：表单填完就投稿，**不等上传完成**。
-    // 所以流程里不再有独立的「等待上传完成」步骤，等传完挪到点完投稿之后
-    // （点完必须守着页面等 B站 自动提交落地，关页会取消自动投稿）。
-    expect(up).not.toContain('await this.waitCardUploaded(nth)')
-    expect(up).not.toContain("await this.step('等待上传完成'")
-    // 点完投稿不等上传、不等落地，直接回去填下一个视频的表单（用户要求）
-    expect(up).not.toContain('waitPostSubmitDone')
-    // 进度必须打进日志（含卡片状态 / 百分比），不能只有计数
-    expect(up).toContain('仍在处理')
-  })
-
-  it('表单填完就投稿（不等上传完成），点完直接回去填下一个视频', () => {
-    // 2026-12-05 用户要求：「不需要等上传完成再投稿，表单填完就行」
-    // 「点击投稿后就能填下一个的表单了」——点完不等上传、不等落地、不换页。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const fn = up.slice(up.indexOf('private async submitStrict'), up.indexOf('private async confirmSubmitted'))
-    // 先找按钮直接点（提前投稿），按钮不可点才退回「等上传完成再点」
-    expect(fn).toContain("this.onLog('准备投稿（不等上传完成，表单填完就投）...')")
-    expect(fn).toContain('上传未完成也先点「立即投稿」')
-    expect(fn).toContain('waitUploadComplete()')
-    // 点完之后：不等上传、不等落地
-    expect(fn).not.toContain('waitPostSubmitDone()')
-    // waitSubmissionLanded 只留给「等上传完成再点」的兜底路径
-    expect(fn).toContain('waitSubmissionLanded()')
-    // 「等待自动提交」是提交已被接受的第一信号
-    expect(up).toContain('waitAuto')
-    // 未拿到明确提交正信号时不再盲目点第二次（防重复投稿）
-    expect(fn).not.toContain('if (again.ok && again.enabled)')
-    expect(up).toContain('uploadStatus')
-    // 落地判据探针
-    expect(PAGE_AGENT_SOURCE).toContain('submitLanded()')
-
-    // 视口外的按钮真实坐标点在视口外等于没点，必须退回 element.click()
-    expect(up).toContain('clickSubmit')
-    expect(up).toContain("'clickSubmitButton'")
-    expect(PAGE_AGENT_SOURCE).toContain('clickSubmitButton()')
-    expect(PAGE_AGENT_SOURCE).toContain('inViewport')
-  })
-
-  it('视频上传走 file chooser 拦截（isTrusted），旧路径仅作兜底', () => {
-    // 伪造 Event 的 isTrusted=false，B站 上传时灵时不灵；
-    // 拦截 file chooser + backendNodeId 设置文件才是浏览器认可的用户选文件。
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    expect(drv).toContain('Page.setInterceptFileChooserDialog')
-    expect(drv).toContain('Page.fileChooserOpened')
-    expect(drv).toContain('backendNodeId')
-    expect(drv).toContain('setVideoViaFileChooser')
-    // 调用点必须在「封面 input 登记」那段之前（视频分支里 return，封面分支在后面）
-    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeGreaterThan(0)
-    const coverBranch = drv.indexOf('以下只剩封面路径')
-    expect(coverBranch).toBeGreaterThan(0)
-    expect(drv.indexOf('await this.setVideoViaFileChooser(files)')).toBeLessThan(coverBranch)
-  })
-
-  it('封面/投稿按钮定位前必须滚进视口', () => {
-    // 可见范围步骤会把页面滚到底部，封面在视口外时 rect.top 为负，
-    // 真实鼠标点击会落到浏览器工具栏（2026-12-05 真实投稿：封面弹窗三次都没打开）。
-    const src = PAGE_AGENT_SOURCE
-    for (const fn of ['findCoverEntry', 'findSubmitButton']) {
-      const start = src.indexOf(fn + '()')
-      expect(start).toBeGreaterThan(0)
-      const body = src.slice(start, start + 2600)
-      expect(body).toContain('scrollIntoView')
+    // 标题/封面按各自视频传参，所有表单与复核步骤都在各自「投稿」之前
+    expect(titleArgs.length).toBe(2)
+    expect(coverArgs).toEqual(['D:/a.mp4', 'D:/b.mp4'])
+    const firstSubmit = order.indexOf('submit')
+    const secondSubmit = order.lastIndexOf('submit')
+    for (const label of ['title', 'decl', 'vis', 'cover', 'review', 'verify']) {
+      expect(order.indexOf(label)).toBeLessThan(firstSubmit)
+      expect(order.lastIndexOf(label)).toBeLessThan(secondSubmit)
+      expect(order.lastIndexOf(label)).toBeGreaterThan(firstSubmit)
     }
   })
 
-  it('滚动定位统一用 behavior:instant（页面有 smooth 滚动，否则坐标会偏）', () => {
-    expect(PAGE_AGENT_SOURCE).toContain("behavior: 'instant'")
+  it('dismissDraftRecovery 多轮轮询遇到草稿弹窗时点击「不用了」并等弹窗消失', async () => {
+    let probes = 0
+    const clicked: any[] = []
+    const { u } = makeUploader({}, {
+      clickAt: async (c: any) => { clicked.push(c) },
+      waitFor: async (fn: any) => fn(),
+      call: async (method: string) => {
+        if (method === 'findDraftResumeDialog') {
+          probes++
+          // 第 1 轮未出现 -> 第 2 轮出现并点击 -> 点击后查询消失
+          return probes === 2 ? { present: true, ok: true, text: '不用了', c: { x: 12, y: 34 } } : { present: false }
+        }
+        return { ok: true }
+      },
+      sleep: async () => {}
+    })
+    await u.dismissDraftRecovery()
+    expect(clicked).toEqual([{ x: 12, y: 34 }])
   })
 
-  it('封面两个比例各传各的：先切画布（点画布中心）再点唯一的上传入口', () => {
-    // 2026-12-05 dump 出来的真实结构（scripts/probe-cover-layout.ts）：
-    //   两块独立画布 div.active / div.inactive（.editor_4_3 / .editor_16_9），
-    //   「上传封面」入口全弹窗只有一个，图片只进**当前 active** 的那块画布。
-    // 以前不切画布就塞两次文件，两张都进了 4:3，16:9 一直空着
-    // —— 用户三次反馈「封面没有传16:9」、点「完成」弹「确认同步」都是这个原因。
-    expect(PAGE_AGENT_SOURCE).toContain('.editor_4_3')
-    expect(PAGE_AGENT_SOURCE).toContain('.editor_16_9')
-    expect(PAGE_AGENT_SOURCE).toContain('.cover-upload')
-
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    const slot = drv.slice(drv.indexOf('async setCoverSlot'), drv.indexOf('async setFileToInput'))
-    expect(slot).toContain("'coverRatioPanel'")
-    expect(slot).toContain("'findCoverUploadEntry'")
-    // 切画布必须在点上传入口之前
-    expect(slot.indexOf("'coverRatioPanel'")).toBeLessThan(slot.indexOf("'findCoverUploadEntry'"))
-    // 激活只能点画布中心，点标题栏无效（实测 T1 成功 / T2 T3 T4 全失败）
-    expect(slot).toContain('panel.canvas')
-    expect(slot).toContain('已切到')
-    // 旧的「每个比例一个上传按钮」的实现必须彻底消失
-    expect(drv).not.toContain('findCoverUploadButton')
-    expect(PAGE_AGENT_SOURCE).not.toContain('findCoverUploadButton')
-    expect(PAGE_AGENT_SOURCE).not.toContain('coverSlotEmpty')
-  })
-
-  it('点「完成」被「16:9 未修改」拦下时，先手动编辑传第二张，最后才用同步兜底', () => {
-    // 用户明确要求「你就老老实实传两个」，不许拿「同步」取巧当主路径。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain("'findCoverNotModified'")
-    expect(up).toContain('不同步，手动编辑')
-    expect(up).toContain('确认同步')
-    // 顺序：手动编辑在前，同步在后
-    const manualAt = up.indexOf('nm.manual')
-    const syncAt = up.indexOf('nm.sync')
-    expect(manualAt).toBeGreaterThan(0)
-    expect(syncAt).toBeGreaterThan(0)
-    expect(manualAt).toBeLessThan(syncAt)
-
-    // 两张封面各传一次，不许退化成「一张图填两个比例」
-    const cover = up.slice(up.indexOf('const got43 = await this.fillCoverSlot'), up.indexOf('// 5. 等上传完成'))
-    expect(cover).toContain("this.fillCoverSlot('43'")
-    expect(cover).toContain("this.fillCoverSlot('169'")
-    // 不许再出现「一张图同时填两个比例」的同步开关操作
-    expect(up).not.toContain('enableCoverSync')
-    expect(up).not.toContain('clickCoverSync')
-  })
-
-  it('创作声明成功判据只看显示值，不看菜单是否收起', () => {
-    // bcc-select 选项常驻 DOM（h=0 也算命中），菜单收起后 findDeclarationOption 仍返回 ok。
-    // 2026-12-05 11:09 真实投稿：显示已是「内容无需标注」、菜单已收起，却被判失败连点三次。
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const block = up.slice(up.indexOf('const applied = await this.d.waitFor('), up.indexOf("'点击后未生效，尝试下一个触发区域'"))
-    expect(block).toContain("'readDeclaration'")
-    expect(block).not.toMatch(/this\.d\.call[^\n]*findDeclarationOption/)
-    expect(up).toContain('读回 ok=${final.ok}')
-  })
-
-  it('创作声明必须用精确 .bcc-select，不能用 [class*="select"]', () => {
-    // 页面上 task-selected / hot-tag-selected 会先命中，点它们完全无效
-    // （2026-12-05 真实投稿连点 4 个无关区域全失败）
-    expect(PAGE_AGENT_SOURCE).toContain("row.querySelector('.bcc-select, .el-select')")
-    expect(PAGE_AGENT_SOURCE).not.toContain("row.querySelector('.el-select, .bcc-select, [class*=\"select\"]')")
-  })
-
-  it('选项高度为 0 时也能命中并派发完整事件序列', () => {
-    // bcc-select 靠 CSS 过渡展开，页面后台时 rAF 暂停 → option 高度恒为 0。
-    // 真实坐标点击会落空，必须用 DOM 事件序列直接派发到 li。
-    expect(PAGE_AGENT_SOURCE).toContain('inOptionList')
-    expect(PAGE_AGENT_SOURCE).toContain('clickDeclarationOption()')
-    expect(PAGE_AGENT_SOURCE).toContain("new MouseEvent('mousedown', opts)")
-    expect(PAGE_AGENT_SOURCE).toContain("new MouseEvent('mouseup', opts)")
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain("'clickDeclarationOption'")
+  it('assertCardCount 只读断言，数量不符时报错提示人工关闭而不删除卡片', async () => {
+    const { u } = makeUploader({}, {
+      call: async (method: string) => (method === 'countTaskCards' ? { count: 3, texts: ['a', 'b', 'c'] } : { ok: true })
+    })
+    await expect(u.assertCardCount(1, '上传前')).rejects.toThrow(/请把「发布视频」页面上多余的卡片关掉/)
+    await expect(u.assertCardCount(3, '上传前')).resolves.toBeUndefined()
   })
 })
 

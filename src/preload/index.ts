@@ -5,7 +5,7 @@ import { contextBridge, ipcRenderer } from 'electron'
  * 后端统一返回 { success, data?, message? } 格式
  * 成功时返回 data，失败时抛出错误
  */
-async function invokeApi(channel: string, ...args: unknown[]): Promise<any> {
+async function invokeApi<T = any>(channel: string, ...args: unknown[]): Promise<T> {
   const result = await ipcRenderer.invoke(channel, ...args)
   if (result && typeof result === 'object' && 'success' in result) {
     if (!result.success) {

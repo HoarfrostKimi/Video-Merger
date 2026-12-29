@@ -1,69 +1,93 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-/**
- * 测试 preload 中的 invokeApi 逻辑
- * 该函数负责统一处理 IPC 返回结果：成功时返回 data，失败时抛出错误
- */
-
-interface IpcResult {
-  success: boolean
-  data?: any
-  message?: string
-}
-
-function invokeApi(result: IpcResult): any {
-  if (result && typeof result === 'object' && 'success' in result) {
-    if (!result.success) {
-      throw new Error(result.message || '操作失败')
-    }
-    return result.data
+const hoisted = vi.hoisted(() => {
+  const listeners: Record<string, Function[]> = {}
+  return {
+    exposed: {} as Record<string, any>,
+    invokeImpl: async (_channel: string, ..._args: any[]): Promise<any> => ({ success: true }),
+    listeners,
   }
-  return result
-}
+})
 
-describe('IPC 结果解包逻辑', () => {
-  it('成功结果 - 应返回 data 字段', () => {
-    const result = { success: true, data: { folder: '/test/path' } }
-    expect(invokeApi(result)).toEqual({ folder: '/test/path' })
+vi.mock('electron', () => ({
+  contextBridge: {
+    exposeInMainWorld: (key: string, value: any) => { hoisted.exposed[key] = value },
+  },
+  ipcRenderer: {
+    invoke: (channel: string, ...args: any[]) => hoisted.invokeImpl(channel, ...args),
+    on: (channel: string, cb: Function) => {
+      hoisted.listeners[channel] = hoisted.listeners[channel] || []
+      hoisted.listeners[channel].push(cb)
+    },
+    removeListener: (channel: string, cb: Function) => {
+      hoisted.listeners[channel] = (hoisted.listeners[channel] || []).filter((f) => f !== cb)
+    },
+  },
+}))
+
+// 真实加载 preload 模块触发 contextBridge 暴露
+import '../src/preload/index'
+
+const api: any = hoisted.exposed.api
+
+describe('preload invokeApi 真实解包与通道转发', () => {
+  beforeEach(() => {
+    hoisted.invokeImpl = async () => ({ success: true, data: null })
   })
 
-  it('成功但 data 为 undefined - 应返回 undefined', () => {
-    const result = { success: true }
-    expect(invokeApi(result)).toBeUndefined()
+  it('contextBridge 只暴露 window.api，不暴露 electronAPI / electron', () => {
+    expect(hoisted.exposed.api).toBeDefined()
+    expect('electronAPI' in hoisted.exposed).toBe(false)
+    expect('electron' in hoisted.exposed).toBe(false)
   })
 
-  it('成功且 data 为 null - 应返回 null', () => {
-    const result = { success: true, data: null }
-    expect(invokeApi(result)).toBeNull()
+  it('成功结果解包返回 data（对象 / undefined / null / 空串 / 0 / 数组）', async () => {
+    const cases: any[] = [{ a: 1 }, undefined, null, '', 0, [1, 2, 3]]
+    for (const data of cases) {
+      hoisted.invokeImpl = async () => ({ success: true, data })
+      expect(await api.getVideoInfo('D:/a.flv')).toEqual(data)
+    }
   })
 
-  it('失败结果 - 应抛出错误并包含错误信息', () => {
-    const result = { success: false, message: '文件不存在' }
-    expect(() => invokeApi(result)).toThrow('文件不存在')
+  it('失败结果抛出 message；缺省 message 时抛出「操作失败」', async () => {
+    hoisted.invokeImpl = async () => ({ success: false, message: '文件不存在' })
+    await expect(api.loadConfig()).rejects.toThrow('文件不存在')
+    hoisted.invokeImpl = async () => ({ success: false })
+    await expect(api.loadConfig()).rejects.toThrow('操作失败')
   })
 
-  it('失败但没有 message - 应抛出默认错误信息', () => {
-    const result = { success: false }
-    expect(() => invokeApi(result)).toThrow('操作失败')
+  it('非标准返回格式（无 success 字段）原样返回', async () => {
+    hoisted.invokeImpl = async () => ({ someField: 'value' })
+    expect(await api.getNetworkInfo()).toEqual({ someField: 'value' })
   })
 
-  it('成功且 data 为空字符串 - 应返回空字符串', () => {
-    const result = { success: true, data: '' }
-    expect(invokeApi(result)).toBe('')
+  it('调用通道与参数按白名单转发', async () => {
+    let seenChannel = ''
+    let seenArgs: any[] = []
+    hoisted.invokeImpl = async (channel: string, ...args: any[]) => {
+      seenChannel = channel
+      seenArgs = args
+      return { success: true, data: true }
+    }
+    await api.mergeVideos(['D:/1.flv'], 'D:/out.mp4')
+    expect(seenChannel).toBe('video:merge')
+    expect(seenArgs).toEqual([['D:/1.flv'], 'D:/out.mp4'])
+
+    await api.selectFolder(false)
+    expect(seenChannel).toBe('dialog:selectFolder')
+    expect(seenArgs).toEqual([false])
   })
 
-  it('成功且 data 为数字 0 - 应返回 0', () => {
-    const result = { success: true, data: 0 }
-    expect(invokeApi(result)).toBe(0)
-  })
+  it('onConfigUpdated / onFilesChanged 不透传原始 IpcRendererEvent，且可取消订阅', () => {
+    const cb = vi.fn()
+    const off = api.onConfigUpdated(cb)
+    const registered = (hoisted.listeners['config:updated'] || []).slice(-1)[0]
+    expect(typeof registered).toBe('function')
+    registered({ sender: { id: 1 } }, 'extra')
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(cb.mock.calls[0].length).toBe(0) // 调用方只收到 0 个参数，没有事件对象
 
-  it('非标准返回格式（无 success 字段）- 应原样返回', () => {
-    const result = { someField: 'value' }
-    expect(invokeApi(result as any)).toEqual({ someField: 'value' })
-  })
-
-  it('成功且 data 为数组 - 应正确返回数组', () => {
-    const result = { success: true, data: [1, 2, 3] }
-    expect(invokeApi(result)).toEqual([1, 2, 3])
+    off()
+    expect((hoisted.listeners['config:updated'] || []).includes(registered)).toBe(false)
   })
 })

@@ -1,29 +1,39 @@
-@echo off
-chcp 936 >nul
+ï»¿@echo off
+chcp 65001 >nul
 echo ========================================
-echo   ÊÓÆµºÏ²¢¹¤¾ß - Ò»¼ü´ò°ü
+echo   è§†é¢‘åˆå¹¶å·¥å…· - ä¸€é”®æ‰“åŒ…
 echo ========================================
 echo.
 
-set START_TIME=%TIME%
-echo ¿ªÊ¼Ê±¼ä: %START_TIME%
+set "VER="
+for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set "VER=%%v"
+set "START_TIME=%TIME%"
+echo ç‰ˆæœ¬: %VER%  å¼€å§‹æ—¶é—´: %START_TIME%
 echo.
 
 call npm run dist
 if %ERRORLEVEL% NEQ 0 (
     echo.
-    echo [Ê§°Ü] ´ò°ü³ö´í£¬Çë¼ì²éÉÏ·½´íÎóĞÅÏ¢
-    pause
+    echo [å¤±è´¥] æ‰“åŒ…å‡ºé”™ï¼Œè¯·æ£€æŸ¥ä¸Šæ–¹é”™è¯¯ä¿¡æ¯
+    if not defined CI pause
+    exit /b 1
+)
+
+set "PKG=dist\video-merger-%VER%-setup.exe"
+if not exist "%PKG%" (
+    echo.
+    echo [å¤±è´¥] æœªæ‰¾åˆ°é¢„æœŸå®‰è£…åŒ…: %PKG%
+    if not defined CI pause
     exit /b 1
 )
 
 echo.
 echo ========================================
-echo   ´ò°üÍê³É£¡
-echo   °²×°°ü: dist\video-merger-1.0.0-setup.exe
-echo   ¿ªÊ¼: %START_TIME%  ½áÊø: %TIME%
+echo   æ‰“åŒ…å®Œæˆï¼
+echo   å®‰è£…åŒ…: %PKG%
+echo   å¼€å§‹: %START_TIME%  ç»“æŸ: %TIME%
 echo ========================================
 echo.
 
 explorer dist
-pause
+if not defined CI pause

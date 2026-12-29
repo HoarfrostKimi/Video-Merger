@@ -1,10 +1,14 @@
 // esbuild.config.mjs - B站投稿助手构建脚本
 // 把 src/content/ 多模块打包成单文件 dist/content.js（MV3 content script 要求单文件）
 import { build, context } from 'esbuild'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { resolve } from 'node:path'
 
-const isWatch = process.argv.includes('--watch')
+export const EXT_DIR = fileURLToPath(new URL('.', import.meta.url))
 
-const options = {
+// 与 scripts/check-extension-dist.mjs 共用同一份配置，杜绝「检查脚本与构建脚本参数漂移」
+export const buildOptions = {
+  absWorkingDir: EXT_DIR,
   entryPoints: ['src/content/index.js'],
   bundle: true,
   outfile: 'dist/content.js',
@@ -21,11 +25,14 @@ const options = {
   },
 }
 
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+const isWatch = isMain && process.argv.includes('--watch')
+
 if (isWatch) {
-  const ctx = await context(options)
+  const ctx = await context(buildOptions)
   await ctx.watch()
   console.log('[build] watch 模式运行中，修改 src/ 后自动重新构建...')
-} else {
-  await build(options)
+} else if (isMain) {
+  await build(buildOptions)
   console.log('[build] 构建完成 → dist/content.js')
 }

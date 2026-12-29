@@ -12,7 +12,11 @@
     "postinstall": "electron-builder install-app-deps",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
-    "test": "vitest run"
+    "test:unit": "vitest run",
+    "test": "npm run test:unit && node scripts/check-extension-dist.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "build:extension": "node bilibili-extension/esbuild.config.mjs",
+    "check:extension": "node scripts/check-extension-dist.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
@@ -21,7 +25,6 @@
   },
   "devDependencies": {
     "@ant-design/icons": "^5.5.1",
-    "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^3.0.0",
     "@types/fluent-ffmpeg": "^2.1.27",
     "@types/react": "^18.3.12",
