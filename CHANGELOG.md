@@ -18,6 +18,8 @@
 - 新增本更新日志 `CHANGELOG.md` 与自动一致性检查 `scripts/check-docs.mjs`（接入 `npm test` 和 CI，release 自动归档 `[Unreleased]`）。
 - 新增 scripts/run-vitest.mjs 统一用真实盘符路径启动 Vitest，npm test 在小写盘 cwd 下直接可用（代码级根治 reading config 双 runner 崩溃）
 - 新增 npm run check:all 一站式自检门禁（支持 --json 输出与 --pack 含打包校验）与 npm run change 自动向 [Unreleased] 追加记录
+- 自动生成代码地图 CODEMAP.md 并由 check:docs 校验新鲜度；统一 CLAUDE/GEMINI/cursor/copilot 入口指向 AGENTS.md
+- 新增 npm run ai:context 一键生成给云端网页 AI 的脱敏上下文包（白名单防密钥/.env/本地配置泄漏）与 AGENTS.md AI 全程自助工作流
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。

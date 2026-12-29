@@ -3,8 +3,25 @@
 本文档是本仓库**维护规则的权威说明**（与代码同步维护）。改代码前先看这里的「质量门禁」「本机环境坑」和「安全红线」。
 
 > **每次改代码必须同步维护文档（硬规则，防“文档过时误导后人”）：**
-> 1. **必须**在根目录 `CHANGELOG.md` 的 `## [Unreleased]` 下补 1–3 行本次改动记录（按「安全 / 修复 / 功能 / 工程与维护」分组写具体行为变化）。`npm test` 会跑 `npm run check:docs` 校验 CHANGELOG 结构与配置版本同步；CI 还会拦截改了代码却没更新 CHANGELOG 的提交。发版用 `npm run release` 自动归档 `[Unreleased]`，不手写版本小节。
-> 2. 改了目录结构、命令、配置版本号（`CURRENT_CONFIG_VERSION`）、行为开关组合时，**同一个提交里**更新本文件的对应段落。改完文档 ≠ 额外开新任务，它是本次代码提交的一部分。
+> 1. **必须**在根目录 `CHANGELOG.md` 的 `## [Unreleased]` 下补 1–3 行本次改动记录——用 `npm run change -- 修复 "说明"` 自动写入（不要手改格式）。`npm test` 会跑 `npm run check:docs` 校验 CHANGELOG 结构、代码地图新鲜度与配置版本同步；CI 还会拦截改了代码却没更新 CHANGELOG 的提交。发版用 `npm run release` 自动归档 `[Unreleased]`，不手写版本小节。
+> 2. 改了目录结构、命令、配置版本号（`CURRENT_CONFIG_VERSION`）、行为开关组合时，**同一个提交里**更新本文件的对应段落。改完任何文件的首行注释或导出后顺手跑 `npm run map` 刷新 `CODEMAP.md`。改完文档 ≠ 额外开新任务，它是本次代码提交的一部分。
+
+## 0. AI 全程自助工作流（不需要人手工操作）
+
+本仓库已为 AI 自助查看、修改、自检、打包、发布设计好闭环。接手任务时按下面流程执行：
+
+1. **快速定位（先读表再读文件）**：先读本文件的职责地图和第 2 节目录说明，再读自动生成的 `CODEMAP.md` 按符号/职责定位目标文件（不需要全仓盲搜）。
+2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
+3. **一条命令全自检**：`npm run check:all`（约 20 秒跑完扩展 dist、文档/CODEMAP、双 strict tsc、全量 Vitest、生产构建 6 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+   - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
+   - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
+4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
+5. **不需要人操作的下游动作**：
+   - 本地静默升级安装版并重启：`npm run update:local`（注意会关闭正在运行的 `video-merger.exe`，用户明确要求升级时执行）。
+   - 发新版本并推 GitHub（含 tag 与 CHANGELOG 归档）：`npm run release`（GitHub Actions CI 会再独立验一遍）。
+6. **给外部云端 AI 喂上下文（当当前环境看不到文件时）**：运行 `npm run ai:context -- [需要全文的相对文件路径...]`，产物在 `node_modules/.cache/ai-context/*.md`（白名单过滤密钥/`.env`/本地配置，自带规则与代码地图与核心文件节选）。
+
+本仓库对多种 AI 客户端的入口做了统一：`CLAUDE.md`、`GEMINI.md`、`.cursorrules`、`.github/copilot-instructions.md` 都只是指向本文件的指针（由 `check:docs` 保证不漂移）。
 
 ## 1. 项目是什么
 
@@ -68,7 +85,11 @@ build.bat / build.sh             # 一键打包脚本（动态读 package.json v
 ```bash
 npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
-npm run check:docs     # 单独跑文档一致性检查（CI 里加 -- --ci 还会核对代码改动是否同步写了 CHANGELOG）
+npm run check:docs     # 单独跑文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针；CI 加 -- --ci 查代码改动是否写日志）
+npm run check:all      # AI 一站式 6 道门禁自检（--json 输出 JSON；--pack 加打包与 verify:pack）
+npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
+npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
+npm run ai:context     # 给云端网页 AI 生成脱敏上下文包（可选传要全文包含的文件路径）
 npm run test:unit      # 只跑 Vitest（vitest run）
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
@@ -90,9 +111,9 @@ npm run release        # 发布新版本：前置检查干净 master → 门禁�
 
 ## 4. 本机（用户 Windows 环境）已验证的坑
 
-1. **盘符大小写导致 Vitest 全部报 `reading 'config'`**：
-   工具 Bash 的 cwd 常是小写 `d:\qoder\视频合并app`，而 Vite realpath 是大写 `D:\...`，Node 会把 `file:///d:/...` 与 `file:///D:/...` 缓存成两份 `@vitest/runner`。
-   **对策**：在 Node 包装脚本里跑门禁时显式指定 `spawnSync(process.execPath, args, { cwd: 'D:\\qoder\\视频合并app' })`（大写 `D:`）。
+1. **盘符大小写导致 Vitest 报 `reading 'config'`（已通过代码级根治）**：
+   工具 Bash 的 cwd 常是小写 `d:\qoder\视频合并app`，直接 `node node_modules/vitest/vitest.mjs` 会把 runner chunk 挂在 `file:///d:/` 下，与 realpath `D:` 下的测试 runner 形成两份实例。
+   **现状**：`npm test` / `npm run test:unit` 已改走 `scripts/run-vitest.mjs`（用 realpath 路径启动 Vitest）并设 `root: realpath`——**任何 cwd 盘符大小写下直接跑 `npm test` 或 `npm run check:all` 即可**。只有自己手写脚本直接调 `vitest.mjs` 时才需走 `scripts/run-vitest.mjs`（同样用真实大写盘 cwd）。
 2. **不要用 `npm test | tail` 判断通过**：管道会把非零退出码变成 `tail` 的 0。用 `spawnSync` 检查 `r.status`。
 3. **扩展 `dist/content.js` 被 git 跟踪但命中根 `.gitignore` 的 `dist/`**：
    `git add bilibili-extension/dist/content.js` 会报 ignored，要用 `git add -u -- bilibili-extension/dist/content.js` 更新已跟踪文件。`scripts/check-extension-dist.mjs` 比对时统一忽略 CRLF/LF 差异。

@@ -1,0 +1,2 @@
+请阅读并严格遵循项目根目录的 AGENTS.md（本仓库唯一的 AI 维护规则权威文档），不要在这里复制或另写维护规则。
+每次修改代码必须在同一提交内通过 npm run change 更新 CHANGELOG.md，改动导出或文件首行职责后运行 npm run map，完成后运行 npm run check:all 自检全部通过。

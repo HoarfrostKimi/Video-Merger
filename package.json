@@ -22,7 +22,9 @@
     "verify:pack": "node scripts/verify-app-asar.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check:all": "node scripts/check-all.mjs",
-    "change": "node scripts/add-change.mjs"
+    "change": "node scripts/add-change.mjs",
+    "map": "node scripts/gen-codemap.mjs",
+    "ai:context": "node scripts/ai-context.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
