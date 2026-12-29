@@ -41,7 +41,8 @@ import {
 } from './controlServer'
 import * as cleanup from './cleanup'
 import { mergeScanGroups } from './scanUtils'
-import { isPathUnderBases } from './pathUtils'
+import { isPathUnderBases, isSafeMp4FileName, isPathEqualOrUnderBases } from './pathUtils'
+import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
@@ -97,6 +98,7 @@ Write-Output ([Win32]::GetForegroundWindow().ToInt64())`
 /** 最小化外部浏览器窗口（仅当它抢了焦点时才最小化） */
 function minimizeBrowser(prevHwnd: number): void {
   if (process.platform !== 'win32') return
+  if (typeof prevHwnd !== 'number' || !Number.isSafeInteger(prevHwnd) || prevHwnd < 0) return
   const ps = `
 try {
   Add-Type @"
@@ -225,6 +227,7 @@ function createWindow(): void {
     icon: resolveWindowIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
       sandbox: false
     }
   })
@@ -250,7 +253,9 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (isAllowedHttpUrl(details.url)) {
+      void shell.openExternal(details.url).catch(() => {})
+    }
     return { action: 'deny' }
   })
 
@@ -323,20 +328,36 @@ ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHo
   }
 })
 
-// 7. 打开目录
-ipcMain.handle('dialog:openDirectory', async (_event, path: string) => {
+// 7. 打开目录（只允许配置目录及其子目录，且必须是真实存在的目录）
+ipcMain.handle('dialog:openDirectory', async (_event, path: unknown) => {
   try {
-    await shell.openPath(path)
+    if (typeof path !== 'string' || !path.trim()) {
+      return { success: false, message: '目录路径不合法' }
+    }
+    const cfg = loadConfig()
+    if (!isPathEqualOrUnderBases(path, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder])) {
+      return { success: false, message: '只能打开设置的输入/输出目录范围内的文件夹' }
+    }
+    const st = await stat(path).catch(() => null)
+    if (!st || !st.isDirectory()) {
+      return { success: false, message: '目标不是有效目录' }
+    }
+    // Electron shell.openPath 失败时返回非空错误字符串而非 reject
+    const errMessage = await shell.openPath(path)
+    if (errMessage) return { success: false, message: errMessage }
     return { success: true }
   } catch (error: any) {
     return { success: false, message: error.message || '打开目录失败' }
   }
 })
 
-// 9. 打开外部链接
-ipcMain.handle('dialog:openExternal', async (_event, url: string) => {
+// 9. 打开外部链接（仅 http/https）
+ipcMain.handle('dialog:openExternal', async (_event, url: unknown) => {
   try {
-    shell.openExternal(url)
+    if (!isAllowedHttpUrl(url)) {
+      return { success: false, message: '仅允许打开 http/https 链接' }
+    }
+    await shell.openExternal(url)
     return { success: true }
   } catch (error: any) {
     return { success: false, message: error.message || '打开链接失败' }
@@ -600,7 +621,10 @@ ipcMain.handle('browser:getForegroundWindow', async () => {
 })
 
 // 15. 最小化外部浏览器窗口（仅当它抢了焦点时才最小化）
-ipcMain.handle('browser:minimize', (_event, prevHwnd: number) => {
+ipcMain.handle('browser:minimize', (_event, prevHwnd: unknown) => {
+  if (typeof prevHwnd !== 'number' || !Number.isSafeInteger(prevHwnd) || prevHwnd < 0) {
+    return { success: false, message: '无效的窗口句柄' }
+  }
   minimizeBrowser(prevHwnd)
   return { success: true }
 })
@@ -742,17 +766,27 @@ ipcMain.handle('segments:delete', async (_event, groups: Array<{ key: string; fo
   }
 })
 
-// 23. 删除已合并 MP4 及其对应的分段源文件（移至回收站）
-ipcMain.handle('mergedFiles:delete', async (_event, fileName: string) => {
+// 23. 删除已合并 MP4 文件本身（移至回收站；渲染层默认不暴露桥，保留严格纵深校验）
+ipcMain.handle('mergedFiles:delete', async (_event, fileName: unknown) => {
   try {
+    if (!isSafeMp4FileName(fileName)) {
+      return { success: false, message: '只能删除合法的 .mp4 文件名' }
+    }
     const config = loadConfig()
     const outputFolder = config.outputFolder || ''
 
-    // 安全校验：只允许删除输出目录内的文件（防止 fileName 含 .. 逃逸删除任意路径）
+    // 安全校验：必须在输出目录内（isPathUnderBases 排除目录本身），防 '' / '.' / '..' 删目录
     const safeName = basename(fileName)
     const mp4Path = join(outputFolder, safeName)
+    if (!outputFolder || !isPathUnderBases(mp4Path, [outputFolder])) {
+      return { success: false, message: '目标路径不合法' }
+    }
     if (!existsSync(mp4Path)) {
       return { success: false, message: '文件不存在' }
+    }
+    const targetStat = await stat(mp4Path).catch(() => null)
+    if (!targetStat || !targetStat.isFile()) {
+      return { success: false, message: '目标不是文件' }
     }
 
     // 删除投稿 MP4：只删 MP4 文件本身（移至回收站），不动分段源文件
@@ -1180,7 +1214,9 @@ app.whenReady().then(() => {
   nativeTheme.themeSource = config.darkMode ? 'dark' : 'light'
   setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
   setFileServerCallback(registerFileForServe)
-  setOpenExternalCallback((url: string) => { shell.openExternal(url) })
+  setOpenExternalCallback((url: string) => {
+    if (isAllowedHttpUrl(url)) void shell.openExternal(url).catch(() => {})
+  })
   // 设置扫描回调：手机控制面板调用扫描时，使用与主 App 完全相同的扫描逻辑
   setScanCallback(async (folderPath: string, maxIntervalHours: number) => {
     // 强制从磁盘读取最新配置（文件监听器可能漏掉外部编辑，确保手机端始终使用最新配置）

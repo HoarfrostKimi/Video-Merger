@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 
 /**
  * 调用 IPC 接口并自动解包返回结果
@@ -64,7 +63,6 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
   // 已合并文件（投稿页）
   getMergedFiles: () => invokeApi('mergedFiles:get'),
   uploadMergedFiles: (filePaths: string[]) => invokeApi('mergedFiles:upload', filePaths),
-  deleteMergedFile: (fileName: string) => invokeApi('mergedFiles:delete', fileName),
 
   // CDP 投稿（uploadEngine === 'cdp' 时可用）
   biliUploadByCdp: (filePaths: string[]) => invokeApi('bili:uploadByCdp', filePaths),
@@ -79,40 +77,32 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
   listAllFiles: () => invokeApi('files:listAll'),
   deleteFiles: (paths: string[]) => invokeApi('files:delete', paths),
 
-  // 删除分组（仅分段源文件，已合并 MP4 由清理文件面板管理）
-  deleteSegments: (groups: Array<{ key: string; folderName: string; date: string; title: string; files: Array<{ path: string }> }>) => invokeApi('segments:delete', groups),
-
   // 后台运行
   minimizeToTray: () => invokeApi('window:minimizeToTray'),
   restoreFromTray: () => invokeApi('window:restoreFromTray'),
   forceQuit: () => invokeApi('app:forceQuit'),
 
-  // 配置变更监听（手机端操作后同步）
+  // 配置变更监听（手机端操作后同步）——包装回调，不向渲染层透传原始 IpcRendererEvent
   onConfigUpdated: (callback: () => void) => {
-    ipcRenderer.on('config:updated', callback)
-    return () => ipcRenderer.removeListener('config:updated', callback)
+    const listener = (): void => callback()
+    ipcRenderer.on('config:updated', listener)
+    return () => ipcRenderer.removeListener('config:updated', listener)
   },
 
   // 文件变更监听（手机端删除文件后同步刷新列表）
   onFilesChanged: (callback: () => void) => {
-    ipcRenderer.on('files:changed', callback)
-    return () => ipcRenderer.removeListener('files:changed', callback)
+    const listener = (): void => callback()
+    ipcRenderer.on('files:changed', listener)
+    return () => ipcRenderer.removeListener('files:changed', listener)
   },
 
   // 设置原生主题（影响窗口标题栏颜色）
   setNativeTheme: (darkMode: boolean) => invokeApi('theme:set', darkMode)
 }
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-ignore
-  window.electron = electronAPI
-  // @ts-ignore
-  window.api = api
+// 只暴露受控的 window.api；彻底移除未使用的 window.electron（任意 IPC/process.env）与非隔离回退分支
+try {
+  contextBridge.exposeInMainWorld('api', api)
+} catch (error) {
+  console.error('[preload] 暴露 api 失败:', error)
 }

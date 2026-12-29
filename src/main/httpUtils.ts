@@ -1,4 +1,15 @@
-// httpUtils.ts - HTTP 工具：Range 请求解析（手机端视频预览 / 插件文件服务共用）
+// httpUtils.ts - HTTP 工具：Range 请求解析与外部链接协议白名单
+
+/** 仅允许 http:/https: 外部 URL，拒绝 file: / 自定义协议 / javascript: 等 */
+export function isAllowedHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value) return false
+  try {
+    const u = new URL(value)
+    return u.protocol === 'https:' || u.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
 
 export interface ParsedRange {
   start: number

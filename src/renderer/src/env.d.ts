@@ -1,9 +1,6 @@
 /// <reference types="vite/client" />
 
 interface Window {
-  electron: {
-    openExternal: (url: string) => void
-  }
   api: {
     // 配置
     loadConfig: () => Promise<AppConfig>
