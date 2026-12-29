@@ -326,3 +326,71 @@ describe('Driver.clickCoverConfirm 视口内外分流', () => {
     await expect(ctx.d.clickCoverConfirm()).rejects.toThrow(/未找到封面/)
   })
 })
+
+describe('Driver.setCoverSlot 老方案（激活画布 + 真 file chooser）', () => {
+  function makeSlotConn(activeSeq: boolean[]) {
+    const sent: any[] = [];
+    const listeners: Record<string, Function[]> = {};
+    let evalCount = 0;
+    const conn: any = {
+      isClosed: false,
+      sent,
+      on: (ev: string, cb: Function) => {
+        (listeners[ev] = listeners[ev] || []).push(cb);
+        return () => { listeners[ev] = (listeners[ev] || []).filter(f => f !== cb); };
+      },
+      send: async (method: string, params: any) => {
+        sent.push({ method, params });
+        if (method === 'Runtime.evaluate') {
+          const exp = params.expression || '';
+          if (exp.includes('coverRatioPanel(')) {
+            evalCount++;
+            const act = activeSeq[Math.min(evalCount - 1, activeSeq.length - 1)];
+            return { result: { value: { ok: true, active: act, title: { x: 600, y: 435, w: 200, h: 20, visible: true }, canvas: { x: 700, y: 560, w: 420, h: 236, visible: true } } } };
+          }
+          if (exp.includes('findCoverUploadEntry(')) {
+            return { result: { value: { ok: true, c: { x: 548, y: 730, w: 160, h: 72, visible: true } } } };
+          }
+          if (exp.includes('viewport()')) return { result: { value: { w: 1443, h: 874 } } };
+          return { result: { value: true } };
+        }
+        return {};
+      },
+      emit(ev: string, payload: any, sid?: string) {
+        for (const cb of listeners[ev] || []) cb(payload, sid);
+      }
+    };
+    return conn;
+  }
+
+  it('未激活时先点标题切 active，再点上传封面入口，通过真 chooser backendNodeId 写文件且关闭拦截', async () => {
+    const conn = makeSlotConn([false, false, true]);
+    const d = new Driver(conn, 's1', () => {});
+    d.sleep = async () => {};
+    // 拦截开启后模拟点击「上传封面」入口弹出 chooser
+    const origSend = conn.send.bind(conn);
+    conn.send = async (method: string, params: any) => {
+      const r = await origSend(method, params);
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && params.y > 700) {
+        conn.emit('Page.fileChooserOpened', { backendNodeId: 4321 }, 's1');
+      }
+      return r;
+    };
+
+    const ok = await d.setCoverSlot('D:/169.jpg', '169');
+    expect(ok).toBe(true);
+
+    const setFiles = conn.sent.filter((x: any) => x.method === 'DOM.setFileInputFiles');
+    expect(setFiles).toHaveLength(1);
+    expect(setFiles[0].params).toEqual({ files: ['D:/169.jpg'], backendNodeId: 4321 });
+
+    const clicks = conn.sent.filter((x: any) => x.method === 'Input.dispatchMouseEvent' && x.params.type === 'mousePressed');
+    expect(clicks.length).toBeGreaterThanOrEqual(2);
+    expect(clicks[0].params.y).toBe(435); // 先点标题 (y=435)
+    expect(clicks[clicks.length - 1].params.y).toBe(730); // 后点上传封面入口 (y=730)
+
+    const inter = conn.sent.filter((x: any) => x.method === 'Page.setInterceptFileChooserDialog');
+    expect(inter[0].params.enabled).toBe(true);
+    expect(inter[inter.length - 1].params.enabled).toBe(false);
+  });
+});

@@ -379,56 +379,79 @@ describe('封面探针：按比例直接写各自的 image input（对齐插件 
     expect(PAGE_AGENT_SOURCE).not.toContain('`')
   })
 
-  function makeCoverUploader(callImpl: (method: string) => any) {
-    const writes: Array<{ files: string[]; index: number }> = []
+  function makeSlotUploader(slotOk: boolean, filledAfterCalls = 1) {
+    let slotCalls = 0
+    let probeCalls = 0
+    const writes: string[] = []
     const d: any = {
       conn: { isClosed: false },
       sleep: async () => {},
-      setFileToInput: async (files: string[], _picker: string, index: number) => {
-        writes.push({ files, index })
+      setFileToInput: async (files: string[]) => { writes.push(files[0]) },
+      setCoverSlot: async (_file: string, _ratio: string) => {
+        slotCalls++
+        return slotOk
       },
-      waitFor: async (fn: any) => (await fn()) || null,
+      waitFor: async (fn: any, opts: any) => {
+        for (let i = 0; i < 5; i++) {
+          const r = await fn()
+          if (r) return r
+        }
+        return null
+      },
       call: async (method: string) => {
-        if (method === 'coverInputsByRatio') return callImpl(method)
-        return { ok: true, filled: true }
+        if (method === 'coverPanelFilled') {
+          probeCalls++
+          return { ok: true, filled: probeCalls >= filledAfterCalls }
+        }
+        return { ok: true }
       }
     }
     const u: any = new BiliUploader(d, { visibility: '仅自己可见' }, () => {})
-    return { u, writes, d }
+    return { u, writes, getSlotCalls: () => slotCalls }
   }
 
-  it('fillCoverByInputs：写 4:3 触发重渲染导致比例丢失时，16:9 写原位置 #1 而不是覆盖 #0', async () => {
-    let calls = 0
-    const { u, writes } = makeCoverUploader(() => {
-      calls++
-      if (calls === 1) {
-        return {
-          ok: true, count: 3,
-          inputs: [{ i: 0, ratio: '43' }, { i: 1, ratio: '169' }, { i: 2, ratio: '' }]
-        }
-      }
-      // 模拟 Vue 重渲染后祖先类名短暂识别不出比例
-      return { ok: true, count: 2, inputs: [{ i: 0, ratio: '' }, { i: 1, ratio: '' }] }
-    })
-    const ok = await u.fillCoverByInputs({ ratio43: 'D:/c43.jpg', ratio169: 'D:/c169.jpg' })
+  it('fillCoverSlot 老路线：setCoverSlot 真 chooser 上传后，必须 coverPanelFilled 确认画布真出图才算成功，绝不写 input #0', async () => {
+    const { u, writes, getSlotCalls } = makeSlotUploader(true, 2)
+    const ok = await u.fillCoverSlot('169', 'D:/c169.jpg')
     expect(ok).toBe(true)
-    expect(writes).toEqual([
-      { files: ['D:/c43.jpg'], index: 0 },
-      { files: ['D:/c169.jpg'], index: 1 }
-    ])
+    expect(getSlotCalls()).toBe(1)
+    expect(writes).toEqual([])
   })
 
-  it('fillCoverByInputs：只有 1 个 input 时 16:9 不覆盖 #0 的 4:3，而是走画布槽位兜底', async () => {
-    const { u, writes } = makeCoverUploader(() => ({
-      ok: true, count: 1, inputs: [{ i: 0, ratio: '43' }]
-    }))
-    const slotSpy = vi.fn(async () => true)
-    u.fillCoverSlot = slotSpy
-    const ok = await u.fillCoverByInputs({ ratio43: 'D:/c43.jpg', ratio169: 'D:/c169.jpg' })
-    expect(ok).toBe(true)
-    expect(writes).toEqual([{ files: ['D:/c43.jpg'], index: 0 }])
-    expect(slotSpy).toHaveBeenCalledTimes(1)
-    expect(slotSpy).toHaveBeenCalledWith('169', 'D:/c169.jpg')
+  it('fillCoverSlot：连续 3 次画布未出图时返回 false，不退化成盲写 input #0', async () => {
+    const { u, writes, getSlotCalls } = makeSlotUploader(false, 999)
+    const ok = await u.fillCoverSlot('169', 'D:/c169.jpg')
+    expect(ok).toBe(false)
+    expect(getSlotCalls()).toBe(3)
+    expect(writes).toEqual([])
+  })
+
+  it('coverPanelFilled 防串画布误判：4:3 有 fabric canvas 而 16:9 是 empty 占位盒时，16:9 必须判 false', () => {
+    const wrap = new El('div', 'bcc-dialog__wrapper')
+    const dlg = wrap.append(new El('div', 'bcc-dialog'))
+    dlg.append(new El('div', 'cover-editor-head'))._text = '封面制作'
+    const panel = dlg.append(new El('div', 'cover-editor-panel'))
+    const canvasWrap = panel.append(new El('div', 'cover-editor-panel-canvas'))
+
+    const p43 = canvasWrap.append(new El('div', 'active')).setRect({ left: 100, top: 50, width: 420, height: 272 })
+    p43.append(new El('div', 'cover-editor-panel-canvas-title'))._text = '首页推荐封面（4:3）'
+    const box43 = p43.append(new El('div', 'cover-editor-panel-canvas-image editor_4_3')).setRect({ left: 100, top: 110, width: 420, height: 236 })
+    const cv = box43.append(new El('canvas', 'lower-canvas')).setRect({ left: 100, top: 110, width: 420, height: 236 })
+    ;(cv as any).width = 525
+    ;(cv as any).height = 295
+
+    const p169 = canvasWrap.append(new El('div', 'inactive')).setRect({ left: 100, top: 340, width: 420, height: 272 })
+    p169.append(new El('div', 'cover-editor-panel-canvas-title'))._text = '个人空间封面（16:9）'
+    p169.append(new El('div', 'cover-editor-panel-canvas-empty ratio_16_9')).setRect({ left: 100, top: 400, width: 420, height: 236 })
+
+    const body = new El('body', '')
+    body.append(wrap)
+    const api = run(body)
+
+    expect(api.coverRatioPanel('43').active).toBe(true)
+    expect(api.coverRatioPanel('169').active).toBe(false)
+    expect(api.coverPanelFilled('43').filled).toBe(true)
+    expect(api.coverPanelFilled('169').filled).toBe(false)
   })
 })
 

@@ -419,9 +419,7 @@ export class Driver {
    */
   async setCoverSlot(file: string, ratio: '43' | '169'): Promise<boolean> {
     const label = ratio === '169' ? '16:9' : '4:3'
-
-    // 1) 先把目标比例切成 active（否则图片会进另一块画布）
-    const panel = await this.call<{ ok: boolean; active?: boolean; canvas?: Rect; title?: Rect; reason?: string }>(
+    let panel = await this.call<{ ok: boolean; active?: boolean; canvas?: Rect; title?: Rect; reason?: string }>(
       'coverRatioPanel',
       ratio
     )
@@ -429,44 +427,61 @@ export class Driver {
       this.onLog(`找不到 ${label} 比例面板: ${panel.reason || ''}`)
       return false
     }
-    if (!panel.active) {
-      this.onLog(`切换封面编辑比例 → ${label}`)
-      // 必须点**画布中心**：点标题栏不会切（2026-12-05 实测 T1 成功 / T2 T3 T4 全失败）
-      const target = panel.canvas || panel.title
-      if (!target) return false
-      await this.clickRect(target)
-      const became = await this.waitFor(
-        async () => {
-          const p = await this.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio)
-          return p.ok && p.active ? p : null
-        },
-        { timeoutMs: 6000, intervalMs: 250 }
-      )
-      if (!became) {
-        this.onLog(`点 ${label} 画布后没有切成激活态`)
-        return false
-      }
-      this.onLog(`已切到 ${label} 画布`)
-      await this.sleep(400)
-    }
 
-    // 2) 唯一的「上传封面」入口 → 拦 chooser
-    const entry = await this.call<{ ok: boolean; c?: Rect; reason?: string }>('findCoverUploadEntry')
-    if (!entry.ok || !entry.c) {
-      this.onLog(`找不到「上传封面」入口: ${entry.reason || ''}`)
-      return false
-    }
-
+    // 全程开启文件选择框拦截：切画布过程中即使点到空画布直接弹框也不会卡在系统窗口，而是被我们接住写文件
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
     const chooserRef: { value: { backendNodeId?: number } | null } = { value: null }
     const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-      if (!sid || sid === this.sessionId) chooserRef.value = p
+      if ((!sid || sid === this.sessionId) && !chooserRef.value) chooserRef.value = p
     })
+    const isActive = async (): Promise<boolean> => {
+      const p = await this.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio).catch((): { ok: boolean; active?: boolean } => ({ ok: false }))
+      return !!(p.ok && p.active)
+    }
     try {
-      await this.clickRect(entry.c)
-      for (let i = 0; i < 16 && !chooserRef.value; i++) await this.sleep(150)
+      // 1) 先把目标比例切成 active（优先点标题栏——线上实测能切 active 且不弹文件框；再退回点画布中心）
+      if (!panel.active) {
+        this.onLog(`切换封面编辑比例 → ${label}`)
+        if (panel.title) {
+          await this.clickRect(panel.title).catch((e) => this.onLog(`点标题激活异常: ${(e as Error).message}`))
+          const becameByTitle = await this.waitFor(
+            async () => ((await isActive()) ? { ok: true } : null),
+            { timeoutMs: 3000, intervalMs: 200 }
+          )
+          if (!becameByTitle) this.onLog(`点标题未切成激活态，改点画布中心（已开 chooser 拦截）`)
+        }
+        if (!(await isActive()) && !chooserRef.value) {
+          const fresh = await this.call<{ ok: boolean; canvas?: Rect }>('coverRatioPanel', ratio)
+          const target = (fresh.ok && fresh.canvas) || panel.canvas
+          if (target) {
+            await this.clickRect(target).catch((e) => this.onLog(`点画布中心异常: ${(e as Error).message}`))
+            await this.waitFor(
+              async () => ((await isActive()) || chooserRef.value ? { ok: true } : null),
+              { timeoutMs: 2500, intervalMs: 200 }
+            )
+          }
+        }
+      }
+
+      // 2) 若画布点击已经弹出 chooser 就直接用；否则点弹窗底部统一「上传封面」入口
+      if (!chooserRef.value) {
+        if (!(await isActive())) {
+          this.onLog(`⚠ ${label} 画布未确认 active，仍尝试点「上传封面」入口（由后续画布出图复核把关）`)
+        }
+        const entry = await this.call<{ ok: boolean; c?: Rect; reason?: string }>('findCoverUploadEntry')
+        if (!entry.ok || !entry.c) {
+          this.onLog(`找不到「上传封面」入口: ${entry.reason || ''}`)
+          return false
+        }
+        await this.clickRect(entry.c)
+        for (let i = 0; i < 20 && !chooserRef.value; i++) await this.sleep(150)
+      }
+
       const chooser = chooserRef.value
-      if (!chooser?.backendNodeId) return false
+      if (!chooser?.backendNodeId) {
+        this.onLog(`点上传封面后未触发文件选择框（${label}）`)
+        return false
+      }
       const backendNodeId = chooser.backendNodeId
       let lastErr: Error | null = null
       for (let attempt = 1; attempt <= 3; attempt++) {
@@ -475,10 +490,11 @@ export class Driver {
           return true
         } catch (err) {
           lastErr = err as Error
-          await this.sleep(120)
+          await this.sleep(150)
         }
       }
-      throw lastErr ?? new Error('设置封面文件失败')
+      this.onLog(`封面 setFileInputFiles 失败: ${lastErr ? lastErr.message : '未知'}`)
+      return false
     } finally {
       off()
       await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: false }, this.sessionId).catch(() => { /* ignore */ })

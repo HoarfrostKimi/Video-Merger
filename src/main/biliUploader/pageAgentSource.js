@@ -231,11 +231,29 @@
   function findCoverPanel(ratio) {
     var is169 = ratio === '169'
     var suffix = is169 ? '.editor_16_9' : '.editor_4_3'
+    var emptySel = is169 ? '.cover-editor-panel-canvas-empty.ratio_16_9' : '.cover-editor-panel-canvas-empty.ratio_4_3'
     var want = is169 ? '16:9' : '4:3'
     var roots = []
     var dlg = currentCoverRoot()
     if (dlg) roots.push(dlg)
     roots.push(document)
+
+    // 0) 当前 B站 精确结构优先（2026-12-29 线上只读核实）：
+    //    有图 = .cover-editor-panel-canvas-image.editor_4_3 / .editor_16_9（内嵌 fabric canvas）
+    //    无图 = .cover-editor-panel-canvas-empty.ratio_4_3 / .ratio_16_9（空占位盒，传图后整块替换为有图节点）
+    //    外层包裹 div.active / div.inactive 记录当前哪块是激活态。
+    for (var r0 = 0; r0 < roots.length; r0++) {
+      var exact = []
+      var nodes = roots[r0].querySelectorAll('.cover-editor-panel-canvas-image' + suffix + ', ' + emptySel)
+      for (var n0 = 0; n0 < nodes.length; n0++) {
+        if (!isSelfPanel(nodes[n0]) && isVisible(nodes[n0])) exact.push(nodes[n0])
+      }
+      if (exact.length) {
+        var box = pickLastVisible(exact)
+        var emptyBox = (box.className || '').toString().indexOf('empty') >= 0
+        return { box: box, panel: stateWrapOf(box), how: emptyBox ? 'empty-exact' : 'class' }
+      }
+    }
 
     // 1) 类名（最准）
     for (var r = 0; r < roots.length; r++) {
@@ -289,6 +307,19 @@
     return null
   }
 
+  /** 向上找 class 带精确 token active / inactive 的状态容器（含自身） */
+  function stateWrapOf(box) {
+    var node = box
+    for (var i = 0; i < 7 && node && node !== document.body; i++) {
+      var tokens = ((node.className || '') + '').split(/\s+/)
+      for (var j = 0; j < tokens.length; j++) {
+        if (tokens[j] === 'active' || tokens[j] === 'inactive') return node
+      }
+      node = node.parentElement
+    }
+    return panelOf(box)
+  }
+
   /** 从画布向上找带 active / inactive 的面板容器（fillCoverSlot 靠它判断当前激活的是哪块） */
   function panelOf(box) {
     var node = box && box.parentElement
@@ -316,7 +347,8 @@
           diag: coverDiag(),
         }
       }
-      var panel = hit.panel || panelOf(hit.box)
+      var panel = stateWrapOf(hit.box) || hit.panel || panelOf(hit.box)
+      if (panel && panel.scrollIntoView) panel.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
       var cls = panel ? (panel.className || '').toString() : ''
       // 'inactive'.indexOf('active') 也会命中 —— 必须按 class token 判断
       var tokens = cls.split(/\s+/)
@@ -324,11 +356,17 @@
       for (var i = 0; i < tokens.length; i++) if (tokens[i] === 'active') active = true
 
       var title = panel && panel.querySelector ? panel.querySelector('.cover-editor-panel-canvas-title') : null
+      if (!title && hit.box) {
+        var n = hit.box.parentElement
+        for (var upT = 0; upT < 4 && n && !title; upT++) {
+          if (n.querySelector) title = n.querySelector('.cover-editor-panel-canvas-title')
+          n = n.parentElement
+        }
+      }
       return {
         ok: true,
         how: hit.how,
         active: active,
-        /** 点**画布中心**才能把这块切成 active（2026-12-05 实测：点标题无效） */
         canvas: centerOf(hit.box),
         title: title ? centerOf(title) : null,
       }
@@ -546,23 +584,24 @@
       }
     },
 
-    /** 指定比例的画布里是否已经有图（写完 input 之后用来确认真的填上了） */
+    /** 指定比例的画布里是否真的有图：空占位盒直接 false；有图盒只看盒子内部的 canvas/img（不把邻近画布算进来） */
     coverPanelFilled(ratio) {
       try {
         var hit = findCoverPanel(ratio)
         if (!hit || !hit.box) return { ok: false, filled: false, reason: '没找到画布' }
-        var scope = hit.panel || hit.box
-        var imgs = scope.querySelectorAll('img, canvas, [style*="background-image"]')
+        var boxCls = (hit.box.className || '').toString()
+        if (boxCls.indexOf('empty') >= 0) return { ok: true, filled: false, count: 0 }
+        var imgs = hit.box.querySelectorAll('img, canvas')
         var n = 0
         for (var i = 0; i < imgs.length; i++) {
           var el = imgs[i]
           var r = el.getBoundingClientRect()
           if (r.width <= 60 || r.height <= 40) continue
-          var nat = el.naturalWidth || el.width || 0
-          if (nat > 50) { n++; continue }
-          var bg = ''
-          try { bg = window.getComputedStyle(el).backgroundImage || '' } catch (e2) { bg = '' }
-          if (bg && bg.indexOf('none') < 0 && bg.length > 8) n++
+          if ((el.tagName || '').toLowerCase() === 'canvas') {
+            if ((el.width || 0) > 50) n++
+          } else if ((el.naturalWidth || 0) > 50) {
+            n++
+          }
         }
         return { ok: true, filled: n > 0, count: n }
       } catch (err) {

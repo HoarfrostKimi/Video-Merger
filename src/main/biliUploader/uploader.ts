@@ -778,19 +778,17 @@ export class BiliUploader {
     }
     this.onLog(`4:3 与 16:9 两块封面画布都在（定位方式: 4:3=${panels.a.how}, 16:9=${panels.b.how}）`)
 
-    // 4. 填封面：**主路径 = 直接往每个比例各自的 image input 写文件**（对齐插件 steps/cover.js）
+    // 4. 填封面：**主路径 = 老方案（先切对应比例画布激活 → 点「上传封面」→ 真 file chooser 传图）**
     //
-    // 2026-12-05 定位到的关键事实：B站 的封面编辑器给 4:3 / 16:9 各准备了一个隐藏的 image input，
-    // 往里面写文件就填对应比例 —— 不需要「点画布切激活态 + 点上传入口等文件选择框」。
-    // 旧路线在第 2 个视频上整套失效（画布切不成激活态、文件选择框弹不出来），
-    // 每个比例还要重试 2 次，所以又慢又只填得上一张；这里改成写 input，快且两个比例都能填。
-    const wrote = await this.fillCoverByInputs(frames)
-    if (!wrote) {
-      this.onLog('按比例写 input 失败 → 退回旧路线（点画布切激活态 + 等文件选择框）')
-      const got43 = await this.fillCoverSlot('43', frames.ratio43)
-      const got169 = await this.fillCoverSlot('169', frames.ratio169)
-      if (!got169) this.onLog('⚠ 16:9 画布仍为空（两张封面没能各传各的）')
-      if (got43 && got169) this.onLog('两张封面已分别填进 4:3 与 16:9 画布')
+    // 2026-12-29 用户明确要求用回老方案，且线上实测验证通过：
+    // 「直接往隐藏 input 写文件」在当前 B站 组件里 input 归属容易认错（16:9 空盒的 input 和共享 .cover-upload input 混排），
+    // 会出「写完探针报成功、实际 16:9 画布还是空的」。老方案用真 file chooser 并逐块复核画布出图，更可靠。
+    const got43 = await this.fillCoverSlot('43', frames.ratio43)
+    const got169 = await this.fillCoverSlot('169', frames.ratio169)
+    if (!got43 || !got169) {
+      this.onLog(`画布上传老路线有比例未确认（4:3=${got43}，16:9=${got169}），对未确认比例补写 input 兜底并复核`)
+      if (!got43) await this.writeCoverInput('43', frames.ratio43)
+      if (!got169) await this.writeCoverInput('169', frames.ratio169)
     }
 
     // 5. 等上传完成（预览图出现）
@@ -808,6 +806,16 @@ export class BiliUploader {
     this.onLog(`封面上传完成（预览方式: ${uploaded.how}）`)
     const pv = await this.d.call<{ ok: boolean; count: number }>('coverPreviewCount')
     this.onLog(`封面预览区已出图 ${pv.count ?? '?'} 处`)
+    // 点「完成」前硬核对两块画布各自有图（16:9 空画布时点完成 B站 根本不关弹窗，必须在这里拦截并说明）
+    const filled43 = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', '43')
+    const filled169 = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', '169')
+    if (!filled43.filled || !filled169.filled) {
+      throw new Error(
+        `封面前复核未通过：4:3 画布${filled43.filled ? '已有图' : '为空'}、` +
+          `16:9 画布${filled169.filled ? '已有图' : '为空'}，已停止点击「完成」（未投稿）`
+      )
+    }
+    this.onLog('4:3 与 16:9 两块画布均已确认出图，准备点「完成」')
 
     // 6. 点「完成」并确认弹窗关闭
     //
@@ -882,104 +890,6 @@ export class BiliUploader {
   }
 
   /**
-   * 主路径：按比例往各自的 image input 写文件（插件 steps/cover.js 的做法）。
-   *
-   * - 能从祖先容器判断出比例（类名 editor_4_3 / editor_16_9 或文案 4:3 / 16:9）→ 各写各的裁剪图；
-   * - 判断不出来 → 与插件一致：把 4:3 那张写进**所有** image input（保证两个比例都有图），并如实打日志；
-   * - 一个 input 都没有 → 返回 false，让上层退回旧路线。
-   *
-   * 写完逐个比例复核「画布里真的出图了」，没有就再补写一次。
-   */
-  private async fillCoverByInputs(frames: FrameResult): Promise<boolean> {
-    type Map = {
-      ok: boolean
-      count: number
-      inputs: Array<{ i: number; ratio: string; accept: string }>
-      reason?: string
-    }
-    const probe = (): Promise<Map> => this.d.call<Map>('coverInputsByRatio')
-    const first = await probe()
-
-    if (!first.ok || !first.count) {
-      this.onLog(`封面弹窗里没找到 image input（${first.reason || '数量为 0'}）`)
-      return false
-    }
-    this.onLog(
-      `找到 ${first.count} 个封面 image input：` +
-        first.inputs.map((x) => `#${x.i}=${x.ratio || '比例未知'}`).join('，')
-    )
-
-    // 每个比例只计划写一次，并用「原位置 pos」做重新探测后的位置参考（不能用按比例的 ordinal 当下标用）
-    const usedStart = new Set<number>()
-    const plan: Array<{ ratio: '43' | '169'; pos: number }> = []
-    for (const ratio of ['43', '169'] as const) {
-      const init = first.inputs.find((x) => x.ratio === ratio && !usedStart.has(x.i))
-        || first.inputs.find((x) => !x.ratio && !usedStart.has(x.i))
-      if (init) {
-        usedStart.add(init.i)
-        plan.push({ ratio, pos: first.inputs.indexOf(init) })
-      }
-    }
-    if (!plan.length) return false
-
-    const done: Record<'43' | '169', boolean> = { '43': false, '169': false }
-    const writtenIndices: number[] = []
-
-    for (const item of plan) {
-      const { ratio } = item
-      const file = ratio === '169' ? frames.ratio169 : frames.ratio43
-      const label = ratio === '169' ? '16:9' : '4:3'
-      // 每写一个都重新探测：写文件会触发 Vue 重渲染、替换 input 节点，下标可能错位
-      const now = await probe()
-      if (!now.ok || !now.count) {
-        this.onLog(`写 ${label} 前重新探测失败（${now.reason || '数量为 0'}）`)
-        continue
-      }
-      let target = now.inputs.find((x) => x.ratio === ratio && !writtenIndices.includes(x.i))
-      if (!target) {
-        const atPos = now.inputs[item.pos]
-        if (atPos && !writtenIndices.includes(atPos.i) && (!atPos.ratio || atPos.ratio === ratio)) target = atPos
-      }
-      if (!target) target = now.inputs.find((x) => !x.ratio && !writtenIndices.includes(x.i))
-
-      if (!target) {
-        this.onLog(`${label} 没有剩余独立的封面 input（共 ${now.inputs.length} 个，另一个 input 已写过另一比例），不重复覆盖`)
-        continue
-      }
-      try {
-        await this.d.setFileToInput([file], 'cover', target.i)
-        writtenIndices.push(target.i)
-        done[ratio] = true
-        this.onLog(`已写入 ${label} 封面 input #${target.i}: ${basename(file)}`)
-      } catch (err) {
-        this.onLog(`写 ${label} 封面 input #${target.i} 失败: ${(err as Error).message}`)
-      }
-      await this.d.sleep(600)
-    }
-
-    // 只有 1 个 input 导致 16:9 没独立 input 可写时，单独走画布激活兜底补 16:9（绝不往 #0 再写一遍把 4:3 覆盖掉）
-    if (done['43'] && !done['169']) {
-      this.onLog('单独用画布激活路线补传 16:9（不覆盖已写好的 4:3）')
-      done['169'] = await this.fillCoverSlot('169', frames.ratio169)
-    }
-
-    // 复核两个比例的画布是否真的出图 —— 只作日志，不因为「没探测到图」就退回慢的旧路线
-    for (const ratio of ['43', '169'] as const) {
-      if (!done[ratio]) continue
-      const label = ratio === '169' ? '16:9' : '4:3'
-      const st = await this.d.waitFor(
-        async () => {
-          const r = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', ratio)
-          return r.ok && r.filled ? r : null
-        },
-        { timeoutMs: 6000, intervalMs: 400 }
-      )
-      this.onLog(st ? `${label} 画布已出图` : `${label} 画布暂未探到图（继续，不回退旧路线）`)
-    }
-    return done['43'] || done['169']
-  }
-
-  /**
    * 只往某一个比例自己的 image input 写一张图（点「不同步，手动编辑」后补 16:9 用）。
    * 比例判断不出来就返回 false，交给旧路线。
    */
@@ -1005,10 +915,10 @@ export class BiliUploader {
           const r = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', ratio)
           return r.ok && r.filled ? r : null
         },
-        { timeoutMs: 6000, intervalMs: 400 }
+        { timeoutMs: 8000, intervalMs: 400 }
       )
-      this.onLog(filled ? `${label} 画布已出图` : `${label} 画布暂未探到图（继续）`)
-      return true
+      this.onLog(filled ? `${label} 画布已出图` : `${label} input 写入后画布仍未探到图（不算成功）`)
+      return !!filled
     } catch (err) {
       this.onLog(`写 ${label} 封面 input 失败: ${(err as Error).message}`)
       return false
@@ -1024,61 +934,33 @@ export class BiliUploader {
    */
   private async fillCoverSlot(ratio: '43' | '169', file: string): Promise<boolean> {
     const label = ratio === '169' ? '16:9' : '4:3'
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         if (await this.d.setCoverSlot(file, ratio)) {
-          this.onLog(`已上传 ${label} 封面: ${basename(file)}`)
-          await this.d.sleep(1200)
-          // 复核：传完之后目标比例必须仍是激活态，否则图片进了另一块画布
-          const p = await this.d.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio)
-          if (p.ok && p.active) {
-            this.onLog(`${label} 画布已接收图片（仍为激活态）`)
+          this.onLog(`已交给 ${label} 封面入口上传（第 ${attempt} 次）: ${basename(file)}，等待画布出图...`)
+          const filled = await this.d.waitFor(
+            async () => {
+              const r = await this.d.call<{ ok: boolean; filled: boolean }>('coverPanelFilled', ratio)
+              return r.ok && r.filled ? r : null
+            },
+            { timeoutMs: 15000, intervalMs: 500 }
+          )
+          if (filled) {
+            this.onLog(`${label} 画布已确认出图（真 file chooser 上传完成）`)
             return true
           }
-          this.onLog(`⚠ ${label} 传完后不是激活态，图片可能进了别的比例（第 ${attempt} 次）`)
+          this.onLog(`${label} 文件已提交但画布 15s 内未出图，准备重试（第 ${attempt}/3 次）`)
         } else {
-          this.onLog(`上传 ${label} 封面失败：点「上传封面」后没弹出文件选择框（第 ${attempt} 次）`)
+          this.onLog(`上传 ${label} 封面未完成：未拿到文件选择框或未写入成功（第 ${attempt}/3 次）`)
         }
       } catch (err) {
-        this.onLog(`上传 ${label} 封面异常: ${(err as Error).message}`)
+        this.onLog(`上传 ${label} 封面异常: ${(err as Error).message}（第 ${attempt}/3 次）`)
       }
-
-      // 真实鼠标点不中（多半是画布没切成激活态）→ 用元素级 click() 兜底激活一次再试。
-      // 2026-12-05 第 2 个视频：定位到残留弹窗时，真实点击全部落空，
-      // 两次重试都白等；这里把「激活」单独拎出来补救，能明显缩短封面这一步的耗时。
-      if (attempt === 1) {
-        const act = await this.d.call<{ ok: boolean; how?: string; reason?: string }>('activateCoverPanel', ratio)
-        if (act.ok) this.onLog(`${label} 画布已用元素级点击切成激活态（${act.how}）`)
-        else this.onLog(`元素级点击也没能激活 ${label} 画布（${act.reason || '未知'}）`)
-        await this.d.sleep(500)
-      } else {
-        await this.d.sleep(800)
-      }
+      await this.d.sleep(800)
     }
-
-    if (ratio === '43') {
-      // 4:3 兜底：直接写 .cover-upload 的 input —— 此刻激活的正是 4:3 画布，
-      // 这个 input 就是刚才那个「上传封面」入口自己的 input。
-      await this.d.call('findCoverInputs')
-      await this.d.setFileToInput([file], 'cover', 0)
-      this.onLog(`已上传 4:3 封面（写 input 兜底）: ${basename(file)}`)
-      await this.d.sleep(1200)
-      return true
-    }
-    // 16:9 也给一次 input 兜底：先确保 16:9 是激活态，再写同一个 input
-    const act = await this.d.call<{ ok: boolean; how?: string; reason?: string }>('activateCoverPanel', ratio)
-    this.onLog(act.ok ? `16:9 已切成激活态（${act.how}），再写 input 兜底` : `16:9 仍非激活态（${act.reason || '未知'}），仍尝试写 input`)
-    await this.d.call('findCoverInputs')
-    await this.d.setFileToInput([file], 'cover', 0).catch((e) => this.onLog(`16:9 写 input 兜底失败: ${(e as Error).message}`))
-    await this.d.sleep(1200)
-    const p = await this.d.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio)
-    return !!(p.ok && p.active)
+    return false
   }
 
-  /**
-   * 终检：投稿前把四项设置读回来核对。
-   * 这是旧方案最大的缺口 —— 现在任何一项不符都不会投稿。
-   */
   private async verifyBeforeSubmit(expectedTitle: string, expectedCards?: number): Promise<void> {
     if (!this.opts.strictVerify) {
       this.onLog('终检已关闭（strictVerify=false），跳过')
