@@ -30,7 +30,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:/n          fetch-depth: 0
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -54,6 +55,8 @@ jobs:
         run: npm run typecheck
 
       - name: Docs & changelog consistency
+        env:
+          CI_DIFF_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: npm run check:docs -- --ci
 
       - name: Unit tests + extension dist consistency check

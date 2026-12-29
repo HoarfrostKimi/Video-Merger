@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { validateChangelogStructure } from './lib/changelogCore.mjs'
 import { renderCodeMap } from './lib/codemapCore.mjs'
+import { validateWorkflowDoc } from './lib/checkCore.mjs'
+import { createRequire } from 'node:module'
+import { readdirSync } from 'node:fs'
+
+const require = createRequire(import.meta.url)
+const yaml = require('js-yaml')
 
 const AI_POINTER_FILES = ['CLAUDE.md', 'GEMINI.md', '.cursorrules', '.github/copilot-instructions.md']
 const AI_WORKFLOW_SCRIPTS = ['check:all', 'change', 'map', 'ai:context', 'verify:pack', 'update:local', 'release']
@@ -59,7 +65,20 @@ function checkStatic() {
     if (!agText.includes(`npm run ${s}`)) errors.push(`AGENTS.md 未说明 AI 自助命令 npm run ${s}`)
   }
 
-  // 6. 防已知过时误导文案回潮（与当前代码行为直接冲突的旧说法）
+  // 6. GitHub Actions workflow 语法与键名 schema 检查（确保推上云端后不会因为 YAML 结构问题 0 jobs 启动失败）
+  const wfDir = join(ROOT, '.github', 'workflows')
+  if (existsSync(wfDir)) {
+    for (const f of readdirSync(wfDir).filter((x) => /\.(yml|yaml)$/.test(x))) {
+      try {
+        const doc = yaml.load(readFileSync(join(wfDir, f), 'utf-8'))
+        for (const err of validateWorkflowDoc(doc)) errors.push(`workflow ${f}: ${err}`)
+      } catch (e) {
+        errors.push(`workflow ${f} YAML 解析失败: ${e.message}`)
+      }
+    }
+  }
+
+  // 7. 防已知过时误导文案回潮（与当前代码行为直接冲突的旧说法）
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8')
   const staleClaims = [
     ['Zustand', '当前项目未使用 Zustand（依赖已移除）'],
@@ -73,20 +92,30 @@ function checkStatic() {
 }
 
 function checkCiChangelogSync() {
-  // 在 CI（有完整 git 历史 origin/master）检查：本次推送若改了 src/** 或 package.json，必须动过 CHANGELOG.md
-  const baseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'origin/master'
-  const r = spawnSync('git', ['diff', '--name-only', `${baseRef}...HEAD`], { cwd: ROOT, encoding: 'utf-8' })
+  // 直接 push 到 master 时 origin/master 已等于新 HEAD，必须用 github.event.before 精确比对本次推送的文件
+  const envBase = String(process.env.CI_DIFF_BASE || '').trim()
+  const zeroSha = /^0{40}$/.test(envBase)
+  const base = envBase && !zeroSha ? envBase : (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'HEAD~1')
+  const r = spawnSync('git', ['diff', '--name-only', base, 'HEAD'], { cwd: ROOT, encoding: 'utf-8' })
   if (r.status !== 0) {
-    console.warn('[check:docs] 无法获取与', baseRef, '的差异（跳过 --ci 差异检查）:', (r.stderr || '').trim())
+    console.warn('[check:docs] 无法获取本次提交差异，退化为最近一次提交检查:', (r.stderr || '').trim())
+    const r2 = spawnSync('git', ['diff', '--name-only', 'HEAD~1', 'HEAD'], { cwd: ROOT, encoding: 'utf-8' })
+    if (r2.status !== 0) return
+    checkChangedList(r2.stdout.split(/\r?\n/).filter(Boolean))
     return
   }
-  const changed = r.stdout.split(/\r?\n/).filter(Boolean)
+  checkChangedList(r.stdout.split(/\r?\n/).filter(Boolean))
+}
+
+function checkChangedList(changed) {
+  const out = []
   if (!changed.length) return
   const touchesCode = changed.some((f) => f.startsWith('src/') || f.startsWith('bilibili-extension/src/') || f === 'package.json')
   const touchedChangelog = changed.includes('CHANGELOG.md')
   if (touchesCode && !touchedChangelog) {
-    errors.push('本次代码变更未同步更新 CHANGELOG.md（请在 [Unreleased] 下记录本次变更后再推送）')
+    out.push('本次代码变更未同步更新 CHANGELOG.md（请在 [Unreleased] 下记录本次变更后再推送）')
   }
+  errors.push(...out)
 }
 
 checkStatic()

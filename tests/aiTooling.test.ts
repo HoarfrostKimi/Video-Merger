@@ -6,7 +6,7 @@ import { appendUnreleasedEntry, validateChangelogStructure } from '../scripts/li
 // @ts-expect-error 纯 JS 脚本
 import { parseChangeArgs } from '../scripts/add-change.mjs'
 // @ts-expect-error 纯 JS 脚本
-import { extractErrorTail, formatCheckSummary } from '../scripts/lib/checkCore.mjs'
+import { extractErrorTail, formatCheckSummary, validateWorkflowDoc } from '../scripts/lib/checkCore.mjs'
 // @ts-expect-error 纯 JS 脚本
 import { buildCheckSteps } from '../scripts/check-all.mjs'
 
@@ -80,5 +80,13 @@ describe('check:all 错误摘要与 JSON 模式', () => {
     const data = JSON.parse(r.stdout)
     expect(data.steps.length).toBe(6)
     expect(data.steps.join(',')).toContain('strict 类型检查')
+  })
+
+  it('validateWorkflowDoc 拦截 "with:/n" 这类非法键和缺 run/uses 的 step，放行正常 workflow', () => {
+    const bad = { name: 'CI', jobs: { j: { 'runs-on': 'windows-latest', steps: [{ name: 'c', uses: 'actions/checkout@v4', 'with:/n': 'x' }, { name: 'empty' }] } } }
+    const errs = validateWorkflowDoc(bad)
+    expect(errs.some((e: string) => e.includes('"with:/n"'))).toBe(true)
+    expect(errs.some((e: string) => e.includes('既没有 uses 也没有 run'))).toBe(true)
+    expect(validateWorkflowDoc({ name: 'CI', jobs: { j: { 'runs-on': 'windows-latest', steps: [{ run: 'npm test' }] } } })).toEqual([])
   })
 })
