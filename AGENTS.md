@@ -94,7 +94,7 @@ npm run dist           # 打 NSIS 安装包 dist/video-merger-<version>-setup.ex
 5. **打包别传 `CI=true`**：
    传 `CI=true` 会让 electron-builder 尝试自动发布 GitHub Release 并报缺 `GH_TOKEN`（此时 exe 其实已生成，但退出码 1）。本地打包保持 `CI` 未定义并设 `CSC_IDENTITY_AUTO_DISCOVERY=false`（无代码签名证书，跳过签名）。
 6. **tsc 编译输出目录**：
-   `tsconfig.node.json` 的 `outDir` 指向 `node_modules/.cache/ts-build/node`，不要让 `tsc -b` 往 `out/` 写编译产物（`out/` 只由 electron-vite 生成 main/preload/renderer，安装包也只应包含这些）。
+   `tsconfig.node.json` 与 `tsconfig.web.json` 的 `outDir` 都指向 `node_modules/.cache/ts-build/...`（否则 `composite: true` 下跑 `tsc -b` 会把 `.js`/`.d.ts` 写进 `out/` 或源码旁边），不要让 `tsc -b` 污染 `out/`（`out/` 只由 electron-vite 生成 main/preload/renderer）。
 
 ## 5. 安全与业务红线（改动时绝不可破坏）
 

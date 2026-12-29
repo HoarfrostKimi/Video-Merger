@@ -10,6 +10,7 @@
     "skipLibCheck": true,
     "strict": true,
     "baseUrl": ".",
+    "outDir": "./node_modules/.cache/ts-build/web",
     "tsBuildInfoFile": "./node_modules/.cache/ts-build/tsconfig.web.tsbuildinfo",
     "paths": {
       "@/*": ["src/renderer/src/*"]
