@@ -10,10 +10,10 @@
 //   2) 类名找不到时退到标题文案（首页推荐封面（4:3）/ 个人空间封面（16:9）），再退到顺序；
 //   3) 任何情况下都不许抛异常，失败必须带诊断信息。
 
-import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
 import { PAGE_AGENT_SOURCE } from '../src/main/biliUploader/pageAgent'
+import { Driver } from '../src/main/biliUploader/driver'
+import { BiliUploader } from '../src/main/biliUploader/uploader'
 
 // ---------------- 最小 DOM 桩 ----------------
 const ZERO = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
@@ -375,14 +375,60 @@ describe('封面探针：按比例直接写各自的 image input（对齐插件 
     expect(r.filled).toBe(false)
   })
 
-  it('源码层面：主路径必须存在，且仍保留旧路线做兜底', () => {
-    const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    expect(up).toContain('fillCoverByInputs')
-    expect(up).toContain("'coverInputsByRatio'")
-    // 旧路线不能删：input 找不到时还要靠它
-    expect(up).toContain('fillCoverSlot')
-    // 探针源码里不能出现反引号（PAGE_AGENT_SOURCE 是 String.raw 模板）
+  it('探针源码里不能出现反引号（注入模板约束）', () => {
     expect(PAGE_AGENT_SOURCE).not.toContain('`')
+  })
+
+  function makeCoverUploader(callImpl: (method: string) => any) {
+    const writes: Array<{ files: string[]; index: number }> = []
+    const d: any = {
+      conn: { isClosed: false },
+      sleep: async () => {},
+      setFileToInput: async (files: string[], _picker: string, index: number) => {
+        writes.push({ files, index })
+      },
+      waitFor: async (fn: any) => (await fn()) || null,
+      call: async (method: string) => {
+        if (method === 'coverInputsByRatio') return callImpl(method)
+        return { ok: true, filled: true }
+      }
+    }
+    const u: any = new BiliUploader(d, { visibility: '仅自己可见' }, () => {})
+    return { u, writes, d }
+  }
+
+  it('fillCoverByInputs：写 4:3 触发重渲染导致比例丢失时，16:9 写原位置 #1 而不是覆盖 #0', async () => {
+    let calls = 0
+    const { u, writes } = makeCoverUploader(() => {
+      calls++
+      if (calls === 1) {
+        return {
+          ok: true, count: 3,
+          inputs: [{ i: 0, ratio: '43' }, { i: 1, ratio: '169' }, { i: 2, ratio: '' }]
+        }
+      }
+      // 模拟 Vue 重渲染后祖先类名短暂识别不出比例
+      return { ok: true, count: 2, inputs: [{ i: 0, ratio: '' }, { i: 1, ratio: '' }] }
+    })
+    const ok = await u.fillCoverByInputs({ ratio43: 'D:/c43.jpg', ratio169: 'D:/c169.jpg' })
+    expect(ok).toBe(true)
+    expect(writes).toEqual([
+      { files: ['D:/c43.jpg'], index: 0 },
+      { files: ['D:/c169.jpg'], index: 1 }
+    ])
+  })
+
+  it('fillCoverByInputs：只有 1 个 input 时 16:9 不覆盖 #0 的 4:3，而是走画布槽位兜底', async () => {
+    const { u, writes } = makeCoverUploader(() => ({
+      ok: true, count: 1, inputs: [{ i: 0, ratio: '43' }]
+    }))
+    const slotSpy = vi.fn(async () => true)
+    u.fillCoverSlot = slotSpy
+    const ok = await u.fillCoverByInputs({ ratio43: 'D:/c43.jpg', ratio169: 'D:/c169.jpg' })
+    expect(ok).toBe(true)
+    expect(writes).toEqual([{ files: ['D:/c43.jpg'], index: 0 }])
+    expect(slotSpy).toHaveBeenCalledTimes(1)
+    expect(slotSpy).toHaveBeenCalledWith('169', 'D:/c169.jpg')
   })
 })
 
@@ -409,11 +455,26 @@ describe('封面探针：源码层面的硬约束', () => {
     expect(calls.length).toBeLessThanOrEqual(4)
   })
 
-  it('真实鼠标点击必须有视口保护（点在视口外会落到浏览器标签栏，把页面关掉）', () => {
-    const drv = readFileSync(resolve(__dirname, '../src/main/biliUploader/driver.ts'), 'utf-8')
-    const fn = drv.slice(drv.indexOf('async clickRect'), drv.indexOf('async clickAt'))
-    expect(fn).toContain("'viewport'")
-    expect(fn).toContain('点击坐标在视口外')
-    expect(PAGE_AGENT_SOURCE).toContain('viewport()')
+  it('真实鼠标点击有视口保护（运行验证）：视口外坐标不发鼠标事件，视口内正常发送', async () => {
+    const mouseEvents: any[] = []
+    const conn: any = {
+      isClosed: false,
+      on: () => () => {},
+      send: async (method: string, params: any) => {
+        if (method === 'Runtime.evaluate' && (params.expression || '').includes('viewport')) {
+          return { result: { value: { w: 1442, h: 834 } } }
+        }
+        if (method === 'Input.dispatchMouseEvent') mouseEvents.push(params)
+        return {}
+      }
+    }
+    const d = new Driver(conn, 's1', () => {})
+    d.sleep = async () => {}
+
+    await expect(d.clickRect({ x: 1264, y: 838, w: 128, h: 36, visible: true })).rejects.toThrow('点击坐标在视口外')
+    expect(mouseEvents.length).toBe(0)
+
+    await d.clickRect({ x: 1264, y: 800, w: 128, h: 30, visible: true })
+    expect(mouseEvents.length).toBe(3)
   })
 })

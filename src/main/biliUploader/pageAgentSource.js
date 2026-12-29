@@ -1215,20 +1215,22 @@
       return { done: false, reason: '无预览图' }
     },
 
-    /** 封面确认按钮（「完成」） */
+    /** 封面确认按钮（「完成」）：先尝试滚入视口，并如实返回中心点是否在视口内 */
     findCoverConfirm() {
       var dlg = findCoverDialog()
       var root = dlg || document
       var labels = ['完成', '确定', '应用', '保存', '保存封面', '确认封面', '完成编辑', '使用此封面']
+      var b = null
+      var pickedLabel = ''
       for (var i = 0; i < labels.length; i++) {
         var el = findExactText(labels[i], root)
         if (el) {
-          var b = toClickable(el)
-          if (b) return { ok: true, label: labels[i], enabled: isBtnEnabled(b), c: centerOf(b) }
+          var cand = toClickable(el)
+          if (cand) { b = cand; pickedLabel = labels[i]; break }
         }
       }
       var footer = root.querySelector('.bcc-dialog__footer, .bcc-dialog [class*="footer"]')
-      if (footer) {
+      if (!b && footer) {
         var btns = Array.prototype.slice.call(footer.querySelectorAll('button, [role="button"], [class*="button"], [class*="btn"]'))
           .filter(function (x) { return (x.textContent || '').trim().length > 0 })
         var primary = null
@@ -1236,7 +1238,17 @@
           if (/primary|submit|confirm|main/i.test((btns[j].className || '').toString())) { primary = btns[j]; break }
         }
         var pick = primary || btns[btns.length - 1]
-        if (pick) return { ok: true, label: 'footer兜底', enabled: isBtnEnabled(pick), c: centerOf(pick) }
+        if (pick) { b = pick; pickedLabel = 'footer兜底' }
+      }
+      if (b) {
+        if (b.scrollIntoView) b.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+        window.__biliAgentCoverConfirm = b
+        var r = b.getBoundingClientRect()
+        var c = centerOf(b)
+        var vw = window.innerWidth || 0
+        var vh = window.innerHeight || 0
+        var inVp = r.width > 0 && r.height > 0 && c.x >= 0 && c.x < vw && c.y >= 0 && c.y < vh
+        return { ok: true, label: pickedLabel, enabled: isBtnEnabled(b), c: c, inViewport: inVp }
       }
       // 诊断：把按钮区结构返回，便于改版时定位
       var texts = []
@@ -1246,6 +1258,18 @@
         if (txt) texts.push(txt)
       }
       return { ok: false, buttons: texts, footer: footer ? footer.outerHTML.replace(/\s+/g, ' ').slice(0, 400) : null }
+    },
+
+    /** 封面「完成」元素级点击兜底：弹窗被窗口下沿截断时，只点封面弹窗内这个按钮本身，绝不发视口外坐标 */
+    clickCoverConfirmDom() {
+      var info = api.findCoverConfirm()
+      if (!info.ok) return { ok: false, reason: '未找到封面确认按钮' }
+      var btn = window.__biliAgentCoverConfirm
+      if (!btn || !document.body.contains(btn)) return { ok: false, reason: '封面确认按钮节点已失效' }
+      if (!info.enabled) return { ok: false, reason: '封面确认按钮当前不可用（disabled）' }
+      if (!btn.click) return { ok: false, reason: '元素不支持 click()' }
+      btn.click()
+      return { ok: true, how: 'dom-click', label: info.label }
     },
 
     /** 封面弹窗关闭按钮（跳过封面时用） */

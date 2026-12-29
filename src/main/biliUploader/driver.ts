@@ -232,7 +232,7 @@ export class Driver {
       if (x < 0 || y < 0 || x >= vp.w || y >= vp.h) {
         throw new Error(
           `点击坐标在视口外（x=${x}, y=${y}，视口 ${vp.w}x${vp.h}）—— 已拒绝点击，` +
-            '避免点到浏览器标签栏把页面关掉。目标元素没有滚进视口，多半是定位到了残留弹窗。'
+            '避免点到浏览器窗口外/标签栏。目标中心点超出当前视口（可能被窗口下沿截断或需先滚动），应改用元素级点击兜底。'
         )
       }
     }
@@ -250,6 +250,27 @@ export class Driver {
   async clickAt(c: Rect | undefined, opts?: { delayMs?: number }): Promise<void> {
     if (!c) throw new Error('缺少点击坐标')
     await this.clickRect(c, opts)
+  }
+
+  /**
+   * 点击封面弹窗「完成」按钮：优先真实鼠标事件；弹窗底栏被窗口高度挤到视口外时，
+   * 退回对弹窗内该按钮自身的 DOM 点击（绝不向视口外坐标发 Input.dispatchMouseEvent）。
+   */
+  async clickCoverConfirm(): Promise<'mouse' | 'dom'> {
+    await this.ensureAgent()
+    const info = await this.call<{ ok: boolean; enabled?: boolean; c?: Rect; inViewport?: boolean }>('findCoverConfirm')
+    if (!info.ok || !info.c) throw new Error('未找到封面「完成」按钮')
+    if (info.inViewport !== false) {
+      try {
+        await this.clickAt(info.c, { delayMs: 60 })
+        return 'mouse'
+      } catch (err) {
+        if (!/视口外/.test((err as Error)?.message || '')) throw err
+      }
+    }
+    const r = await this.call<{ ok: boolean; reason?: string }>('clickCoverConfirmDom')
+    if (!r.ok) throw new Error(`封面「完成」按钮无法点击（视口外兜底也失败：${r.reason || '未知'}）`)
+    return 'dom'
   }
 
   /** 真实鼠标悬停（.task-delete 这类按钮只在 hover 时渲染，必须真的把指针移上去） */

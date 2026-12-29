@@ -276,3 +276,53 @@ describe('Driver 文件注入真实 CDP 序列', () => {
     expect(conn.sent.filter((c: any) => c.method === 'Runtime.callFunctionOn').length).toBe(1)
   })
 })
+
+describe('Driver.clickCoverConfirm 视口内外分流', () => {
+  function setup(coverBtn: any) {
+    const mouseEvents: any[] = []
+    let domClicks = 0
+    const conn: any = {
+      isClosed: false,
+      on: () => () => {},
+      send: async (method: string, params: any) => {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F1' } } }
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 99 }
+        if (method === 'Runtime.evaluate') {
+          const exp = params.expression || ''
+          if (exp.includes('findCoverConfirm(')) return { result: { value: coverBtn } }
+          if (exp.includes('clickCoverConfirmDom(')) {
+            domClicks++
+            return { result: { value: { ok: true, how: 'dom-click' } } }
+          }
+          return { result: { value: true } }
+        }
+        if (method === 'Input.dispatchMouseEvent') mouseEvents.push(params)
+        return {}
+      }
+    }
+    const d = new Driver(conn, 's1', () => {})
+    d.sleep = async () => {}
+    return { d, mouseEvents, getDomClicks: () => domClicks }
+  }
+
+  it('按钮在视口内：走真实鼠标事件，不走 DOM 兜底', async () => {
+    const ctx = setup({ ok: true, enabled: true, c: { x: 1264, y: 800, w: 128, h: 36, visible: true }, inViewport: true })
+    const way = await ctx.d.clickCoverConfirm()
+    expect(way).toBe('mouse')
+    expect(ctx.mouseEvents.length).toBe(3)
+    expect(ctx.getDomClicks()).toBe(0)
+  })
+
+  it('复现线上事故：按钮中心 y=838 > 视口高 834，不发视口外鼠标坐标而退回 DOM 点击成功', async () => {
+    const ctx = setup({ ok: true, enabled: true, c: { x: 1264, y: 838, w: 128, h: 36, visible: true }, inViewport: false })
+    const way = await ctx.d.clickCoverConfirm()
+    expect(way).toBe('dom')
+    expect(ctx.mouseEvents.length).toBe(0)
+    expect(ctx.getDomClicks()).toBe(1)
+  })
+
+  it('DOM 兜底也失败时如实抛错', async () => {
+    const ctx = setup({ ok: false, reason: 'no btn' })
+    await expect(ctx.d.clickCoverConfirm()).rejects.toThrow(/未找到封面/)
+  })
+})

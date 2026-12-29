@@ -123,6 +123,7 @@ function queryAll(root: any, selector: string): any[] {
 function installDom(body: any, opts: { href?: string; host?: string; innerHeight?: number; docOverrides?: any } = {}) {
   const doc: any = {
     body,
+    childNodes: [body],
     documentElement: { scrollHeight: 2000 },
     hidden: false,
     visibilityState: 'visible',
@@ -338,6 +339,49 @@ describe('pageAgent 运行契约（真实执行探针代码）', () => {
   })
 })
 
+
+describe('封面「完成」按钮探针（被窗口下沿截断场景）', () => {
+  function buildDialog() {
+    const dlg = makeEl('div', { className: 'bcc-dialog cover-dialog' })
+    const footer = makeEl('div', { className: 'bcc-dialog__footer' })
+    const btn = makeEl('button', {
+      className: 'btn btn-primary',
+      text: '完成',
+      rect: { left: 1200, top: 820, width: 128, height: 36 }
+    })
+    footer.appendChild(btn)
+    dlg.appendChild(footer)
+    return { dlg, btn }
+  }
+
+  it('findCoverConfirm 滚动后按钮仍超出视口时 inViewport=false；clickCoverConfirmDom 对该按钮只点一次', () => {
+    const { dlg, btn } = buildDialog()
+    const body = makeEl('body')
+    body.appendChild(dlg)
+    // jsdom 式 offsetParent 不需要；getComputedStyle 已在 installDom 里给 display/visibility
+    const ctx = installDom(body, { innerHeight: 834 })
+    const r = ctx.agent.findCoverConfirm()
+    expect(r.ok).toBe(true)
+    expect(r.enabled).toBe(true)
+    expect(r.inViewport).toBe(false)
+    expect(r.c.y).toBe(838)
+
+    const domR = ctx.agent.clickCoverConfirmDom()
+    expect(domR.ok).toBe(true)
+    expect(btn.clicked).toBe(1)
+  })
+
+  it('按钮禁用时 clickCoverConfirmDom 拒绝点击', () => {
+    const { dlg, btn } = buildDialog()
+    btn.disabled = true
+    const body = makeEl('body')
+    body.appendChild(dlg)
+    const ctx = installDom(body, { innerHeight: 834 })
+    const r = ctx.agent.clickCoverConfirmDom()
+    expect(r.ok).toBe(false)
+    expect(btn.clicked).toBe(0)
+  })
+})
 
 // ===================== 上传器与驱动真实实例行为 =====================
 

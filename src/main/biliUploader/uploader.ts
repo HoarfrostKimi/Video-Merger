@@ -846,7 +846,8 @@ export class BiliUploader {
         await this.d.sleep(800)
         continue
       }
-      await this.d.clickAt(btn.c, { delayMs: 60 })
+      const clickWay = await this.d.clickCoverConfirm()
+      if (clickWay === 'dom') this.onLog('封面「完成」按钮被窗口下沿截断（中心点在视口外），已改用按钮元素级点击')
       if (await coverClosed()) {
         this.onLog(`封面已确认（按钮: ${btn.label}）`)
         return frames
@@ -897,74 +898,74 @@ export class BiliUploader {
       reason?: string
     }
     const probe = (): Promise<Map> => this.d.call<Map>('coverInputsByRatio')
+    const first = await probe()
 
-    const map = await probe()
-
-    if (!map.ok || !map.count) {
-      this.onLog(`封面弹窗里没找到 image input（${map.reason || '数量为 0'}）`)
+    if (!first.ok || !first.count) {
+      this.onLog(`封面弹窗里没找到 image input（${first.reason || '数量为 0'}）`)
       return false
     }
     this.onLog(
-      `找到 ${map.count} 个封面 image input：` +
-        map.inputs.map((x) => `#${x.i}=${x.ratio || '比例未知'}`).join('，')
+      `找到 ${first.count} 个封面 image input：` +
+        first.inputs.map((x) => `#${x.i}=${x.ratio || '比例未知'}`).join('，')
     )
 
-    // 先按首次探测结果排「谁写哪张图」
-    const want: Array<{ ratio: '43' | '169'; ord: number }> = []
-    const seen: Record<string, number> = { '43': 0, '169': 0 }
-    for (const x of map.inputs) {
-      if (x.ratio === '43' || x.ratio === '169') want.push({ ratio: x.ratio, ord: seen[x.ratio]++ })
+    // 每个比例只计划写一次，并用「原位置 pos」做重新探测后的位置参考（不能用按比例的 ordinal 当下标用）
+    const usedStart = new Set<number>()
+    const plan: Array<{ ratio: '43' | '169'; pos: number }> = []
+    for (const ratio of ['43', '169'] as const) {
+      const init = first.inputs.find((x) => x.ratio === ratio && !usedStart.has(x.i))
+        || first.inputs.find((x) => !x.ratio && !usedStart.has(x.i))
+      if (init) {
+        usedStart.add(init.i)
+        plan.push({ ratio, pos: first.inputs.indexOf(init) })
+      }
     }
-    const unknown = map.inputs.filter((x) => !x.ratio)
-    unknown.forEach((_x, k) => {
-      // 未知比例按顺序：第 1 个当 4:3，第 2 个当 16:9，其余当 4:3
-      const ratio: '43' | '169' = k === 1 ? '169' : '43'
-      want.push({ ratio, ord: seen[ratio]++ })
-    })
-    if (unknown.length) {
-      this.onLog(
-        `有 ${unknown.length} 个 input 判断不出比例 → 按顺序分配：` +
-          unknown.map((_x, k) => `#${k}=${k === 1 ? '16:9' : '4:3'}`).join('，')
-      )
-    }
-    if (!want.length) return false
+    if (!plan.length) return false
 
-    let wroteAll = true
-    for (const w of want) {
-      const file = w.ratio === '169' ? frames.ratio169 : frames.ratio43
-      const label = w.ratio === '169' ? '16:9' : '4:3'
-      // 每写一个都重新探测：写文件会触发 Vue 重渲染、替换 input 节点，下标可能错位；
-      // 错位时把 16:9 的图写回 4:3 那个 input 就是白干（上一版 16:9 一直是空的就是这个原因）
+    const done: Record<'43' | '169', boolean> = { '43': false, '169': false }
+    const writtenIndices: number[] = []
+
+    for (const item of plan) {
+      const { ratio } = item
+      const file = ratio === '169' ? frames.ratio169 : frames.ratio43
+      const label = ratio === '169' ? '16:9' : '4:3'
+      // 每写一个都重新探测：写文件会触发 Vue 重渲染、替换 input 节点，下标可能错位
       const now = await probe()
       if (!now.ok || !now.count) {
-        wroteAll = false
         this.onLog(`写 ${label} 前重新探测失败（${now.reason || '数量为 0'}）`)
         continue
       }
-      const same = now.inputs.filter((x) => x.ratio === w.ratio)
-      let target: { i: number; ratio: string } | undefined
-      if (same.length) {
-        target = same[Math.min(w.ord, same.length - 1)]
-      } else if (now.inputs.length > w.ord) {
-        target = now.inputs[w.ord]
-      } else {
-        this.onLog(`${label} 没有可用的 input（共 ${now.inputs.length} 个），跳过`)
+      let target = now.inputs.find((x) => x.ratio === ratio && !writtenIndices.includes(x.i))
+      if (!target) {
+        const atPos = now.inputs[item.pos]
+        if (atPos && !writtenIndices.includes(atPos.i) && (!atPos.ratio || atPos.ratio === ratio)) target = atPos
+      }
+      if (!target) target = now.inputs.find((x) => !x.ratio && !writtenIndices.includes(x.i))
+
+      if (!target) {
+        this.onLog(`${label} 没有剩余独立的封面 input（共 ${now.inputs.length} 个，另一个 input 已写过另一比例），不重复覆盖`)
         continue
       }
       try {
         await this.d.setFileToInput([file], 'cover', target.i)
+        writtenIndices.push(target.i)
+        done[ratio] = true
         this.onLog(`已写入 ${label} 封面 input #${target.i}: ${basename(file)}`)
       } catch (err) {
-        wroteAll = false
         this.onLog(`写 ${label} 封面 input #${target.i} 失败: ${(err as Error).message}`)
       }
-      // 写文件会触发 Vue 重渲染替换节点，稍等再写下一个
       await this.d.sleep(600)
     }
 
+    // 只有 1 个 input 导致 16:9 没独立 input 可写时，单独走画布激活兜底补 16:9（绝不往 #0 再写一遍把 4:3 覆盖掉）
+    if (done['43'] && !done['169']) {
+      this.onLog('单独用画布激活路线补传 16:9（不覆盖已写好的 4:3）')
+      done['169'] = await this.fillCoverSlot('169', frames.ratio169)
+    }
+
     // 复核两个比例的画布是否真的出图 —— 只作日志，不因为「没探测到图」就退回慢的旧路线
-    //（B站 有些版本用 CSS 背景/离屏 canvas 渲染，探针可能看不到）
     for (const ratio of ['43', '169'] as const) {
+      if (!done[ratio]) continue
       const label = ratio === '169' ? '16:9' : '4:3'
       const st = await this.d.waitFor(
         async () => {
@@ -975,7 +976,7 @@ export class BiliUploader {
       )
       this.onLog(st ? `${label} 画布已出图` : `${label} 画布暂未探到图（继续，不回退旧路线）`)
     }
-    return wroteAll
+    return done['43'] || done['169']
   }
 
   /**
