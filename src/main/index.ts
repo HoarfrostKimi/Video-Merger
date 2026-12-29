@@ -1,10 +1,20 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen } from 'electron'
 import { join, basename } from 'path'
-import { existsSync, writeFileSync, appendFileSync } from 'fs'
+import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
 import { execFile } from 'child_process'
 import { freemem } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import appIconPath from '../../resources/icon.png?asset'
+import winTaskbarIcon24 from '../../resources/win-taskbar-24.png?asset'
+import winTaskbarIcon30 from '../../resources/win-taskbar-30.png?asset'
+import winTaskbarIcon36 from '../../resources/win-taskbar-36.png?asset'
+import winTaskbarIcon42 from '../../resources/win-taskbar-42.png?asset'
+import winTaskbarIcon48 from '../../resources/win-taskbar-48.png?asset'
+import trayIconPath from '../../resources/tray.png?asset'
+import trayIconPath125 from '../../resources/tray@1.25x.png?asset'
+import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
+import trayIconPath2 from '../../resources/tray@2x.png?asset'
 import { getVideoInfo, convertToMp4, mergeVideos } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import {
@@ -129,57 +139,28 @@ function recordMergedSessionFromPaths(filePaths: string[]): void {
 let appTray: Tray | null = null
 let forceQuit = false // 为 true 时关闭窗口真正退出，否则隐藏到托盘
 
-/** 生成系统托盘图标（32x32 蓝色圆形 + 白色播放三角符号） */
+/**
+ * 窗口/任务栏图标：按当前显示缩放取「24 逻辑像素 × 缩放」的精确尺寸位图。
+ * Electron 传 PNG 时直接把位图原尺寸做成 HICON，不让系统去缩放 256px 大图；
+ * Windows 11 任务栏按 24 逻辑像素绘制（125% 缩放 = 30px），命中对应帧就清晰不发糊。
+ */
+function resolveWindowIcon(): string {
+  if (process.platform !== 'win32') return appIconPath
+  const px = Math.round(24 * screen.getPrimaryDisplay().scaleFactor)
+  if (px <= 27) return winTaskbarIcon24
+  if (px <= 33) return winTaskbarIcon30
+  if (px <= 39) return winTaskbarIcon36
+  if (px <= 45) return winTaskbarIcon42
+  return winTaskbarIcon48
+}
+
+/** 系统托盘图标：使用应用图标（蓝底三段播放键），带 100%/125%/150%/200% 四档 DPI 表示 */
 function createTrayIcon(): NativeImage {
-  const size = 32
-  const buf = Buffer.alloc(size * size * 4, 0)
-
-  const cx = 15.5, cy = 15.5
-  const bgR = 14, innerR = 12.5
-
-  // 辅助函数：判断点是否在三角形内（重心坐标法）
-  function inTriangle(
-    px: number, py: number,
-    x1: number, y1: number,
-    x2: number, y2: number,
-    x3: number, y3: number
-  ): boolean {
-    const d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2)
-    const d2 = (px - x3) * (y2 - y3) - (x2 - x3) * (py - y3)
-    const d3 = (px - x1) * (y3 - y1) - (x3 - x1) * (py - y1)
-    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0
-    const hasPos = d1 > 0 || d2 > 0 || d3 > 0
-    return !(hasNeg && hasPos)
-  }
-
-  // 播放三角顶点：尖端(22,15.5)，左上(10,8.5)，左下(10,22.5)
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx, dy = y - cy
-      const dist = Math.sqrt(dx * dx + dy * dy)
-      const idx = (y * size + x) * 4
-
-      if (dist <= bgR) {
-        // 蓝色圆形背景
-        const alpha = Math.min(1, Math.max(0, (bgR - dist + 0.5))) // 边缘抗锯齿
-        buf[idx] = Math.round(22 * alpha)     // R
-        buf[idx + 1] = Math.round(119 * alpha) // G
-        buf[idx + 2] = Math.round(255 * alpha) // B
-        buf[idx + 3] = Math.round(255 * alpha) // A
-
-        // 白色播放三角
-        if (dist <= innerR && inTriangle(x + 0.5, y + 0.5, 22, 15.5, 10, 8.5, 10, 22.5)) {
-          buf[idx] = 255
-          buf[idx + 1] = 255
-          buf[idx + 2] = 255
-          buf[idx + 3] = 255
-        }
-      }
-    }
-  }
-
-  // 创建 NativeImage（raw BGRA pixel data）
-  return nativeImage.createFromBuffer(buf, { width: size, height: size })
+  const image = nativeImage.createFromPath(trayIconPath)
+  image.addRepresentation({ scaleFactor: 1.25, buffer: readFileSync(trayIconPath125) })
+  image.addRepresentation({ scaleFactor: 1.5, buffer: readFileSync(trayIconPath15) })
+  image.addRepresentation({ scaleFactor: 2, buffer: readFileSync(trayIconPath2) })
+  return image
 }
 
 /** 创建系统托盘图标 */
@@ -239,6 +220,7 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     title: '视频合并工具',
+    icon: resolveWindowIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false
