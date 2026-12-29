@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url)
 const yaml = require('js-yaml')
 
 const AI_POINTER_FILES = ['CLAUDE.md', 'GEMINI.md', '.cursorrules', '.github/copilot-instructions.md']
-const AI_WORKFLOW_SCRIPTS = ['check:all', 'change', 'map', 'ai:context', 'verify:pack', 'update:local', 'release']
+const AI_WORKFLOW_SCRIPTS = ['check:all', 'change', 'map', 'ai:context', 'verify:pack', 'update:local', 'release', 'check:boundaries']
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const errors = []

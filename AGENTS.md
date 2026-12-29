@@ -12,7 +12,7 @@
 
 1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
-3. **一条命令全自检**：`npm run check:all`（约 20 秒跑完扩展 dist、文档/CODEMAP、双 strict tsc、全量 Vitest、生产构建 6 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+3. **一条命令全自检**：`npm run check:all`（约 20 秒跑完扩展 dist、文档/CODEMAP、架构依赖边界、双 strict tsc、全量 Vitest、生产构建 7 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
    - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
@@ -86,6 +86,7 @@ build.bat / build.sh             # 一键打包脚本（动态读 package.json v
 npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
 npm run check:docs     # 单独跑文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针；CI 加 -- --ci 查代码改动是否写日志）
+npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
 npm run check:all      # AI 一站式 6 道门禁自检（--json 输出 JSON；--pack 加打包与 verify:pack）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
@@ -129,6 +130,10 @@ npm run release        # 发布新版本：前置检查干净 master → 门禁�
 
 ## 5. 安全与业务红线（改动时绝不可破坏）
 
+- **架构依赖边界（由 `npm run check:boundaries` 自动强制，违规即红）**：
+  - `src/shared/**` 只能放纯函数/纯常量，**禁止 import `electron`、`node:*` 或任何 Node 内置模块**（渲染层也会加载）；
+  - `src/renderer/**` **禁止相对路径引用 `src/main` 或 `src/preload`**（跨进程只走 `window.api` IPC，共享类型放 `src/shared`）；
+  - `bilibili-extension/src/**` **只能引用扩展内部模块**，禁止引用主仓 `src/`、禁止引入 npm 裸包依赖（保持独立自包含 bundle）；`src/main/mobilePanel.client.js` 是浏览器脚本同样别引 Node 模块。
 - **Preload / IPC**：只暴露 `window.api`；危险 IPC 必须校验路径白名单、文件后缀、http(s) 协议；不向渲染层透传 `IpcRendererEvent`。
 - **手机控制服务（controlServer.ts）**：
   - 密码只存 scrypt 哈希（`config:load` 对外只回 `'***'`）；鉴权用内存随机 Session（Cookie HttpOnly 或 X-Token），重启后需重登。

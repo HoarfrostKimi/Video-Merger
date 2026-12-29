@@ -13,7 +13,7 @@
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
     "test:unit": "node scripts/run-vitest.mjs",
-    "test": "npm run test:unit && node scripts/check-extension-dist.mjs && node scripts/check-docs.mjs",
+    "test": "npm run test:unit && node scripts/check-extension-dist.mjs && node scripts/check-docs.mjs && node scripts/check-boundaries.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:extension": "node bilibili-extension/esbuild.config.mjs",
     "check:extension": "node scripts/check-extension-dist.mjs",
@@ -24,7 +24,8 @@
     "check:all": "node scripts/check-all.mjs",
     "change": "node scripts/add-change.mjs",
     "map": "node scripts/gen-codemap.mjs",
-    "ai:context": "node scripts/ai-context.mjs"
+    "ai:context": "node scripts/ai-context.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
@@ -35,6 +36,8 @@
   "devDependencies": {
     "@ant-design/icons": "^5.5.1",
     "@electron-toolkit/utils": "^3.0.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/fluent-ffmpeg": "^2.1.27",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",

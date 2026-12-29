@@ -69,16 +69,16 @@ describe('check:all 错误摘要与 JSON 模式', () => {
     expect(badR.summary).toContain('FAIL  A')
   })
 
-  it('buildCheckSteps 默认 6 步含类型检查、Vitest、构建与两项一致性检查；--pack 增加安装包步骤', () => {
-    expect(buildCheckSteps().length).toBe(6)
-    expect(buildCheckSteps({ pack: true }).length).toBe(8)
+  it('buildCheckSteps 默认 7 步含依赖边界、类型检查、Vitest、构建与一致性检查；--pack 增加安装包步骤', () => {
+    expect(buildCheckSteps().length).toBe(7)
+    expect(buildCheckSteps({ pack: true }).length).toBe(9)
   })
 
   it('check-all.mjs --json --list 输出计划 JSON 但不执行子门禁（避免单测嵌套递归）', () => {
     const r = spawnSync(process.execPath, ['scripts/check-all.mjs', '--json', '--list'], { cwd: root, encoding: 'utf-8' })
     expect(r.status).toBe(0)
     const data = JSON.parse(r.stdout)
-    expect(data.steps.length).toBe(6)
+    expect(data.steps.length).toBe(7)
     expect(data.steps.join(',')).toContain('strict 类型检查')
   })
 
