@@ -5,7 +5,7 @@
 //   const result = await runBiliUpload(filePaths, { visibility: '仅自己可见' }, log)
 
 import { launchBrowser, openUploadPage, detectBrowser, ANTI_THROTTLE_FLAGS } from './browser'
-import { Driver } from './driver'
+import { Driver, isFatalCdpError } from './driver'
 import { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, type BatchResult, type UploadOptions, type UploadTask } from './uploader'
 import { captureCoverFrames, cleanupFrames } from './frame'
 import { CdpConnection, fetchBrowserWsUrl, listTargets } from './cdp'
@@ -54,22 +54,41 @@ export interface RunOptions extends UploadOptions {
  */
 async function waitPageReady(driver: Driver, onLog: (msg: string) => void): Promise<void> {
   onLog('等待投稿页就绪...')
-  await driver.waitForOrThrow(
-    async () => {
+  let deadline = Date.now() + TIMEOUTS.pageReady
+  let extendedForLogin = false
+  let lastLoginNotice = 0
+
+  for (;;) {
+    if (driver.conn.isClosed) throw new Error('投稿页连接已断开，无法继续等待')
+    try {
       await driver.ensureAgent()
       const p = await driver.call<{ url: string; host?: string; isLoginPage?: boolean }>('probe')
-      if (p.isLoginPage) return null
-      if (!(p.host || '').includes('member.bilibili.com')) return null
-      // 必须等主上传入口 .bcc-upload-wrapper 渲染完成。
-      // 不能用页面上一直存在的 name="buploader" 备用 input 凑数 ——
-      // 它 accept 里也有 mp4，但它收文件不会触发上传（2026-12-05 踩坑）。
-      const input = await driver.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
-      return input.ok && input.primary ? { ...p, input } : null
-    },
-    { timeoutMs: TIMEOUTS.pageReady, intervalMs: 500, timeoutMessage: '投稿页未就绪（未登录 B站 或 主上传入口 .bcc-upload-wrapper 未渲染）' }
-  )
+      if (p.isLoginPage) {
+        if (!extendedForLogin) {
+          extendedForLogin = true
+          deadline = Date.now() + 5 * 60 * 1000 // 登录扫码给 5 分钟窗口，而非 30 秒直接超时
+          onLog('⚠ 检测到未登录 B 站：已把浏览器窗口切到前台，请扫码登录（最长等待 5 分钟）')
+        }
+        if (Date.now() - lastLoginNotice > 15000) {
+          lastLoginNotice = Date.now()
+          await driver.bringToFront()
+        }
+      } else if ((p.host || '').includes('member.bilibili.com')) {
+        const input = await driver.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+        if (input.ok && input.primary) break
+      }
+    } catch (err) {
+      if (isFatalCdpError(err)) throw err
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(extendedForLogin
+        ? '等待扫码登录 B 站超时（5 分钟），本次投稿已中止'
+        : '投稿页未就绪（未登录 B站 或 主上传入口 .bcc-upload-wrapper 未渲染）')
+    }
+    await driver.sleep(500)
+  }
   const vis = await driver.pageVisibility()
-  onLog(`页面状态: visibility=${vis.visibility}, focus=${vis.hasFocus}`)
+  onLog(`页面状态: visibility=${vis.visibility || 'unknown'}, focus=${vis.hasFocus ?? false}`)
 }
 
 /**
@@ -126,43 +145,49 @@ export async function runBiliUpload(
   // 浏览器现在是独立进程（App 关掉它也不退），上一轮点过「立即投稿」的页面
   // 很可能还在上传，关掉那一页 = 取消 B站 的自动提交。所以一律保留旧页，
   // 只在新建的空标签里干活（新标签恒为 0 卡片，不会继承旧任务）。
-  const first = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
-  const conn = first.conn
-  const sessionId = first.sessionId
-  const targetId = first.targetId
-  const driver = new Driver(conn, sessionId, onLog)
+  // openUploadPage 内部已对失败做连接/新标签回收；放在 try 内以便后续阶段统一取证与收尾
+  let first: { conn: CdpConnection; sessionId: string; targetId: string } | null = null
+  let driver: Driver | null = null
 
   try {
+    first = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
+    const conn = first.conn
+    const sessionId = first.sessionId
+    driver = new Driver(conn, sessionId, onLog)
+
     await waitPageReady(driver, onLog)
 
-    // 全程只用这一个页面：第 1 个走主上传区，第 2 个起点「添加视频」加进队列，
-    // 然后点它自己的卡片填表 → 点投稿 → 立刻回去填下一个（2026-12-05 用户定调）
     const uploader = new BiliUploader(driver, opts, onLog)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 
     onLog('')
-    onLog(`===== 全部处理完成：成功 ${result.succeeded}/${result.total} =====`)
+    onLog(result.failed === 0
+      ? `===== 全部处理完成：成功 ${result.succeeded}/${result.total} =====`
+      : `===== 批次处理结束：成功 ${result.succeeded}/${result.total}，失败 ${result.failed} =====`)
     for (const r of result.results) {
       onLog(`  ${r.ok ? '✓' : '✗'} ${r.name}${r.error ? ' — ' + r.error : ''}`)
     }
     return result
   } catch (err) {
-    // 批量循环之外的失败（页面未就绪、浏览器启动后页面异常等）也要留证据。
-    // 之前这类失败只抛错不截图，排查时只能靠猜（2026-12-05 就是这样漏掉的）。
     const msg = (err as Error).message
     onLog(`✗ 投稿中断: ${msg}`)
-    try {
-      const shot = await driver.screenshot('fatal', opts.screenshotDir)
-      if (shot) onLog(`现场截图: ${shot}`)
-      const snap = await driver.call('snapshot')
-      onLog(`页面快照: ${JSON.stringify(snap).slice(0, 500)}`)
-    } catch { /* 取证失败不影响抛出原错误 */ }
+    if (driver && first) {
+      try {
+        const shot = await driver.screenshot('fatal', opts.screenshotDir)
+        if (shot) onLog(`现场截图: ${shot}`)
+        const snap = await driver.call('snapshot')
+        onLog(`页面快照: ${JSON.stringify(snap).slice(0, 500)}`)
+      } catch { /* 取证失败不影响抛出原错误 */ }
+    }
     throw err
   } finally {
-    if (opts.closeTab) {
-      try { await conn.send('Target.closeTarget', { targetId }) } catch { /* ignore */ }
+    if (first) {
+      if (opts.closeTab) {
+        // 注意：早投排队场景下关页会取消自动提交，closeTab 默认 false 仅由显式调用方开启
+        try { await first.conn.send('Target.closeTarget', { targetId: first.targetId }) } catch { /* ignore */ }
+      }
+      first.conn.close()
     }
-    conn.close()
   }
 }

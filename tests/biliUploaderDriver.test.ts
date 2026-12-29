@@ -126,7 +126,7 @@ describe('openUploadPage 只开一个投稿页（用户明确不要多开页面�
 
 describe('每个视频各自一个稿件：表单提前填 + 事后复核（2026-12-05 用户反馈）', () => {
   const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf8')
-  const agent = readFileSync(resolve(__dirname, '../src/main/biliUploader/pageAgent.ts'), 'utf8')
+  const agent = readFileSync(resolve(__dirname, '../src/main/biliUploader/pageAgentSource.js'), 'utf8')
 
   it('表单在「投稿」之前就填好（不用盯着空表单干等）', () => {
     const submit = up.indexOf("await this.step('投稿'")

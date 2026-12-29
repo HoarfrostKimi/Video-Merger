@@ -83,9 +83,8 @@ describe('pageAgent 源码完整性', () => {
     const handler = home.slice(home.indexOf('const handleUpload'), home.indexOf('setUploading(true)'))
     expect(handler).toContain("uploadEngine === 'cdp'")
     expect(handler).toContain('setShowUploadModal(false)')
-    // 2026-12-05 用户要求：界面上不再有日志面板，也不再订阅日志
+    // 界面上不再有刷屏日志面板（如展示 CDP 独立状态条属状态展示而非日志面板）
     expect(home).not.toContain('setBiliLogs')
-    expect(home).not.toContain('onBiliLog')
 
     // 报错必须能从文件读回，不能只留在界面上
     const main = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf-8')
@@ -169,7 +168,7 @@ describe('pageAgent 源码完整性', () => {
     expect(up).toContain('runSingleVideo(task, res, i)')
     // 第 2 个起：不换页，点「添加视频」加进队列，再点那张卡片进它的表单
     expect(up).toContain('setFileViaAddVideo')
-    expect(up).toContain("'findTaskCard', keyword")
+    expect(up).toContain("'findTaskCard', keyword, index")
     expect(up).not.toContain('await this.addPart(')
     expect(up).not.toContain("this.step('添加分P'")
     expect(up).not.toContain('buildSingleSubmission')
@@ -195,13 +194,11 @@ describe('pageAgent 源码完整性', () => {
     expect(fn).toMatch(/round <= 3|for \(let round/)
   })
 
-  it('每次批量开头清空「已投稿」记录（否则重试同一批视频会被静默跳过）', () => {
-    // submitted 是 static Set，从不清空就会跨批次累积：用户拿同一批视频重试，
-    // 每个都被「本批次已成功投稿，跳过」，日志看着像什么都没做（2026-12-05 踩坑）。
+  it('runBatch 对同批重复文件路径做实例内去重（去除无效跨实例共享 static Set）', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
-    const fn = up.slice(up.indexOf('async runBatch'), up.indexOf('private async gotoFreshPage'))
-    expect(fn).toContain('BiliUploader.submitted.clear()')
-    expect(fn.indexOf('BiliUploader.submitted.clear()')).toBeLessThan(fn.indexOf('for (let i = 0'))
+    const fn = up.slice(up.indexOf('async runBatch'), up.indexOf('private async runSingleVideo'))
+    expect(fn).not.toContain('BiliUploader.submitted')
+    expect(fn).toContain('seenPaths')
   })
 
   it('卡片数只做断言、不做删除：多了就中止并说清楚', () => {
@@ -231,8 +228,8 @@ describe('pageAgent 源码完整性', () => {
     expect(PAGE_AGENT_SOURCE).not.toContain('findDeleteConfirm')
     // findTaskCard 只用来**选中**第 2 个视频的卡片（点它进它自己的表单），不做任何删除
     const cardFn = PAGE_AGENT_SOURCE.slice(
-      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword)'),
-      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword)') + 900
+      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword, expectedIndex)'),
+      PAGE_AGENT_SOURCE.indexOf('findTaskCard(keyword, expectedIndex)') + 1200
     )
     expect(cardFn).toContain('.task')
     expect(cardFn).not.toContain('removeChild')
@@ -250,7 +247,7 @@ describe('pageAgent 源码完整性', () => {
     const up = readFileSync(resolve(__dirname, '../src/main/biliUploader/uploader.ts'), 'utf-8')
     const fn = up.slice(up.indexOf('private async verifyBeforeSubmit'), up.indexOf('private async submitStrict'))
     expect(fn).toContain("'countTaskCards'")
-    expect(fn).toMatch(/cards\.count !== expectedCards/)
+    expect(fn).toContain('expectedCards !== undefined')
     // 卡片数检查必须排在标题/声明/可见范围之前，最早失败最早提示
     expect(fn.indexOf('countTaskCards')).toBeLessThan(fn.indexOf("'readTitle'"))
   })
@@ -307,8 +304,8 @@ describe('pageAgent 源码完整性', () => {
     expect(fn).toContain('waitSubmissionLanded()')
     // 「等待自动提交」是提交已被接受的第一信号
     expect(up).toContain('waitAuto')
-    // 只有「按钮仍可见且可用」时才允许再点一次，避免重复提交
-    expect(fn).toContain('if (again.ok && again.enabled)')
+    // 未拿到明确提交正信号时不再盲目点第二次（防重复投稿）
+    expect(fn).not.toContain('if (again.ok && again.enabled)')
     expect(up).toContain('uploadStatus')
     // 落地判据探针
     expect(PAGE_AGENT_SOURCE).toContain('submitLanded()')

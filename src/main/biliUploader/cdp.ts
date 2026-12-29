@@ -1,5 +1,5 @@
 // cdp.ts - 极简 CDP（Chrome DevTools Protocol）客户端
-// 只依赖 ws，不引入 puppeteer，避免几十 MB 依赖与自动化指纹
+// 只依赖 ws，不引入 puppeteer；内置回环 WS URL 白名单与连接/发送生命周期保护。
 
 import WebSocket from 'ws'
 
@@ -24,10 +24,25 @@ type Pending = {
   timer: NodeJS.Timeout
 }
 
-/**
- * 浏览器级 CDP 连接。
- * 一个连接可管理多个 target（tab），通过 sessionId 区分。
- */
+/** 仅允许 ws://127.0.0.1:<expectedPort>/devtools/browser/...（防恶意 HTTP 响应把 WS 指到外部主机） */
+export function isValidBrowserWsUrl(wsUrl: unknown, expectedPort?: number): boolean {
+  if (typeof wsUrl !== 'string' || !wsUrl) return false
+  try {
+    const u = new URL(wsUrl)
+    if (u.protocol !== 'ws:' || u.hostname !== '127.0.0.1') return false
+    if (u.username || u.password) return false
+    if (!u.pathname.startsWith('/devtools/browser/')) return false
+    if (expectedPort !== undefined) {
+      if (!Number.isInteger(expectedPort) || expectedPort < 1 || expectedPort > 65535) return false
+      const actualPort = u.port ? Number(u.port) : 80
+      if (actualPort !== expectedPort) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 export class CdpConnection {
   private ws: WebSocket | null = null
   private nextId = 1
@@ -42,21 +57,36 @@ export class CdpConnection {
     ws.on('error', (err: Error) => this.onClose(new Error(`CDP 连接异常: ${err.message}`)))
   }
 
-  /** 连接浏览器调试端口（ws://127.0.0.1:port/devtools/browser/<id>） */
   static async connect(wsUrl: string, timeoutMs = 10000): Promise<CdpConnection> {
+    if (!isValidBrowserWsUrl(wsUrl)) {
+      throw new Error(`拒绝非回环浏览器 WS 地址: ${String(wsUrl)}`)
+    }
     return new Promise<CdpConnection>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl, { perMessageDeflate: false, maxPayload: 512 * 1024 * 1024 })
+      const ws = new WebSocket(wsUrl, { perMessageDeflate: false, maxPayload: 64 * 1024 * 1024 })
+      let settled = false
+      const cleanup = () => { clearTimeout(timer) }
       const timer = setTimeout(() => {
-        try { ws.close() } catch { /* ignore */ }
+        if (settled) return
+        settled = true
+        cleanup()
+        try { ws.terminate() } catch { /* ignore */ }
         reject(new Error(`连接 CDP 超时（${timeoutMs}ms）: ${wsUrl}`))
       }, timeoutMs)
 
       ws.once('open', () => {
-        clearTimeout(timer)
+        // 超时已 reject 后迟到的 open 必须立刻断开，避免留下无主连接
+        if (settled) {
+          try { ws.terminate() } catch { /* ignore */ }
+          return
+        }
+        settled = true
+        cleanup()
         resolve(new CdpConnection(ws))
       })
       ws.once('error', (err: Error) => {
-        clearTimeout(timer)
+        if (settled) return
+        settled = true
+        cleanup()
         reject(new Error(`连接 CDP 失败: ${err.message}`))
       })
     })
@@ -81,7 +111,12 @@ export class CdpConnection {
 
     if (msg.method) {
       const set = this.listeners.get(msg.method)
-      if (set) for (const fn of set) fn(msg.params, msg.sessionId)
+      if (set) {
+        for (const fn of Array.from(set)) {
+          // 单个事件监听器抛错不能影响其他监听器或变成 uncaughtException
+          try { fn(msg.params, msg.sessionId) } catch (e) { console.error('[CDP] 事件监听异常:', e) }
+        }
+      }
     }
   }
 
@@ -95,9 +130,12 @@ export class CdpConnection {
     this.pending.clear()
   }
 
-  /** 发送命令；sessionId 为空表示浏览器级命令 */
+  /** 发送命令；检查 WebSocket.OPEN 状态并捕获同步 send 异常 */
   send<T = any>(method: string, params: Record<string, any> = {}, sessionId?: string, timeoutMs = 30000): Promise<T> {
-    if (this.closed || !this.ws) return Promise.reject(new Error('CDP 连接已关闭'))
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('CDP 连接已关闭或未就绪'))
+    }
+    const ws = this.ws
     const id = this.nextId++
     const payload: Record<string, any> = { id, method, params }
     if (sessionId) payload.sessionId = sessionId
@@ -108,22 +146,27 @@ export class CdpConnection {
         reject(new Error(`CDP 命令超时（${timeoutMs}ms）: ${method}`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
-      this.ws!.send(JSON.stringify(payload), (err) => {
-        if (err) {
-          this.pending.delete(id)
-          clearTimeout(timer)
-          reject(new Error(`CDP 发送失败 ${method}: ${err.message}`))
-        }
-      })
+      try {
+        ws.send(JSON.stringify(payload), (err) => {
+          if (err) {
+            this.pending.delete(id)
+            clearTimeout(timer)
+            reject(new Error(`CDP 发送失败 ${method}: ${err.message}`))
+          }
+        })
+      } catch (err) {
+        this.pending.delete(id)
+        clearTimeout(timer)
+        reject(new Error(`CDP 发送异常 ${method}: ${(err as Error)?.message || String(err)}`))
+      }
     })
   }
 
-  /** 监听事件；返回取消函数 */
   on(event: string, handler: (params: any, sessionId?: string) => void): () => void {
     let set = this.listeners.get(event)
     if (!set) { set = new Set(); this.listeners.set(event, set) }
     set.add(handler)
-    return () => set!.delete(handler)
+    return () => { set!.delete(handler) }
   }
 
   get isClosed(): boolean { return this.closed }
@@ -137,23 +180,37 @@ export class CdpConnection {
   }
 }
 
-/** 读取调试端口的 /json/version，返回浏览器 ws 地址 */
-export async function fetchBrowserWsUrl(port: number, timeoutMs = 5000): Promise<string> {
+export interface BrowserVersionInfo {
+  browser: string
+  wsUrl: string
+}
+
+/** 读取调试端口 /json/version 并校验 ws 地址回环且端口匹配 */
+export async function fetchBrowserVersion(port: number, timeoutMs = 5000): Promise<BrowserVersionInfo> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`非法调试端口: ${port}`)
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: ctrl.signal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const data = (await res.json()) as { webSocketDebuggerUrl?: string }
-    if (!data.webSocketDebuggerUrl) throw new Error('响应中没有 webSocketDebuggerUrl')
-    return data.webSocketDebuggerUrl
+    const data = (await res.json()) as { webSocketDebuggerUrl?: string; Browser?: string }
+    if (!data.webSocketDebuggerUrl || !isValidBrowserWsUrl(data.webSocketDebuggerUrl, port)) {
+      throw new Error('响应中的 webSocketDebuggerUrl 不是合法回环调试地址')
+    }
+    return { browser: data.Browser || '', wsUrl: data.webSocketDebuggerUrl }
   } finally {
     clearTimeout(timer)
   }
 }
 
+/** 读取调试端口的 /json/version，返回浏览器 ws 地址 */
+export async function fetchBrowserWsUrl(port: number, timeoutMs = 5000): Promise<string> {
+  return (await fetchBrowserVersion(port, timeoutMs)).wsUrl
+}
+
 /** 列出当前所有 target */
 export async function listTargets(port: number, timeoutMs = 5000): Promise<CdpTarget[]> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`非法调试端口: ${port}`)
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {

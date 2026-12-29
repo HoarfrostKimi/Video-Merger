@@ -7,11 +7,11 @@
 //   2. 不加 --enable-automation、不用 headless：保留真实浏览器指纹，降低风控风险
 //   3. 用 --remote-debugging-port 让 App 以 CDP 接管页面
 
-import { spawn, type ChildProcess } from 'child_process'
-import { existsSync } from 'fs'
+import { spawn, execFile, type ChildProcess } from 'child_process'
+import { existsSync, statSync, unlinkSync, renameSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
-import { CdpConnection, fetchBrowserWsUrl, listTargets, type CdpTarget } from './cdp'
+import { CdpConnection, fetchBrowserWsUrl, fetchBrowserVersion, listTargets, type CdpTarget } from './cdp'
 import { enableBackgroundMode } from './browserState'
 
 export interface BrowserLaunchOptions {
@@ -93,11 +93,34 @@ export const ANTI_THROTTLE_FLAGS = [
 /** 探测端口上是否已有可用的调试浏览器 */
 export async function isDebugPortAlive(port: number): Promise<boolean> {
   try {
-    await fetchBrowserWsUrl(port, 2000)
-    return true
+    const info = await fetchBrowserVersion(port, 2000)
+    // 校验确实是 Chromium 系浏览器（而非本地伪造 JSON 的其他服务占用端口）
+    return /Chrome|Chromium|Edg/i.test(info.browser)
   } catch {
     return false
   }
+}
+
+/** 只在本轮新启动的浏览器失败/超时时调用：终止该次进程树（绝不碰用户复用的浏览器） */
+function killFailedNewBrowser(child: ChildProcess): void {
+  try { child.kill() } catch { /* ignore */ }
+  if (process.platform === 'win32' && child.pid) {
+    try { execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}) } catch { /* ignore */ }
+  }
+}
+
+/** 纯函数：校验库级启动参数（拒绝 -- 开头的 startUrl 参数注入与非法端口/profile） */
+export function validateLaunchParams(opts: BrowserLaunchOptions): { port: number; profileDirectory: string; startUrl: string } {
+  const port = opts.debugPort ?? 9333
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`非法调试端口: ${port}`)
+  const rawProfile = opts.profileDirectory || 'Default'
+  const profileDirectory = /^[A-Za-z0-9 _-]{1,64}$/.test(rawProfile) && !rawProfile.startsWith('-') ? rawProfile : 'Default'
+  const startUrl = opts.startUrl || 'about:blank'
+  if (startUrl.startsWith('-')) throw new Error(`非法 startUrl（疑似参数注入）: ${startUrl}`)
+  if (startUrl !== 'about:blank' && !/^https?:\/\//i.test(startUrl)) {
+    throw new Error(`不支持的 startUrl 协议（仅允许 about:blank 或 http/https）: ${startUrl}`)
+  }
+  return { port, profileDirectory, startUrl }
 }
 
 export { enableBackgroundMode } from './browserState'
@@ -109,7 +132,7 @@ export { enableBackgroundMode } from './browserState'
  * 或改用独立 user-data-dir（但会丢登录态）。
  */
 export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<LaunchedBrowser> {
-  const port = opts.debugPort ?? 9333
+  const { port, profileDirectory, startUrl } = validateLaunchParams(opts)
   const reuse = opts.reuseExisting !== false
 
   if (reuse && (await isDebugPortAlive(port))) {
@@ -122,21 +145,28 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
   }
 
   const userDataDir = opts.userDataDir || detected.userDataDir
-  const profileDirectory = opts.profileDirectory || 'Default'
-
-  // 关键：不让「最后一个标签被关」把整个浏览器带走。
-  // 只允许改 App 自有 <userData>/bili-profile；自定义日常浏览器目录一律不动 Local State（保护 os_crypt 密钥）。
+  // 关键：只允许改 App 自有 <userData>/bili-profile 的 Local State（保护日常浏览器密钥）
   enableBackgroundMode(userDataDir, opts.appUserDataRoot)
+
+  // chrome_debug.log 无轮转问题：新实例启动前超过 10MB 滚动为 .1（只保留 1 份旧日志）
+  const logFilePath = join(userDataDir, 'chrome_debug.log')
+  try {
+    if (existsSync(logFilePath) && statSync(logFilePath).size > 10 * 1024 * 1024) {
+      if (existsSync(logFilePath + '.1')) unlinkSync(logFilePath + '.1')
+      renameSync(logFilePath, logFilePath + '.1')
+    }
+  } catch { /* 日志轮替失败不阻断启动 */ }
 
   const args = [
     `--remote-debugging-port=${port}`,
+    `--remote-debugging-address=127.0.0.1`,
     `--user-data-dir=${userDataDir}`,
     `--profile-directory=${profileDirectory}`,
     // 打开 Chrome 自己的日志，浏览器异常退出时能查到原因（写到 <userDataDir>/chrome_debug.log）
     '--enable-logging',
-    `--log-file=${join(userDataDir, 'chrome_debug.log')}`,
+    `--log-file=${logFilePath}`,
     ...ANTI_THROTTLE_FLAGS,
-    opts.startUrl || 'about:blank',
+    startUrl,
   ]
 
   // detached 必须为 true。
@@ -153,24 +183,33 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
     stdio: 'ignore',
     windowsHide: false,
   })
+  // 必须先监听 error 再 unref：ENOENT/杀软拦截异步 error 不再成为未监听 EventEmitter 错误
+  const spawnErrRef: { current: Error | null } = { current: null }
+  child.on('error', (err) => { spawnErrRef.current = err })
   child.unref()
 
   // 等待调试端口就绪（浏览器冷启动可能需要几秒）
   const deadline = Date.now() + 30000
   while (Date.now() < deadline) {
+    const spawnErr = spawnErrRef.current
+    if (spawnErr) {
+      killFailedNewBrowser(child)
+      throw new Error(`浏览器进程启动失败: ${spawnErr.message}`)
+    }
     if (await isDebugPortAlive(port)) {
       return { exePath: detected.exePath, port, process: child, reused: false }
     }
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      killFailedNewBrowser(child)
       throw new Error(
-        `浏览器启动后立即退出（code=${child.exitCode}）。` +
+        `浏览器启动后立即退出（code=${child.exitCode}, signal=${child.signalCode}）。` +
         '常见原因：同目录的浏览器已在运行（同一 user-data-dir 只能有一个实例）。请先关闭所有浏览器窗口再试。'
       )
     }
     await new Promise((r) => setTimeout(r, 400))
   }
 
-  try { child.kill() } catch { /* ignore */ }
+  killFailedNewBrowser(child)
   throw new Error(
     `等待浏览器调试端口 ${port} 超时（30s）。` +
     '若浏览器已在运行，请先全部关闭后重试 —— Chrome/Edge 不允许同一用户目录启动两个实例。'
@@ -302,7 +341,9 @@ export async function openUploadPage(
 ): Promise<{ conn: CdpConnection; sessionId: string; targetId: string }> {
   const wsUrl = await fetchBrowserWsUrl(port)
   const conn = await CdpConnection.connect(wsUrl)
+  let createdTargetId: string | null = null
 
+  try {
   // 诊断：记录「哪个标签被关 / 崩溃」，浏览器整体退出前能看出是谁动的手
   // （2026-12-05 两次事故都是加完第 2 个 P 后 Chrome 干净退出，一直没拿到原因）
   await conn.send('Target.setDiscoverTargets', { discover: true }).catch(() => { /* 不支持就少一条诊断 */ })
@@ -315,6 +356,7 @@ export async function openUploadPage(
     const id = p?.targetId
     if (!id) return
     const what = known.get(id) || ''
+    known.delete(id)
     // B站 页面自己会起/收 worker、service_worker 之类的非页面 target，
     // 它们生灭是正常现象（2026-12-05 日志里刷了两条「标签被关闭: worker」把人吓到了）。
     // 只有**页面**标签被关才值得报警。
@@ -338,6 +380,7 @@ export async function openUploadPage(
   // background_mode，窗口/标签全关也只缩到托盘，浏览器不会整体退出。
   const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
   const targetId = created.targetId
+  createdTargetId = targetId
 
   // keepExistingUploadTabs = true 时**不关还在干活的旧投稿页**：
   // 2026-12-05 用户要求「点完投稿就继续下一个视频」，而点了「立即投稿」之后
@@ -407,4 +450,12 @@ export async function openUploadPage(
   await conn.send('Page.navigate', { url }, sessionId)
 
   return { conn, sessionId, targetId }
+  } catch (err) {
+    // 中途失败必须回收新建的未交付标签和浏览器级 WS 连接，避免泄漏窗口/CDP 连接
+    if (createdTargetId) {
+      try { await conn.send('Target.closeTarget', { targetId: createdTargetId }, undefined, 3000) } catch { /* ignore */ }
+    }
+    try { conn.close() } catch { /* ignore */ }
+    throw err
+  }
 }

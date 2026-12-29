@@ -1,21 +1,14 @@
-// uploader.ts - 投稿编排：一稿多P（第 1 个走上传区，其余走「添加视频」）+ 终检 + 失败即中止
+// uploader.ts - 投稿编排：全程一个投稿页，逐个视频填表并点「立即投稿」（B站 排队自动提交）+ 终检
 //
-// 批量策略（2026-12-05 用户第三次定调）：**所有视频进同一个稿件，作为分P，只投一次**。
-//   - 「就在一个页面就行」      → 全程一个标签页
-//   - 「一个一个投不需要删除」  → 程序不删卡片，只做数量断言
-//   - 「不要独立稿件」          → 第 2 个起点「添加视频」加进当前稿件（分P）
-//   之前「每个视频一个独立稿件」的做法已删除：那会投出 N 个稿件。
-//
-// 与旧方案（content script）的关键差异：
-//   1. 等待全部在 Node 侧（driver.waitFor）→ 黑屏/最小化不误判超时
-//   2. 点击全部是真实鼠标事件（Input.dispatchMouseEvent）→ 更像真人，风控友好
-//   3. 文件直接走磁盘路径（DOM.setFileInputFiles）→ 不经 HTTP、不占内存
-//   4. 封面用 ffmpeg 截帧 → 不依赖页面渲染管线；4:3 与 16:9 各传一张
-//   5. **没有静默跳过**：每个表单步骤都读回 DOM 校验；终检不过 → 不投稿
+// 实际策略（与代码实现保持一致）：
+//   - 第 1 个视频走主上传区，后续项点「添加视频」加入队列并点对应卡片切换编辑表单
+//   - 每个视频填完表单、终检通过后点一次「立即投稿」（不点第二次防重复），B站 排队自动提交
+//   - 点击方式按步骤混用 Input.dispatchMouseEvent 真实坐标事件与 DOM 事件序列/element.click（按组件兼容性选择）
+//   - 标题/声明/可见范围/封面/终检失败即抛错中止当前项；加文件后失败或断连会中止后续项防串稿
 //      （旧方案「可见范围匹配不到就 log 跳过」= 稿件可能意外公开，是最严重的隐患）
 
 import { basename } from 'path'
-import { Driver, type Logger, type Rect } from './driver'
+import { Driver, isFatalCdpError, type Logger, type Rect } from './driver'
 import { captureCoverFrames, cleanupFrames, type FrameResult } from './frame'
 
 export interface UploadTask {
@@ -28,14 +21,12 @@ export interface UploadTask {
 export interface UploadOptions {
   /** 可见范围，默认「仅自己可见」（隐私优先） */
   visibility?: string
-  /** 创作声明目标值 */
-  declaration?: string
   /** 提交前是否强制终检（默认 true，建议不要关） */
   strictVerify?: boolean
   /** 截图目录 */
   screenshotDir?: string
-  /** 完成后是否关闭标签页 */
-  closePageOnFinish?: boolean
+  // 已移除从未接线的 declaration / closePageOnFinish（防误用：早投未落地关页会取消自动提交）。
+  // 结束后是否关标签页统一由 RunOptions.closeTab 显式控制，默认 false。
 }
 
 export interface StepResult {
@@ -85,28 +76,40 @@ export const TIMEOUTS = {
   captcha: 600000,         // 风控验证码：等人工完成，最长 10 分钟
 }
 
-/** 从文件名解析投稿标题：保留日期并前置（与旧方案 title.js 一致） */
+/** B 站标题最大长度（预先收敛，保证 setTitleStrict/终检比较的是同一个期望值） */
+export const BILI_TITLE_MAX = 80
+
+export function limitBiliTitle(text: string, max: number = BILI_TITLE_MAX): string {
+  return Array.from(text || '').slice(0, max).join('')
+}
+
+/** 从文件名解析投稿标题：剥干净日期/合并版/_HHMMSS 后保留日期并前置，最长 80 字 */
 export function parseTitle(fileName: string): string {
-  const name = fileName.replace(/\.mp4$/i, '')
+  const name = fileName.replace(/\.(?:mp4|flv|mkv|avi|mov|webm|blv|m4s)$/i, '')
   const dateMatch = name.match(/(\d{4})[-_](\d{2})[-_](\d{2})/)
   const title = cleanTitle(fileName)
-  if (dateMatch && title !== name) {
-    return `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]} ${title}`
-  }
-  return title
+  const raw = dateMatch && title !== name
+    ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]} ${title}`
+    : title
+  return limitBiliTitle(raw)
 }
 
 export function cleanTitle(fileName: string): string {
-  const name = fileName.replace(/\.mp4$/i, '')
-  const title = name
-    .replace(/^(?:\d{4}[-_]\d{2}[-_]\d{2})\s*[_\s]*/, '')
-    .replace(/(?:\s*_*\s*合并版)+$/g, '')
-    .replace(/(?:\s*_?\s*\d{4}[-_]\d{2}[-_]\d{2})$/, '')
-    .trim()
-  return title || name
+  const name = fileName.replace(/\.(?:mp4|flv|mkv|avi|mov|webm|blv|m4s)$/i, '')
+  let title = name.replace(/^(?:\d{4}[-_]\d{2}[-_]\d{2})\s*[_\s]*/, '').trim()
+  // 循环剥后缀：先剥「合并版」、再剥尾部 _HHMMSS、再剥尾部日期，多轮直到稳定（兼容新旧命名）
+  for (let round = 0; round < 4; round++) {
+    const before = title
+    title = title
+      .replace(/(?:\s*_*\s*合并版)+$/g, '')
+      .replace(/\s*_\s*\d{6}$/, '')
+      .replace(/\s*_?\s*\d{4}[-_]\d{2}[-_]\d{2}$/, '')
+      .replace(/[\s_]+$/g, '')
+      .trim()
+    if (title === before) break
+  }
+  return limitBiliTitle(title || name)
 }
-
-const DECLARATION_TARGETS = ['内容无需标注', '无需标注', '不添加创作声明', '内容无需添加声明']
 const VISIBILITY_OPTIONS = ['公开可见', '仅自己可见', '仅互关可见']
 
 export class BiliUploader {
@@ -114,8 +117,6 @@ export class BiliUploader {
   private d: Driver
   private readonly onLog: Logger
   private readonly opts: Required<Pick<UploadOptions, 'visibility' | 'strictVerify'>> & UploadOptions
-  /** 本批次已成功投稿的路径（重跑时跳过，防重复投稿触发风控） */
-  private static submitted = new Set<string>()
 
   constructor(driver: Driver, opts: UploadOptions, onLog: Logger) {
     this.d = driver
@@ -142,12 +143,15 @@ export class BiliUploader {
    * B站 会按顺序自动提交，所以不换页、也不等上传完成。
    */
   async runBatch(tasks: UploadTask[]): Promise<BatchResult> {
-    // 这个集合是**本批次**去重用的，每次开头必须清空。
-    // 不清会跨批次累积：用户重试用同一批视频时会被静默跳过，日志只剩「已投稿，跳过」，
-    // 看起来像根本没跑（2026-12-05 实测踩坑）。
-    BiliUploader.submitted.clear()
+    // 实例内按路径去重（无跨实例共享 static Set）：同一批传重复路径不会重复入队投稿
+    const seenPaths = new Set<string>()
+    const batchTasks = tasks.filter((t) => {
+      if (!t || !t.path || seenPaths.has(t.path)) return false
+      seenPaths.add(t.path)
+      return true
+    })
 
-    const results: TaskResult[] = tasks.map((task) => {
+    const results: TaskResult[] = batchTasks.map((task) => {
       const name = task.name || basename(task.path)
       return {
         path: task.path,
@@ -165,22 +169,20 @@ export class BiliUploader {
     }
 
     this.onLog('')
-    this.onLog(`===== 本次 ${tasks.length} 个视频 → 同一个页面，按顺序逐个投稿 =====`)
+    this.onLog(`===== 本次 ${batchTasks.length} 个视频 → 同一个页面，按顺序逐个投稿 =====`)
 
-    for (let i = 0; i < tasks.length; i++) {
-      const task = tasks[i]
+    for (let i = 0; i < batchTasks.length; i++) {
+      const task = batchTasks[i]
       const res = results[i]
       this.onLog('')
-      this.onLog(`----- 第 ${i + 1}/${tasks.length} 个视频: ${res.name} -----`)
+      this.onLog(`----- 第 ${i + 1}/${batchTasks.length} 个视频: ${res.name} -----`)
 
       try {
         await this.runSingleVideo(task, res, i)
         res.ok = true
         res.submitted = true
-        BiliUploader.submitted.add(task.path)
         this.onLog(`✓ 《${res.title}》已点投稿（B站 会按顺序自动提交）`)
       } catch (err) {
-        // 一个视频失败不阻断后面的；最后统一汇总。
         const msg = (err as Error).message
         res.error = msg
         this.onLog(`✗ 第 ${i + 1} 个视频失败: ${msg}`)
@@ -190,11 +192,31 @@ export class BiliUploader {
           const snap = await this.d.call('snapshot')
           this.onLog(`现场快照: ${JSON.stringify(snap).slice(0, 600)}`)
         } catch { /* 快照失败不影响结果 */ }
+
+        const fatal = isFatalCdpError(err) || this.d.conn.isClosed
+        const uploadStepOk = res.steps.some((s) => s.step === '上传文件' && s.ok)
+        if (fatal || uploadStepOk) {
+          // 断连，或文件已加进页面后失败（现场有残留卡片/未切表单）→ 中止后续，防把下一个视频填进上一个表单
+          const reason = fatal
+            ? 'CDP 连接/页面已断开，后续任务未执行'
+            : '前序任务在加入文件后失败（页面现场未清理），已中止后续任务以防串稿/重复投稿'
+          for (let j = i + 1; j < results.length; j++) {
+            results[j].error = reason
+          }
+          this.onLog(`⛔ ${reason}`)
+          break
+        }
+        // 文件尚未加入页面的前置失败：页面仍干净，可安全继续下一项
       }
     }
 
     this.onLog('')
-    this.onLog('全部视频都已点投稿 —— 视频传完后 B站 会按顺序自动提交。')
+    const okNow = results.filter((r) => r.ok).length
+    if (okNow < results.length) {
+      this.onLog(`本批未全部完成：成功 ${okNow}/${results.length}，失败或未执行 ${results.length - okNow} 个。`)
+    } else {
+      this.onLog('全部视频都已按流程提交 —— 视频传完后 B站 会按顺序自动提交。')
+    }
     this.onLog('⚠ 在所有视频传完之前，不要关闭投稿页面（关页会取消自动投稿）')
 
     const succeeded = results.filter((r) => r.ok).length
@@ -262,7 +284,7 @@ export class BiliUploader {
         const keyword = res.name.replace(/\.[^.]+$/, '')
         const card = await this.d.waitForOrThrow(
           async () => {
-            const r = await this.d.call<{ ok: boolean; c?: Rect; index?: number; reason?: string }>('findTaskCard', keyword)
+            const r = await this.d.call<{ ok: boolean; c?: Rect; index?: number; reason?: string }>('findTaskCard', keyword, index)
             return r.ok && r.c ? r : null
           },
           {
@@ -382,8 +404,9 @@ export class BiliUploader {
     const cov = await this.d.call<{ ok: boolean; hasImage?: boolean; placeholder?: boolean; reason?: string }>('coverFormState')
     if (cov.ok && !cov.hasImage) {
       this.onLog('表单复核：封面被清空 → 重新上传封面')
+      const next = await this.setCoverStrict(videoPath, name)
       if (out) cleanupFrames(out.ratio43, out.ratio169)
-      out = await this.setCoverStrict(videoPath, name)
+      out = next
     } else if (!cov.ok) {
       this.onLog(`表单复核：封面状态查不到（${cov.reason || '未知'}），跳过封面复核`)
     } else {
@@ -454,11 +477,12 @@ export class BiliUploader {
     throw new Error(`标题三次填写均未生效（期望「${title}」）`)
   }
 
-  /** 创作声明：打开下拉 → 点选项 → 读回校验。不允许跳过 */
+  /** 创作声明：打开下拉 → 点选项 → 读回目标值（无需标注类文案）。不允许跳过 */
   private async setDeclarationStrict(): Promise<void> {
     this.onLog('设置创作声明...')
     const label = await this.d.call<{ ok: boolean }>('findDeclarationLabel')
     if (!label.ok) throw new Error('未找到「创作声明」标签（B站改版？需更新选择器）')
+    // 创作声明目标固定为「内容无需标注」等无需声明文案（与 pageAgent.readDeclaration 判据一致）
 
     const already = await this.d.call<{ ok: boolean; value: string }>('readDeclaration')
     if (already.ok) {
@@ -1132,11 +1156,10 @@ export class BiliUploader {
    *
    * 兜底：如果上传未完成时按钮不可点，就退回「等上传完成再点」，并在日志里说清楚。
    *
-   * 确认信号（任一即可）：
-   *   waitAuto  页面出现「等待视频上传完成后自动提交」= 投稿请求已被接受
-   *   submitting 出现「投稿中 / 正在提交」
-   *   disabled  按钮变禁用
-   *   gone      按钮连续 3 次不可见（页面已进入提交态/跳转）
+   * 确认信号（只认正向受理信号，绝不把按钮禁用/消失单独当成功，也不盲目点第二次）：
+   *   waitAuto   页面出现「等待视频上传完成后自动提交」
+   *   submitting 页面出现「投稿中 / 正在提交」
+   *   landed     已离开投稿页或出现明确成功提示
    */
   private async submitStrict(): Promise<void> {
     // 点投稿是被风控盯得最紧的一步，最容易弹验证码
@@ -1169,23 +1192,13 @@ export class BiliUploader {
     }
 
     await this.clickSubmit(btn)
-    let confirmed = await this.confirmSubmitted()
+    const confirmed = await this.confirmSubmitted()
 
     if (!confirmed) {
-      // 唯一会再点一次的情况：按钮仍在且可用 —— 说明刚才那一下没落到按钮上。
-      // 按钮已经消失/禁用就绝不能再点，那会把同一稿重复提交。
-      const again = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
-      if (again.ok && again.enabled) {
-        this.onLog('未检测到提交信号，按钮仍可用 —— 再点一次')
-        await this.clickSubmit(again)
-        confirmed = await this.confirmSubmitted()
-      }
-    }
-
-    if (!confirmed) {
+      // 绝不二次盲点：只区分「有二次确认弹窗」与「无提交正信号」如实报错，交由人工核对防重复投稿
       const box = await this.d.call<{ ok: boolean; text: string }>('findMessageBox')
       if (box.ok) throw new Error(`出现二次确认弹窗（${box.text}），需人工确认。本次不视为已投稿`)
-      throw new Error('点击「立即投稿」后没有拿到任何提交信号，不视为已投稿')
+      throw new Error('点击「立即投稿」后未拿到明确提交信号，已停止自动重试以防重复投稿（请人工核对页面）')
     }
 
     this.onLog(`投稿请求已被接受（信号: ${confirmed.how}）`)
@@ -1228,20 +1241,14 @@ export class BiliUploader {
 
   /** 等提交生效信号（见 submitStrict 的注释） */
   private async confirmSubmitted(): Promise<{ how: string } | null> {
-    let goneStreak = 0
     return this.d.waitFor<{ how: string }>(
       async () => {
         const st = await this.d.call<{ waitAuto: boolean; submitting: boolean }>('uploadStatus')
         if (st.waitAuto) return { how: 'waitAuto' }
         if (st.submitting) return { how: 'submitting' }
-        const b = await this.d.call<{ ok: boolean; enabled?: boolean }>('findSubmitButton')
-        if (b.ok) {
-          goneStreak = 0
-          return b.enabled === false ? { how: 'disabled' } : null
-        }
-        // 按钮不可见可能是渲染间隙，要连续几次才算数
-        goneStreak++
-        return goneStreak >= 3 ? { how: 'gone' } : null
+        const landed = await this.d.call<{ text?: string }>('submitLanded')
+        if (landed && landed.text) return { how: 'landed' }
+        return null // disabled / gone 单独不算提交成功
       },
       { timeoutMs: TIMEOUTS.submitVerify, intervalMs: 500 }
     )
@@ -1258,14 +1265,5 @@ export class BiliUploader {
       res.steps.push({ step: name, ok: false, error: msg })
       throw err
     }
-  }
-
-  /** 清空本批次已投稿记录（新一轮投稿时调用） */
-  static resetSubmitted(): void {
-    BiliUploader.submitted.clear()
-  }
-
-  static getSubmittedPaths(): string[] {
-    return Array.from(BiliUploader.submitted)
   }
 }

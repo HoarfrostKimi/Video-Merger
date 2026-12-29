@@ -17,7 +17,7 @@ import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
 const execFileAsync = promisify(execFile)
 
 /** 打包后路径在 app.asar 内，需重定向到 unpacked 目录 */
-const FFMPEG_PATH = ffmpegInstaller.path.replace('app.asar', 'app.asar.unpacked')
+const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
 
 export interface FrameOptions {
   /** 截帧时间点（秒）。默认取 2s，短视频自动减半 */
@@ -42,7 +42,7 @@ export interface FrameResult {
  * B站 2026-10 改版后两个比例都要填，各对应一个隐藏的 image input。
  */
 export async function captureCoverFrames(videoPath: string, opts: FrameOptions = {}): Promise<FrameResult> {
-  if (!existsSync(videoPath)) throw new Error(`视频文件不存在: ${videoPath}`)
+  if (!existsSync(videoPath) || !statSync(videoPath).isFile()) throw new Error(`视频文件不存在或不是文件: ${videoPath}`)
   if (!existsSync(FFMPEG_PATH)) throw new Error(`ffmpeg 不存在: ${FFMPEG_PATH}`)
 
   const outDir = opts.outDir || join(tmpdir(), 'video-merger-bili-covers')
@@ -65,29 +65,33 @@ export async function captureCoverFrames(videoPath: string, opts: FrameOptions =
   const ratio43 = `${base}-43.jpg`
   const ratio169 = `${base}-169.jpg`
 
-  // 居中裁剪：先按目标比例算裁切框，再缩放到常见封面尺寸
-  // 4:3 → 1200x900；16:9 → 1280x720
-  await runFfmpeg([
-    '-y', '-ss', String(at), '-i', videoPath,
-    '-frames:v', '1',
-    '-vf', "crop='min(iw,ih*4/3)':'min(ih,iw*3/4)',scale=1200:900:force_original_aspect_ratio=decrease,pad=1200:900:(ow-iw)/2:(oh-ih)/2",
-    '-q:v', '3', ratio43,
-  ], timeout)
+  // 居中裁剪：4:3 → 1200x900；16:9 → 1280x720（失败时清理已生成的另一张临时封面）
+  try {
+    await runFfmpeg([
+      '-y', '-protocol_whitelist', 'file', '-ss', String(at), '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', "crop='min(iw,ih*4/3)':'min(ih,iw*3/4)',scale=1200:900:force_original_aspect_ratio=decrease,pad=1200:900:(ow-iw)/2:(oh-ih)/2",
+      '-q:v', '3', ratio43,
+    ], timeout)
 
-  await runFfmpeg([
-    '-y', '-ss', String(at), '-i', videoPath,
-    '-frames:v', '1',
-    '-vf', "crop='min(iw,ih*16/9)':'min(ih,iw*9/16)',scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-    '-q:v', '3', ratio169,
-  ], timeout)
+    await runFfmpeg([
+      '-y', '-protocol_whitelist', 'file', '-ss', String(at), '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', "crop='min(iw,ih*16/9)':'min(ih,iw*9/16)',scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+      '-q:v', '3', ratio169,
+    ], timeout)
 
-  for (const f of [ratio43, ratio169]) {
-    if (!existsSync(f) || statSync(f).size < 1024) {
-      throw new Error(`截帧产物异常（文件过小或不存在）: ${f}`)
+    for (const f of [ratio43, ratio169]) {
+      if (!existsSync(f) || statSync(f).size < 1024) {
+        throw new Error(`截帧产物异常（文件过小或不存在）: ${f}`)
+      }
     }
-  }
 
-  return { ratio43, ratio169, atSeconds: at }
+    return { ratio43, ratio169, atSeconds: at }
+  } catch (err) {
+    cleanupFrames(ratio43, ratio169)
+    throw err
+  }
 }
 
 async function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
@@ -108,7 +112,7 @@ async function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
 async function probeDuration(videoPath: string, timeoutMs: number): Promise<number> {
   // ffmpeg 本身没有 ffprobe，用 -i 拿 stderr 里的 Duration
   try {
-    await execFileAsync(FFMPEG_PATH, ['-hide_banner', '-i', videoPath], { timeout: timeoutMs, windowsHide: true })
+    await execFileAsync(FFMPEG_PATH, ['-hide_banner', '-protocol_whitelist', 'file', '-i', videoPath], { timeout: timeoutMs, windowsHide: true })
     return NaN
   } catch (err: any) {
     const stderr = String(err?.stderr || '')

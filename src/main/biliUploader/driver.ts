@@ -62,22 +62,56 @@ export interface WaitOptions {
 }
 
 export class Driver {
+  private isolatedContextId: number | null = null
+
   constructor(
     public readonly conn: CdpConnection,
     public readonly sessionId: string,
     private readonly onLog: Logger
-  ) {}
+  ) {
+    this.conn.on('Runtime.executionContextsCleared', (_p: any, sid?: string) => {
+      if (!sid || sid === this.sessionId) this.isolatedContextId = null
+    })
+    this.conn.on('Runtime.executionContextDestroyed', (p: any, sid?: string) => {
+      if ((!sid || sid === this.sessionId) && p?.executionContextId === this.isolatedContextId) {
+        this.isolatedContextId = null
+      }
+    })
+  }
 
-  /** 在页面里执行同步表达式并取回 JSON 结果 */
+  /** 在当前 frame 创建独立隔离世界（与页面共享 DOM 但 window 全局互不可见） */
+  private async ensureIsolatedContext(): Promise<void> {
+    if (this.isolatedContextId !== null) return
+    try {
+      const tree = await this.conn.send<{ frameTree?: { frame?: { id?: string } } }>(
+        'Page.getFrameTree', {}, this.sessionId, 8000
+      )
+      const frameId = tree?.frameTree?.frame?.id
+      if (!frameId) return
+      const res = await this.conn.send<{ executionContextId?: number }>(
+        'Page.createIsolatedWorld',
+        { frameId, worldName: 'vm-bili-uploader', grantUniversalAccess: false },
+        this.sessionId,
+        8000
+      )
+      if (typeof res?.executionContextId === 'number') this.isolatedContextId = res.executionContextId
+    } catch {
+      // 不支持时回落默认上下文（单测最小 conn stub / 旧内核兼容）
+      this.isolatedContextId = null
+    }
+  }
+
+  /** 在隔离世界执行同步表达式（页面脚本无法覆盖其中的探针全局） */
   async eval<T = any>(expression: string): Promise<T> {
-    const wrapped = expression.includes(AGENT_GLOBAL) ? expression : expression
-    const res = await this.conn.send<{ result: { value?: T; objectId?: string; description?: string }; exceptionDetails?: any }>(
+    const ctxParams = this.isolatedContextId !== null ? { contextId: this.isolatedContextId } : {}
+    const res = await this.conn.send<{ result?: { value?: T; objectId?: string; description?: string }; exceptionDetails?: any }>(
       'Runtime.evaluate',
       {
-        expression: wrapped,
+        expression,
         returnByValue: true,
         awaitPromise: true,
         userGesture: true,
+        ...ctxParams,
       },
       this.sessionId,
       60000
@@ -86,23 +120,35 @@ export class Driver {
       const d = res.exceptionDetails
       throw new Error(`页面执行异常: ${d.exception?.description || d.text || 'unknown'}`)
     }
-    return res.result.value as T
+    return res.result?.value as T
   }
 
-  /** 调用 pageAgent 的 api 方法 */
+  /** 调用 pageAgent 的 api 方法：method 限标识符，参数 undefined 序列化为字面 undefined 防拼出语法错误 */
   call<T = any>(method: string, ...args: unknown[]): Promise<T> {
-    const argList = args.map((a) => JSON.stringify(a)).join(', ')
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(method)) {
+      return Promise.reject(new Error(`非法探针方法名: ${method}`))
+    }
+    const argList = args.map((a) => (a === undefined ? 'undefined' : JSON.stringify(a))).join(', ')
     return this.eval<T>(`${AGENT_GLOBAL}.${method}(${argList})`)
   }
 
-  /** 注入探针脚本（页面导航后需要重新注入） */
+  /** 注入探针脚本（在隔离世界执行；页面导航/上下文销毁后重新创建并注入） */
   async ensureAgent(): Promise<void> {
-    const exists = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`).catch(() => false)
-    if (exists) return
-    // 源码以换行开头：Runtime.evaluate 按表达式解析，交给括号包裹避免 ASI 歧义
-    await this.eval(`(${PAGE_AGENT_SOURCE.trim()})`)
-    const ok = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`)
-    if (!ok) throw new Error('注入页面探针失败')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.ensureIsolatedContext()
+      const exists = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`).catch(() => false)
+      if (exists) return
+      try {
+        // 源码以换行开头：Runtime.evaluate 按表达式解析，交给括号包裹避免 ASI 歧义
+        await this.eval(`(${PAGE_AGENT_SOURCE.trim()})`)
+        const ok = await this.eval<boolean>(`typeof window.${AGENT_GLOBAL} === 'object'`)
+        if (ok) return
+      } catch {
+        // 上下文可能刚好在导航中被销毁 → 清掉缓存 contextId 下一轮重建
+      }
+      this.isolatedContextId = null
+    }
+    throw new Error('注入页面探针失败')
   }
 
   /**
@@ -233,6 +279,7 @@ export class Driver {
    *      订阅 Page.javascriptDialogOpening 自动点「离开」。
    */
   async navigate(url: string): Promise<void> {
+    this.isolatedContextId = null
     const accept = (p: { type?: string; message?: string } | undefined) => {
       this.onLog(`页面弹出「${p?.message || p?.type || '确认'}」→ 自动选「离开」`)
       return this.conn.send('Page.handleJavaScriptDialog', { accept: true }, this.sessionId).catch(() => { /* ignore */ })
@@ -538,49 +585,50 @@ export class Driver {
       throw new Error(`登记封面 file input 失败（想要第 ${index + 1} 个，页面共 ${listed} 个比例入口）`)
     }
 
-    // 拿 objectId
-    const { result } = await this.conn.send<{ result: { objectId: string } }>(
-      'Runtime.evaluate',
-      { expression: 'window.__biliAgentTarget', returnByValue: false },
-      this.sessionId
-    )
-    if (!result.objectId) throw new Error('无法获取 file input 的 objectId')
+    let objectId: string | null = null
+    try {
+      const ctxParams = this.isolatedContextId !== null ? { contextId: this.isolatedContextId } : {}
+      const { result } = await this.conn.send<{ result: { objectId?: string } }>(
+        'Runtime.evaluate',
+        { expression: 'window.__biliAgentTarget', returnByValue: false, ...ctxParams },
+        this.sessionId
+      )
+      if (!result?.objectId) throw new Error('无法获取 file input 的 objectId')
+      objectId = result.objectId
 
-    await this.conn.send(
-      'DOM.setFileInputFiles',
-      { files, objectId: result.objectId },
-      this.sessionId
-    )
+      await this.conn.send(
+        'DOM.setFileInputFiles',
+        { files, objectId },
+        this.sessionId
+      )
 
-    // 关键：DOM.setFileInputFiles 只是把文件写进 input.files，**不会派发事件**。
-    // B站 的 Vue 上传组件监听 change/input，收不到通知就完全不动 ——
-    // 表现为「文件已设置但一直停在等待表单直到超时」（2026-12-05 实测）。
-    //
-    // 事件必须在**同一个 objectId** 上派发，不能回到 window.__biliAgentInput 引用：
-    // 设置文件会触发 Vue 重渲染、替换 input 节点，旧引用会脱离 DOM（2026-12-05 第二次踩坑）。
-    // Runtime.callFunctionOn 的 this 就是那个 objectId 指向的节点，绝对不会错。
-    const dispatched = await this.conn.send<{ result: { value?: { ok: boolean; reason?: string; fileName?: string; size?: number } } }>(
-      'Runtime.callFunctionOn',
-      {
-        objectId: result.objectId,
-        // userGesture 必须为 true：B站 上传组件会检查用户激活状态，
-        // 没有用户手势时 change 事件被无视 —— 表现为 input.files 有值但页面毫无反应
-        // （2026-12-05 复现：普通派发 8s 无反应，补 userGesture 后立即出表单）。
-        userGesture: true,
-        functionDeclaration: `function () {
-          if (!this.files || this.files.length === 0) return { ok: false, reason: 'input.files 为空' }
-          var opts = { bubbles: true, cancelable: true, composed: true }
-          this.dispatchEvent(new Event('input', opts))
-          this.dispatchEvent(new Event('change', opts))
-          return { ok: true, fileName: this.files[0].name, size: this.files[0].size }
-        }`,
-        returnByValue: true,
-      },
-      this.sessionId
-    )
-    const info = dispatched.result?.value
-    if (!info?.ok) {
-      throw new Error(`文件已写入但未派发事件（${info?.reason || '未知'}），B站 不会响应`)
+      // 在同一个 objectId 上带 userGesture 派发事件（封面组件只认 input/change 通知）
+      const dispatched = await this.conn.send<{ result: { value?: { ok: boolean; reason?: string; fileName?: string; size?: number } } }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          userGesture: true,
+          functionDeclaration: `function () {
+            if (!this.files || this.files.length === 0) return { ok: false, reason: 'input.files 为空' }
+            var opts = { bubbles: true, cancelable: true, composed: true }
+            this.dispatchEvent(new Event('input', opts))
+            this.dispatchEvent(new Event('change', opts))
+            return { ok: true, fileName: this.files[0].name, size: this.files[0].size }
+          }`,
+          returnByValue: true,
+        },
+        this.sessionId
+      )
+      const info = dispatched.result?.value
+      if (!info?.ok) {
+        throw new Error(`文件已写入但未派发事件（${info?.reason || '未知'}），B站 不会响应`)
+      }
+    } finally {
+      // 释放远端对象引用，避免同页跨多次任务累积 objectId 句柄
+      if (objectId) {
+        try { await this.conn.send('Runtime.releaseObject', { objectId }, this.sessionId, 5000) } catch { /* ignore */ }
+      }
+      try { await this.eval('window.__biliAgentTarget = null') } catch { /* ignore */ }
     }
 
     // ⚠️ 这里曾经有一段「再对主上传入口 .bcc-upload-wrapper input 补派发一次 change」的兜底，
@@ -605,7 +653,8 @@ export class Driver {
       )
       const outDir = dir || join(tmpdir(), 'video-merger-bili-logs')
       mkdirSync(outDir, { recursive: true })
-      const file = join(outDir, `${Date.now()}-${label}.jpg`)
+      const safeLabel = String(label || 'shot').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'shot'
+      const file = join(outDir, `${Date.now()}-${safeLabel}.jpg`)
       writeFileSync(file, Buffer.from(res.data, 'base64'))
       this.onLog(`已截图: ${file}`)
       return file
