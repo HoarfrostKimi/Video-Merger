@@ -41,6 +41,8 @@ export interface RunOptions extends UploadOptions {
   debugPort?: number
   /** 结束后是否关闭标签页 */
   closeTab?: boolean
+  /** App 的 userData 根目录（用于安全修改自有 profile 的 Local State） */
+  appUserDataRoot?: string
 }
 
 /**
@@ -102,6 +104,7 @@ export async function runBiliUpload(
     profileDirectory: opts.profileDirectory,
     debugPort: opts.debugPort,
     startUrl: 'about:blank',
+    appUserDataRoot: opts.appUserDataRoot,
   })
   onLog(browser.reused ? `复用已在运行的调试浏览器（端口 ${browser.port}）` : `浏览器已启动（端口 ${browser.port}）`)
 

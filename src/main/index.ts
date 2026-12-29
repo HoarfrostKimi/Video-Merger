@@ -1110,6 +1110,7 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
       userDataDir: opts.userDataDir,
       profileDirectory: opts.profileDirectory,
       debugPort: opts.debugPort,
+      appUserDataRoot: app.getPath('userData'),
     }, logToRenderer)
     return { ok: result.ok, result }
   } catch (err) {

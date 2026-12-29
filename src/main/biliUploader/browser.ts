@@ -8,10 +8,11 @@
 //   3. 用 --remote-debugging-port 让 App 以 CDP 接管页面
 
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { CdpConnection, fetchBrowserWsUrl, listTargets, type CdpTarget } from './cdp'
+import { enableBackgroundMode } from './browserState'
 
 export interface BrowserLaunchOptions {
   /** 首选浏览器可执行文件；不填则自动探测 */
@@ -26,6 +27,8 @@ export interface BrowserLaunchOptions {
   startUrl?: string
   /** 是否复用已在运行的调试端口（默认 true） */
   reuseExisting?: boolean
+  /** App 的 userData 根目录：仅用于核对 bili-profile 归属（修改 Local State 安全门） */
+  appUserDataRoot?: string
 }
 
 export interface LaunchedBrowser {
@@ -97,33 +100,7 @@ export async function isDebugPortAlive(port: number): Promise<boolean> {
   }
 }
 
-/**
- * 让 Chrome「关掉最后一个标签/窗口之后也不退出」（后台常驻）。
- *
- * 2026-12-05 事故：加完第 2 个 P 之后 Chrome 干净退出（code=0、exited_cleanly=true、无崩溃转储），
- * 典型原因就是最后一个标签/窗口被关 —— Chrome 默认此时整体退出，CDP 一起没了。
- * 之前用「多开一个 about:blank 保底标签」来挡，用户明确反对多开页面，所以改成这个：
- * 写 Local State 的 `background_mode.enabled = true`（等同设置里的「关闭 Chrome 后继续运行后台应用」），
- * 窗口全关也只缩到托盘，调试端口与 CDP 连接都还在，App 能继续跑 / 明确报错。
- *
- * 只改一个布尔开关，不动 cookies / 登录态；失败就静默降级（靠断连立刻报错兜底）。
- */
-function enableBackgroundMode(userDataDir: string): boolean {
-  const file = join(userDataDir, 'Local State')
-  try {
-    if (!existsSync(userDataDir)) mkdirSync(userDataDir, { recursive: true })
-    let state: Record<string, any> = {}
-    if (existsSync(file)) {
-      try { state = JSON.parse(readFileSync(file, 'utf8')) || {} } catch { state = {} }
-    }
-    if (state.background_mode?.enabled === true) return true
-    state.background_mode = { ...(state.background_mode || {}), enabled: true }
-    writeFileSync(file, JSON.stringify(state))
-    return true
-  } catch {
-    return false
-  }
-}
+export { enableBackgroundMode } from './browserState'
 
 /**
  * 启动（或复用）一个带调试端口的浏览器实例。
@@ -147,8 +124,9 @@ export async function launchBrowser(opts: BrowserLaunchOptions = {}): Promise<La
   const userDataDir = opts.userDataDir || detected.userDataDir
   const profileDirectory = opts.profileDirectory || 'Default'
 
-  // 关键：不让「最后一个标签被关」把整个浏览器带走（不需要多开一个页面）
-  enableBackgroundMode(userDataDir)
+  // 关键：不让「最后一个标签被关」把整个浏览器带走。
+  // 只允许改 App 自有 <userData>/bili-profile；自定义日常浏览器目录一律不动 Local State（保护 os_crypt 密钥）。
+  enableBackgroundMode(userDataDir, opts.appUserDataRoot)
 
   const args = [
     `--remote-debugging-port=${port}`,

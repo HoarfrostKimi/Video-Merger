@@ -21,6 +21,10 @@ files:
   - '!.quality/**'
   - '!.reasonix/**'
   - '!.workbuddy/**'
+  # 必须与 electron-builder.yml 保持一致：签名私钥 / CRX / 扩展源码绝不能进安装包
+  - '!bilibili-extension/**'
+  - '!*.crx'
+  - '!*.pem'
 asarUnpack:
   - resources/**
   - node_modules/@ffmpeg-installer/**
