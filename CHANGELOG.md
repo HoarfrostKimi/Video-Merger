@@ -1,0 +1,45 @@
+# CHANGELOG.md — 项目更新日志（每次改动都要维护）
+
+> **维护规则（给所有人与 AI）**：
+> 1. 每次修改代码、行为、安全策略或构建方式，提交前在本文件 **`## [Unreleased]`** 下按「安全 / 修复 / 功能 / 工程与文档」补 1–3 行具体说明（写清用户可感知的变化和涉及的关键点，不写“优化了一些代码”这种空话）。
+> 2. `npm test` 会自动跑 `scripts/check-docs.mjs` 检查本文件结构、配置版本号与 `AGENTS.md` 同步、README 无过时说法；GitHub CI 会额外检查代码变更必须同步改本文件。
+> 3. 发新版只需跑 `npm run release`，它会自动把 `[Unreleased]` 归档成 `## [vX.Y.Z] - YYYY-MM-DD` 小节并重置 `[Unreleased]`（`[Unreleased]` 为空会拒绝发版）。**不要手动删除历史版本记录**，保证可追溯。
+
+## [Unreleased]
+
+<!-- 每次改动在这里按类型记录 1–3 行；npm run release 会自动把这里归档为下一个版本小节 -->
+
+### 工程与维护
+- 注入构建信息（版本号 + git commit 短哈希 + 构建时间）到 `__APP_BUILD_INFO__`：CDP 日志首行与设置页底部均可核对具体代码版本，杜绝同名 `v1.0.0` 分不清装的是哪一版（`0ff60c0`）。
+- `electron-builder.yml` 的 `files` 改为正向白名单（只收 `out/main|preload|renderer`、`resources`、`package.json`），并新增 `npm run verify:pack` 自动校验 asar 无杂质、真实外部依赖与 unpacked 资源齐全（`0ff60c0`、`f4828f2`）。
+- 新增 `npm run update:local`（构建打包 → 关闭运行中的旧 App → `/S` 静默安装 → 重启新版，支持 `--dry-run`）与 `npm run release`（干净 master 校验 → 门禁与白名单包校验 → 递增版本并同步扩展 manifest → 自动归档本文件 → commit/tag/推送，均支持 dry-run）（`0ff60c0`）。
+- 引入 `jsdom` 与 `tests/fixtures/dom/` 脱敏真实页面 HTML 快照回放测试（封面 4:3 有图/16:9 空、双有图、可见范围精确类名），替代部分手写假 DOM 桩（`08347f5`）。
+- 新增 GitHub Actions `.github/workflows/ci.yml`（Windows 云端自动跑 strict typecheck、Vitest + 扩展 dist 一致性、生产构建）（`27ab390`）。
+- 新增本更新日志 `CHANGELOG.md` 与自动一致性检查 `scripts/check-docs.mjs`（接入 `npm test` 和 CI，release 自动归档 `[Unreleased]`）。
+
+### 功能
+- 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。
+- 新增 `configVersion` 配置迁移机制（当前 v1）：自动清理死字段 `outputFileName`、收敛数值与枚举范围、非法可见范围回退私密，保留用户显式开关，迁移后原子写回配置（`0d7f165`）。
+- 合并后自动动作收敛为纯函数 `computePostMergePlan` 接入桌面手动合并与定时合并，矩阵写入 `AGENTS.md` 并覆盖 128 种组合不变量测试（`0d7f165`）。
+
+## 2026-12-29（安全/稳定性大修与仓库整理 · 已推送 master 至 `0e3e227`）
+
+### 安全
+- 手机控制面板改为 scrypt 密码哈希存储（存量明文登录时自动迁移）+ 随机内存 Session（HttpOnly Cookie）+ 视频流会话鉴权 + `/api/auth-status` 不再泄露凭据；HTTP 配置修改限 7 键白名单、去掉 CORS `*`，移动端改事件委托消除内联 XSS（`3afb311`）。
+- Preload 仅暴露受控 `window.api`（去 `electronAPI`、不透传事件对象），生产构建注入严格 CSP，危险 IPC 增加路径/后缀/协议校验并修 `mergedFiles:delete` 目录逃逸（`a6428cd`）。
+- 打包排除私钥/CRX，Local State 仅原子修改自有 `bili-profile`（`a534244`）。
+- `fileServer` 改随机文件 ID/下载令牌/一次性批次令牌并校验 Host/Origin；扩展 `autoFiles` 只信本机令牌 URL、失败即抛错不发假完成信号；MP4 box 解析加边界与大小上限（`95a4a11`）。
+- 扩展权限最小化（去 `activeTab`、`host_permissions` 收窄 `127.0.0.1`），配置与错误报告迁进隔离的 `chrome.storage.local` 并迁移旧 `localStorage`（`2c81b40`）。
+
+### 修复（桌面、FFmpeg、CDP、扩展）
+- 修复 `config:updated` 事件名不一致、合并 `finally` 误清插件轮询、Hook 依赖缺失、首扫写死 2.5、合并异常卡死锁 UI、双开无单实例锁、托盘图标切换与退出确认；自动清理改默认关闭并移入回收站（`3afb311`、`d44e548`）。
+- 主进程增加原子覆盖替换与失败回滚（绝不先删原文件）、stderr 截断与按行进度解析、磁盘空间并发预留、配置损坏保护（`.bak` 备份 + 拒绝覆盖）、目录级 `fs.watch`、扫描去重与录制中过滤、定时合并漏跑补跑与防重叠（`70eeeb1`）。
+- CDP 增加调试端口与 WS URL 回环白名单、启动参数校验、隔离世界探针（`Page.createIsolatedWorld`）、`pageAgentSource.js` 真实 JS 文件模块化、提交正信号不盲点二次、防串稿与实例内去重（`e7ba9a5`）。
+- 桌面与手机 UX：取消合并、失败汇总持久化与重试、重名确认、设置数值/密码/目录 2/未保存提示与端口真实监听状态、筛选全选统一、清理弹窗单文件勾选、投稿弹窗大小/搜索/单文件删除/超时解锁、CDP 独立状态条（`1b3c1c5`）。
+- 扩展改为逐个流式下载-上传流水线（不一次性把整批 Blob 驻留内存），支持停止后续任务、草稿模式、公开可见确认、风控验证码人工等待与草稿恢复点「不用了」、双比例独立裁图（`2c81b40`）。
+- CDP 封面上传改回老方案（点对应比例标题/画布切 `active` → 点上传封面 → 真 file chooser 传图），点「完成」前硬核对 4:3 与 16:9 画布都有图，完成按钮被窗口下沿截断时走元素级点击兜底（`2bc160e`、`0e3e227`）。
+
+### 工程与清理
+- 开启两套 tsconfig `strict: true`，抽共享配置范围与命名规则（`d614448`）。
+- 卸载未使用的 `zustand`、`dayjs`、`@electron-toolkit/preload`，停掉本地 Qoder `post-commit` 钩子，把源码字符串假门禁测试全部换成真实行为测试，新增扩展 `dist` 一致性检查串入 `npm test`（`9b85fd5`）。
+- 清理约 468MB 缓存与旧资料（移到外部备份目录，未永久删除）、32 个一次性探针脚本与过时文档，新增 `AGENTS.md` 维护指南与扩展 README；修复 `tsc -b` 污染 `out/` 与源码目录（`dcfdffb`、`6528ceb`）。

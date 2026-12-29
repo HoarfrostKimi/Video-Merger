@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildReleasePlan } from './lib/releaseCore.mjs'
+import { rolloverUnreleased } from './lib/changelogCore.mjs'
 import { runCommand, tryRun } from './lib/runCommand.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -41,6 +42,15 @@ function main() {
     return
   }
 
+  // 提前在内存里算好更新日志归档（若 [Unreleased] 为空，在跑几分钟构建前先快速报错）
+  const now = new Date()
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const changelogPath = join(ROOT, 'CHANGELOG.md')
+  const nextChangelog = rolloverUnreleased(readFileSync(changelogPath, 'utf-8'), plan.tag, dateStr)
+  if (dryRun) {
+    console.log(`[release] CHANGELOG [Unreleased] 将归档为 "## [${plan.tag}] - ${dateStr}"（dry-run 不写盘）`)
+  }
+
   // 1. 先发前门禁（确保提交的版本代码本身通过测试与类型检查）
   runCommand('npm', ['test'], { cwd: ROOT })
   runCommand('npm', ['run', 'typecheck'], { cwd: ROOT })
@@ -57,8 +67,9 @@ function main() {
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8')
   runCommand('node', ['scripts/check-extension-dist.mjs'], { cwd: ROOT })
 
-  // 4. 只提交版本相关文件（绝不 --no-verify）
-  runCommand('git', ['add', 'package.json', 'package-lock.json', 'bilibili-extension/manifest.json'], { cwd: ROOT })
+  // 4. 落盘归档后的 CHANGELOG 并只提交版本相关文件（保留默认 git 钩子）
+  writeFileSync(changelogPath, nextChangelog, 'utf-8')
+  runCommand('git', ['add', 'package.json', 'package-lock.json', 'bilibili-extension/manifest.json', 'CHANGELOG.md'], { cwd: ROOT })
   runCommand('git', ['commit', '-m', `chore(release): ${plan.tag}`], { cwd: ROOT })
   runCommand('git', ['tag', '-a', plan.tag, '-m', `Release ${plan.tag}`], { cwd: ROOT })
 

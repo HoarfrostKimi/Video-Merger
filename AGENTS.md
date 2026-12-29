@@ -2,6 +2,10 @@
 
 本文档是本仓库**维护规则的权威说明**（与代码同步维护）。改代码前先看这里的「质量门禁」「本机环境坑」和「安全红线」。
 
+> **每次改代码必须同步维护文档（硬规则，防“文档过时误导后人”）：**
+> 1. **必须**在根目录 `CHANGELOG.md` 的 `## [Unreleased]` 下补 1–3 行本次改动记录（按「安全 / 修复 / 功能 / 工程与维护」分组写具体行为变化）。`npm test` 会跑 `npm run check:docs` 校验 CHANGELOG 结构与配置版本同步；CI 还会拦截改了代码却没更新 CHANGELOG 的提交。发版用 `npm run release` 自动归档 `[Unreleased]`，不手写版本小节。
+> 2. 改了目录结构、命令、配置版本号（`CURRENT_CONFIG_VERSION`）、行为开关组合时，**同一个提交里**更新本文件的对应段落。改完文档 ≠ 额外开新任务，它是本次代码提交的一部分。
+
 ## 1. 项目是什么
 
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
@@ -63,7 +67,8 @@ build.bat / build.sh             # 一键打包脚本（动态读 package.json v
 
 ```bash
 npm run dev            # 开发模式（electron-vite，HMR）
-npm test               # = npm run test:unit && node scripts/check-extension-dist.mjs（单测 + 扩展 dist 一致性）
+npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
+npm run check:docs     # 单独跑文档一致性检查（CI 里加 -- --ci 还会核对代码改动是否同步写了 CHANGELOG）
 npm run test:unit      # 只跑 Vitest（vitest run）
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）

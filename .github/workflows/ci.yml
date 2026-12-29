@@ -30,6 +30,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:/n          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -51,6 +52,9 @@ jobs:
 
       - name: Typecheck (strict, node + web)
         run: npm run typecheck
+
+      - name: Docs & changelog consistency
+        run: npm run check:docs -- --ci
 
       - name: Unit tests + extension dist consistency check
         run: npm test
