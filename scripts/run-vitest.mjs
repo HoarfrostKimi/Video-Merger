@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/run-vitest.mjs - Vitest 统一启动包装：消除 Windows 盘符大小写导致的两份 @vitest/runner 实例坑
 // 背景：Bash 工具 cwd 可能是小写 d:\...，直接 node node_modules/vitest/vitest.mjs 会把 runner chunk 挂在 file:///d:/ 下，
 // 而测试源码经 realpath 解析在 file:///D:/ 下，两者各持有一份 runner 闭包导致全部用例报 reading 'config'。

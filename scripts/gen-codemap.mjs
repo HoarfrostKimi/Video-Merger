@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/gen-codemap.mjs - 生成/刷新根目录 CODEMAP.md（npm run map）
 import { writeFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'

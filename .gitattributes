@@ -1,0 +1,12 @@
+# 跨平台统一换行符：代码/文本强制 LF，避免 Windows autocrlf 把 CRLF 带进 Vite/shebang/快照回放导致解析失败
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.exe binary
+*.dll binary
+*.crx binary

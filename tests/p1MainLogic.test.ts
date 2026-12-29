@@ -1,4 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+
+// 单测不依赖 Electron 可执行文件（CI 下 npm ci --ignore-scripts 不下载 Electron 二进制）
+vi.mock('electron', () => ({
+  app: { getPath: () => process.env.TEMP || '/tmp' }
+}))
+
 import { evaluateDiskReservation } from '../src/main/ffmpeg'
 import { isFullMergeComplete, isGroupRecording } from '../src/main/scanUtils'
 import { shouldTriggerAutoMerge } from '../src/main/autoMerge'

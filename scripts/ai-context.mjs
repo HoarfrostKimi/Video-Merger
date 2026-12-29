@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/ai-context.mjs - 一键给网页端 AI 打包上下文（npm run ai:context [-- 文件1 文件2 ...]）
 // 产物写到 node_modules/.cache/ai-context/（已被 git 忽略，绝不污染项目目录），白名单过滤密钥与本地配置。
 import { mkdirSync, writeFileSync } from 'node:fs'

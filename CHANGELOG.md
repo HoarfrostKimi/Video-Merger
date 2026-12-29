@@ -21,6 +21,7 @@
 - 自动生成代码地图 CODEMAP.md 并由 check:docs 校验新鲜度；统一 CLAUDE/GEMINI/cursor/copilot 入口指向 AGENTS.md
 - 新增 npm run ai:context 一键生成给云端网页 AI 的脱敏上下文包（白名单防密钥/.env/本地配置泄漏）与 AGENTS.md AI 全程自助工作流
 - check:docs 增加 GitHub Actions workflow 键名 schema 校验并把 --ci 对比基线改为 github.event.before，修复 ci.yml 手改产生的非法键导致云端 0 jobs 失败
+- 新增 .gitattributes 强制 LF 并去掉 .mjs shebang，根治 Windows autocrlf 检出 CRLF 后 Vite 转换报 Invalid or unexpected token；p1MainLogic 补 electron mock 支持 CI --ignore-scripts 免二进制跑单测
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。

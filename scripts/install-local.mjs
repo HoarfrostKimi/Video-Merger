@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/install-local.mjs - 本地一键构建 + 覆盖安装 + 重启 App（npm run update:local）
 // 用法：
 //   npm run update:local              # 校验门禁/扩展 dist → 打包 → 关旧 App → 静默安装(/S) → 重新启动

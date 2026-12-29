@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/check-docs.mjs - 防“文档过时误导后来的 AI”自动检查（本地 npm test 跑静态部分；CI 加跑 --ci 检查更新日志同步）
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'

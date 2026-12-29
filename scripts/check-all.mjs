@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/check-all.mjs - AI 一站式自检门禁（一条命令跑完所有质量门禁，不依赖人手工看多个日志）
 // 用法：
 //   npm run check:all              # 跑完所有门禁；失败项自动提取关键错误行打印

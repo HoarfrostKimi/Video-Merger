@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/add-change.mjs - 给 CHANGELOG.md 的 [Unreleased] 追加一条记录（AI 不需要手动编辑避免格式错）
 // 用法：
 //   npm run change -- "修复 CDP 封面上传"

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // scripts/release.mjs - 发布新版本：门禁 → 递增版本 → 提交 → 打 tag → 推 master 与 tag
 // 用法：
 //   npm run release                 # patch 递增并推送到 GitHub（正常走 git 钩子，绝不 --no-verify）
