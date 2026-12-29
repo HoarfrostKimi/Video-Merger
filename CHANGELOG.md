@@ -16,6 +16,8 @@
 - 引入 `jsdom` 与 `tests/fixtures/dom/` 脱敏真实页面 HTML 快照回放测试（封面 4:3 有图/16:9 空、双有图、可见范围精确类名），替代部分手写假 DOM 桩（`08347f5`）。
 - 新增 GitHub Actions `.github/workflows/ci.yml`（Windows 云端自动跑 strict typecheck、Vitest + 扩展 dist 一致性、生产构建）（`27ab390`）。
 - 新增本更新日志 `CHANGELOG.md` 与自动一致性检查 `scripts/check-docs.mjs`（接入 `npm test` 和 CI，release 自动归档 `[Unreleased]`）。
+- 新增 scripts/run-vitest.mjs 统一用真实盘符路径启动 Vitest，npm test 在小写盘 cwd 下直接可用（代码级根治 reading config 双 runner 崩溃）
+- 新增 npm run check:all 一站式自检门禁（支持 --json 输出与 --pack 含打包校验）与 npm run change 自动向 [Unreleased] 追加记录
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。

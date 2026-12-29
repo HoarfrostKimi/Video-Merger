@@ -12,7 +12,7 @@
     "postinstall": "electron-builder install-app-deps",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
-    "test:unit": "vitest run",
+    "test:unit": "node scripts/run-vitest.mjs",
     "test": "npm run test:unit && node scripts/check-extension-dist.mjs && node scripts/check-docs.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:extension": "node bilibili-extension/esbuild.config.mjs",
@@ -20,7 +20,9 @@
     "update:local": "node scripts/install-local.mjs",
     "release": "node scripts/release.mjs",
     "verify:pack": "node scripts/verify-app-asar.mjs",
-    "check:docs": "node scripts/check-docs.mjs"
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:all": "node scripts/check-all.mjs",
+    "change": "node scripts/add-change.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
