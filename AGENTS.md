@@ -10,7 +10,7 @@
 
 本仓库已为 AI 自助查看、修改、自检、打包、发布设计好闭环。接手任务时按下面流程执行：
 
-1. **快速定位（先读表再读文件）**：先读本文件的职责地图和第 2 节目录说明，再读自动生成的 `CODEMAP.md` 按符号/职责定位目标文件（不需要全仓盲搜）。
+1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
 3. **一条命令全自检**：`npm run check:all`（约 20 秒跑完扩展 dist、文档/CODEMAP、双 strict tsc、全量 Vitest、生产构建 6 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
@@ -19,7 +19,7 @@
 5. **不需要人操作的下游动作**：
    - 本地静默升级安装版并重启：`npm run update:local`（注意会关闭正在运行的 `video-merger.exe`，用户明确要求升级时执行）。
    - 发新版本并推 GitHub（含 tag 与 CHANGELOG 归档）：`npm run release`（GitHub Actions CI 会再独立验一遍）。
-6. **给外部云端 AI 喂上下文（当当前环境看不到文件时）**：运行 `npm run ai:context -- [需要全文的相对文件路径...]`，产物在 `node_modules/.cache/ai-context/*.md`（白名单过滤密钥/`.env`/本地配置，自带规则与代码地图与核心文件节选）。
+6. **给外部任意 AI 发交接包（当前环境看不到文件时）**：运行 `npm run ai:context -- --out <输出文件路径>`（例如输出到桌面 `.md` 文件），它会把 `AGENTS.md`、`docs/AI-ONBOARDING.md`、`CODEMAP.md`、Git 状态和**核心模块全文**打成一个自包含文件（默认 full 模式；`--lite` 为速览节选模式；可在末尾追加指定白名单内文件全文）。直接把这一个文件发给任何 AI 即可让它快速了解整个项目并修改核心代码。
 
 本仓库对多种 AI 客户端的入口做了统一：`CLAUDE.md`、`GEMINI.md`、`.cursorrules`、`.github/copilot-instructions.md` 都只是指向本文件的指针（由 `check:docs` 保证不漂移）。
 

@@ -46,8 +46,8 @@ describe('ai-context 白名单防泄密与打包', () => {
       extraFiles: ['src/shared/configRules.ts', '.env'],
       gitInfo: '## master\ncommit-x',
     })
-    expect(text).toContain('## 1. 维护规则（AGENTS.md 全文）')
-    expect(text).toContain('## 2. 代码地图（CODEMAP）')
+    expect(text).toContain('AGENTS.md 全文')
+    expect(text).toContain('CODEMAP')
     expect(text).toContain('CONFIG_LIMITS')
     expect(text).toContain('跳过未授权/非白名单文件')
     expect(approxTokens).toBeGreaterThan(1000)

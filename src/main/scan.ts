@@ -43,6 +43,24 @@ function getPartIndex(fileName: string): number {
   return m ? parseInt(m[1], 10) : 0
 }
 
+/** 解析录播分段文件名（去支持扩展名与 _PART 后缀后提取日期、时间、标题；不符合命名规则归入未知日期） */
+export function parseFileName(fileName: string): { date: string; time: string; title: string } {
+  const nameWithoutExt = stripVideoExtension(fileName).replace(/_PART\d+$/i, '')
+  const match = nameWithoutExt.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}-\d{2}-\d{2}-\d{3})\s*(.+)$/)
+  if (match) {
+    return {
+      date: match[1],
+      time: match[2],
+      title: match[3].trim() || '未命名'
+    }
+  }
+  return {
+    date: '未知日期',
+    time: '未知时间',
+    title: nameWithoutExt.trim() || '未命名'
+  }
+}
+
 // 扫描文件夹中的视频文件（按日期+标题分组判断是否为同一场直播）
 export async function performScan(
   folderPath: string,
@@ -81,24 +99,6 @@ export async function performScan(
   }
 
   const files: FileInfo[] = []
-
-  const parseFileName = (fileName: string): { date: string; time: string; title: string } => {
-    // 去掉 _PART00X 后缀，让同一场直播的 PART 文件和非 PART 文件归到同一组
-    const nameWithoutExt = stripVideoExtension(fileName).replace(/_PART\d+$/i, '')
-    const match = nameWithoutExt.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}-\d{2}-\d{2}-\d{3})\s*(.+)$/)
-    if (match) {
-      return {
-        date: match[1],
-        time: match[2],
-        title: match[3].trim() || '未命名'
-      }
-    }
-    return {
-      date: '未知日期',
-      time: '未知时间',
-      title: nameWithoutExt.trim() || '未命名'
-    }
-  }
 
   // 先异步收集候选文件路径（readdir withFileTypes 自带类型，无需逐项 stat 判断目录），
   // 再用并发池批量 stat：串行逐项 await stat 在分段多时是纯等待，16 路并发可大幅缩短

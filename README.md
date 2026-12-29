@@ -2,7 +2,7 @@
 
 基于 **Electron 33 + React 18 + TypeScript（strict）+ Ant Design 5** 的桌面应用：把直播录制软件（录播姬、BililiveRecorder 等）产出的 FLV 分段按场次分组，用 FFmpeg `stream copy` 无损合并成 MP4，支持定时自动合并、手机局域网控制面板和 B 站自动投稿。
 
-> **开发者 / AI 维护者**：先读 [`AGENTS.md`](./AGENTS.md)（架构地图、质量门禁命令、安全红线与本机环境坑），扩展细节看 [`bilibili-extension/README.md`](./bilibili-extension/README.md)。本文档面向使用者和快速上手，不再另维护多份重复的 PRD / 功能规格。
+> **把项目交给 AI 维护 / 开发**：本地 AI 直接读本仓库 [`AGENTS.md`](./AGENTS.md)（统一维护入口与自助工作流）与 [`docs/AI-ONBOARDING.md`](./docs/AI-ONBOARDING.md)（核心数据流与「想改什么去哪改」速查）；扩展细节看 [`bilibili-extension/README.md`](./bilibili-extension/README.md)。如果是发给网页端 AI（看不到本地文件），运行 `npm run ai:context -- --out 桌面路径.md` 生成一个自包含交接文件直接发给对方即可，无需人工整理。
 
 ---
 

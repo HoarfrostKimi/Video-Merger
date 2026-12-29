@@ -21,6 +21,25 @@ export function extractErrorTail(logText, maxLines = 30) {
   return chosen.slice(-maxLines).join('\n')
 }
 
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+/** 提取 Markdown 行内代码里的仓库文件/目录路径，返回磁盘上不存在或失效的路径列表（跳过代码块与含 * 的通配符） */
+export function findInvalidDocPaths(markdown, rootDir) {
+  const text = String(markdown || '').replace(/```[\s\S]*?```/g, '')
+  const spans = text.match(/`[^`\n]+`/g) || []
+  const bad = []
+  for (const raw of spans) {
+    const t = raw.slice(1, -1).trim()
+    if (t.includes('*') || t.includes('..')) continue
+    const isPath = /^(?:src|tests|bilibili-extension)\/[\w./-]+$/.test(t) &&
+      (/\.(ts|tsx|js|mjs|json|css|yml|yaml|html)$/.test(t) || t.endsWith('/'))
+    if (!isPath) continue
+    if (!existsSync(resolve(rootDir, t))) bad.push(t)
+  }
+  return [...new Set(bad)]
+}
+
 const ALLOWED_STEP_KEYS = new Set(['id', 'name', 'if', 'uses', 'with', 'run', 'env', 'continue-on-error', 'timeout-minutes', 'shell', 'working-directory'])
 const ALLOWED_JOB_KEYS = new Set(['name', 'runs-on', 'timeout-minutes', 'env', 'steps', 'needs', 'if', 'strategy', 'continue-on-error', 'concurrency', 'permissions', 'outputs', 'container', 'services'])
 

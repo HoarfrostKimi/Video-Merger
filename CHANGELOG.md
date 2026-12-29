@@ -22,6 +22,8 @@
 - 新增 npm run ai:context 一键生成给云端网页 AI 的脱敏上下文包（白名单防密钥/.env/本地配置泄漏）与 AGENTS.md AI 全程自助工作流
 - check:docs 增加 GitHub Actions workflow 键名 schema 校验并把 --ci 对比基线改为 github.event.before，修复 ci.yml 手改产生的非法键导致云端 0 jobs 失败
 - 新增 .gitattributes 强制 LF 并去掉 .mjs shebang，根治 Windows autocrlf 检出 CRLF 后 Vite 转换报 Invalid or unexpected token；p1MainLogic 补 electron mock 支持 CI --ignore-scripts 免二进制跑单测
+- 新增 docs/AI-ONBOARDING.md（三条核心数据流、两种投稿引擎对比、30+ 项修改任务速查表），check:docs 自动校验表中路径永不失效
+- 升级 npm run ai:context 为自包含交接包生成器（默认内嵌上手全文与核心模块全文，支持 --lite 与 --out 指定桌面路径）；parseFileName 导出生产函数替代测试自抄假实现
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。

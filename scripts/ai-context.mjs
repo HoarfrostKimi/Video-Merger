@@ -1,10 +1,14 @@
-// scripts/ai-context.mjs - 一键给网页端 AI 打包上下文（npm run ai:context [-- 文件1 文件2 ...]）
-// 产物写到 node_modules/.cache/ai-context/（已被 git 忽略，绝不污染项目目录），白名单过滤密钥与本地配置。
-import { mkdirSync, writeFileSync } from 'node:fs'
+// scripts/ai-context.mjs - 一键给任意云端 AI 生成「自包含项目交接包」单文件
+// 用法：
+//   npm run ai:context                          # 默认 full 模式：规则+上手速查+代码地图+核心模块全文，写入缓存目录
+//   npm run ai:context -- --out "C:\Users\x\Desktop\交接包.md"   # 直接生成到桌面等指定位置，方便发给任何 AI
+//   npm run ai:context -- --lite                # 速览模式：不打核心全文，只打核心入口前 80 行
+//   npm run ai:context -- src/main/controlServer.ts            # 在默认基础上额外附上指定文件全文（白名单过滤）
+import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { buildContextPack } from './lib/aiContextCore.mjs'
+import { buildContextPack, parseAiContextArgs } from './lib/aiContextCore.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -14,16 +18,22 @@ function gitSnapshot() {
 }
 
 function main() {
-  const extraFiles = process.argv.slice(2).filter((a) => !a.startsWith('--'))
-  const pack = buildContextPack({ rootDir: ROOT, extraFiles, gitInfo: gitSnapshot() })
-  const outDir = join(ROOT, 'node_modules', '.cache', 'ai-context')
-  mkdirSync(outDir, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const outPath = join(outDir, `context-${stamp}.md`)
+  const opts = parseAiContextArgs(process.argv.slice(2))
+  const pack = buildContextPack({ rootDir: ROOT, extraFiles: opts.extraFiles, gitInfo: gitSnapshot(), mode: opts.mode })
+  let outPath
+  if (opts.out) {
+    outPath = resolve(process.cwd(), opts.out)
+    const dir = dirname(outPath)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  } else {
+    const dir = join(ROOT, 'node_modules', '.cache', 'ai-context')
+    mkdirSync(dir, { recursive: true })
+    outPath = join(dir, `context-${new Date().toISOString().replace(/[:.]/g, '-')}.md`)
+  }
   writeFileSync(outPath, pack.text, 'utf-8')
-  console.log(`[ai:context] 已生成上下文包: ${outPath}`)
-  console.log(`[ai:context] 大小约 ${(pack.chars / 1024).toFixed(1)}K 字符（估算约 ${(pack.approxTokens / 1000).toFixed(0)}K tokens），额外全文文件 ${extraFiles.length} 个。`)
-  console.log('[ai:context] 用法：把上面这个 .md 文件内容粘贴给任意云端 AI（ChatGPT/Claude/Gemini），或直接把文件发给支持上传的 AI。')
+  console.log(`[ai:context] 交接包已生成: ${outPath}`)
+  console.log(`[ai:context] 模式 ${opts.mode}，大小约 ${(pack.chars / 1024).toFixed(1)}K 字符（估算约 ${(pack.approxTokens / 1000).toFixed(0)}K tokens）`)
+  console.log('[ai:context] 直接把这一个 .md 文件发给任何 AI（或粘贴全文），即可让对方快速了解整个项目并修改核心逻辑。')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

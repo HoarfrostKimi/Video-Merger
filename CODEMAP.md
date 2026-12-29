@@ -32,7 +32,7 @@
 - `src/main/pathUtils.ts` — 路径安全校验：删除 / 合并输出 / 文件服务只允许触碰配置目录内的文件
   导出: `isSafeMp4FileName`、`isPathEqualOrUnderBases`、`isPathUnderBases`
 - `src/main/scan.ts` — 扫描输入目录中的直播分段并按「场次」分组
-  导出: `clearScanCache`、`isVideoFile`、`stripVideoExtension`、`performScan`
+  导出: `clearScanCache`、`isVideoFile`、`stripVideoExtension`、`parseFileName`、`performScan`
 - `src/main/scanUtils.ts` — 扫描结果合并工具（按文件绝对路径去重，防止重叠/大小写不同目录重复计数）
   导出: `isGroupRecording`、`isFullMergeComplete`、`mergeScanGroups`、`RECORDING_IDLE_MS`
 

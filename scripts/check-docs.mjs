@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { validateChangelogStructure } from './lib/changelogCore.mjs'
 import { renderCodeMap } from './lib/codemapCore.mjs'
-import { validateWorkflowDoc } from './lib/checkCore.mjs'
+import { validateWorkflowDoc, findInvalidDocPaths } from './lib/checkCore.mjs'
 import { createRequire } from 'node:module'
 import { readdirSync } from 'node:fs'
 
@@ -62,6 +62,19 @@ function checkStatic() {
   for (const s of AI_WORKFLOW_SCRIPTS) {
     if (!pkg.scripts[s]) errors.push(`package.json 缺少 AI 自助脚本 ${s}`)
     if (!agText.includes(`npm run ${s}`)) errors.push(`AGENTS.md 未说明 AI 自助命令 npm run ${s}`)
+  }
+
+  // 6b. AI 交接指南存在且其中写到的文件/目录路径在磁盘上真实存在（防文件移动后指南指错路）
+  const onboardingPath = join(ROOT, 'docs', 'AI-ONBOARDING.md')
+  if (!existsSync(onboardingPath)) {
+    errors.push('缺少 docs/AI-ONBOARDING.md（AI 项目交接指南）')
+  } else {
+    for (const bad of findInvalidDocPaths(readFileSync(onboardingPath, 'utf-8'), ROOT)) {
+      errors.push(`docs/AI-ONBOARDING.md 引用了不存在的路径: ${bad}（请同步更新交接指南）`)
+    }
+  }
+  for (const bad of findInvalidDocPaths(agText, ROOT)) {
+    errors.push(`AGENTS.md 引用了不存在的路径: ${bad}（请同步更新 AGENTS.md）`)
   }
 
   // 6. GitHub Actions workflow 语法与键名 schema 检查（确保推上云端后不会因为 YAML 结构问题 0 jobs 启动失败）
