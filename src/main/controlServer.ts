@@ -71,7 +71,7 @@ let saveConfigFn: ((config: AppConfig) => void) | null = null
 let loadConfigFn: (() => AppConfig) | null = null
 /** 强制失效主 App 配置缓存（确保手机端读取到磁盘最新配置） */
 let invalidateConfigCacheFn: (() => void) | null = null
-let registerFileForServeFn: ((filePath: string) => Promise<string>) | null = null
+let registerFileForServeFn: ((filePaths: string[]) => Promise<string[]>) | null = null
 let openExternalFn: ((url: string) => void) | null = null
 /** CDP 投稿回调（uploadEngine === 'cdp' 时由主进程注册） */
 let cdpUploadFn: ((filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>) | null = null
@@ -192,8 +192,8 @@ function recordMergedSessionFromGroup(group: VideoGroup): void {
   )
 }
 
-/** 设置文件服务器回调 */
-export function setFileServerCallback(register: (filePath: string) => Promise<string>): void {
+/** 设置文件服务器批量注册回调（一批文件共享一个一次性完成令牌） */
+export function setFileServerCallback(register: (filePaths: string[]) => Promise<string[]>): void {
   registerFileForServeFn = register
 }
 
@@ -403,11 +403,7 @@ async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; e
   }
 
   try {
-    const fileUrls: string[] = []
-    for (const fp of filePaths) {
-      const url = await registerFileForServeFn(fp)
-      fileUrls.push(url)
-    }
+    const fileUrls = await registerFileForServeFn(filePaths)
 
     // 打开B站投稿页
     let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'

@@ -1,6 +1,6 @@
 // steps/form.js - Step 2~5: 等待表单 / 填写标题 / 创作声明 / 可见范围
 import { sleep, waitFor, waitForElement } from '../core/wait.js'
-import { normalizeText, dispatchFullClickSequence } from '../core/find.js'
+import { normalizeText, dispatchFullClickSequence, toClickable } from '../core/find.js'
 import { SELECTORS, BUTTON_LABELS, TEXT_KEYWORDS, TIMEOUTS } from '../config.js'
 
 /** 文案配置既可以是字符串也可以是数组，统一成数组 */
@@ -66,8 +66,7 @@ export async function stepSetTitle(title, onLog) {
     try {
       input = await waitForElement(SELECTORS.titleFallback, TIMEOUTS.titleFallback)
     } catch (err) {
-      onLog('提示: 未找到标题输入框，跳过标题填写')
-      return
+      throw new Error('未找到标题输入框，已中止该视频投稿（避免空标题/错误标题投出）')
     }
   }
   const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -86,7 +85,7 @@ export async function stepSetTitle(title, onLog) {
     await sleep(TIMEOUTS.afterTitleSet)
   }
   if ((input.value || '').trim() !== title.trim()) {
-    onLog(`警告: 标题填写后未生效（当前值: ${input.value || '(空)'}），请检查标题框是否被锁定`)
+    throw new Error(`标题填写后未生效（当前值: ${input.value || '(空)'}），已中止该视频投稿`)
   } else {
     onLog('标题已填写')
   }
@@ -123,8 +122,7 @@ export async function stepSetDeclaration(onLog) {
   const labelEl = findLabelElement(labels, maxLen)
   dbg('标签', descEl(labelEl))
   if (!labelEl) {
-    onLog('未找到「创作声明」标签，跳过（可手动设置）')
-    return
+    throw new Error('未找到「创作声明」标签（必填项未确认），已中止该视频投稿')
   }
 
   // 沿祖先链找同行内的下拉组件
@@ -303,55 +301,123 @@ export async function stepSetDeclaration(onLog) {
     // 组件真实结构：选项是什么元素、选中态用什么 class，看这一段最直接
     dbg('失败快照·bcc-select HTML:', (selectEl ? selectEl.outerHTML : '(无)').replace(/\s+/g, ' ').slice(0, 900))
   } catch (e) { /* 诊断失败不影响主流程 */ }
+
+  throw new Error('未能自动设置创作声明（必填项未确认），已中止该视频投稿')
 }
 
 /**
- * Step 5: 设置可见范围
- * 可见范围是自定义 check-radio-v2 组件，非原生 radio 也非 el-select
- * @param {string} targetText - 要选中的可见范围文本，如'公开可见'、'仅自己可见'
+ * 选中态类名精确 token 判定（纯函数，可单测）：
+ * 认 active / checked / check-radio-v2-box-checked，严格不误判 inactive / unchecked 等子串。
  */
-export async function stepSetVisibility(onLog, targetText) {
-  const text = targetText || '仅自己可见'
-  onLog(`设置可见范围为「${text}」...`)
+export function hasActiveVisibilityClass(cls) {
+  if (typeof cls !== 'string' || !cls) return false
+  const tokens = cls.trim().split(/\s+/)
+  return tokens.some((t) => t === 'active' || t === 'checked' || t === 'check-radio-v2-box-checked')
+}
 
-  // 查找包含目标文本的 check-radio-v2-container
+const VISIBILITY_ALLOWED_TARGETS = ['公开可见', '仅自己可见', '仅互关可见']
+
+function isClassSelected(container) {
+  if (!container) return false
+  if (hasActiveVisibilityClass((container.className || '').toString())) return true
+  const box = container.querySelector(SELECTORS.visibilityBox)
+  return !!(box && hasActiveVisibilityClass((box.className || '').toString()))
+}
+
+function findTargetVisibilityContainer(text) {
   const nameSpans = document.querySelectorAll(SELECTORS.visibilityName)
   for (const span of nameSpans) {
     if (span.textContent.trim() === text) {
       const container = span.closest(SELECTORS.visibilityContainer)
-      if (container) {
-        if (container.classList.contains('active') || container.classList.contains('checked') || container.querySelector(SELECTORS.visibilityBox)?.classList.contains('checked')) {
-          onLog(`可见范围已是「${text}」`)
-        } else {
-          container.click()
-          onLog(`可见范围已设置为「${text}」`)
-        }
-        await sleep(TIMEOUTS.visibilitySettle)
-        return
-      }
+      if (container && !(container.closest && container.closest('#bili-helper-panel'))) return container
     }
   }
-
-  // 备用方案：通过文本内容查找
-  onLog('提示: 未通过 class 定位，尝试备用方案...')
+  // 备用：直接文本精确匹配
   const allEls = document.querySelectorAll('div, span, label')
   for (const el of allEls) {
+    if (el.closest && el.closest('#bili-helper-panel')) continue
     const directText = Array.from(el.childNodes)
       .filter(n => n.nodeType === 3)
       .map(n => n.textContent)
       .join('')
       .trim()
     if (directText === text) {
-      const clickable = el.closest(SELECTORS.visibilityContainer) || el.parentElement
-      if (clickable) {
-        clickable.click()
-        onLog(`可见范围已设置为「${text}」（备用方案）`)
-        await sleep(TIMEOUTS.visibilitySettle)
-        return
-      }
+      const c = el.closest(SELECTORS.visibilityContainer) || el.parentElement
+      if (c) return c
+    }
+  }
+  return null
+}
+
+/** 若「更多设置」折叠区未展开导致可见范围 0x0，先点击展开并等待可见 */
+async function ensureVisibilityExpanded(onLog, text) {
+  const visibleTarget = () => {
+    const c = findTargetVisibilityContainer(text)
+    if (!c) return null
+    const r = c.getBoundingClientRect()
+    return r.width > 0 && r.height > 0 ? c : null
+  }
+  const already = visibleTarget()
+  if (already) return already
+
+  let toggle = null
+  const settingBox = document.querySelector('.setting')
+  if (settingBox && settingBox.previousElementSibling) {
+    const prev = settingBox.previousElementSibling
+    toggle = prev.querySelector('.label') || prev
+  }
+  if (!toggle) {
+    const all = document.querySelectorAll('div, span, label')
+    for (const el of all) {
+      if (el.closest && el.closest('#bili-helper-panel')) continue
+      const t = normalizeText(el.textContent)
+      if (!t.startsWith('更多设置') || t.length > 40) continue
+      const row = el.closest('.title')
+      toggle = row || toClickable(el) || el
+      break
+    }
+  }
+  if (!toggle) throw new Error('未找到「更多设置」展开按钮，无法设置可见范围，已中止投稿')
+
+  onLog('展开「更多设置」...')
+  toggle.click()
+  const expanded = await waitFor(() => visibleTarget(), 6000, 150)
+  if (!expanded) throw new Error('「更多设置」展开超时（可见范围区域仍不可见），已中止投稿')
+  return expanded
+}
+
+/**
+ * Step 5: 设置可见范围（隐私红线：不静默跳过、必须读回选中态校验，失败即抛错中止该视频）
+ * @param {string} targetText - 要选中的可见范围文本，如'公开可见'、'仅自己可见'
+ */
+export async function stepSetVisibility(onLog, targetText) {
+  const text = targetText || '仅自己可见'
+  if (!VISIBILITY_ALLOWED_TARGETS.includes(text)) {
+    throw new Error(`不支持的可见范围目标「${text}」，已中止投稿`)
+  }
+  onLog(`设置可见范围为「${text}」...`)
+
+  let container = await ensureVisibilityExpanded(onLog, text)
+  if (!isClassSelected(container)) {
+    container.click()
+    let applied = await waitFor(() => (isClassSelected(findTargetVisibilityContainer(text) || container) ? true : null), 5000, 100)
+
+    if (!applied) {
+      onLog('首次点击未确认选中，尝试事件序列重试一次...')
+      container = findTargetVisibilityContainer(text) || container
+      dispatchFullClickSequence(container)
+      applied = await waitFor(() => (isClassSelected(findTargetVisibilityContainer(text) || container) ? true : null), 4000, 100)
+    }
+
+    if (!applied) {
+      throw new Error(`可见范围「${text}」点击后未确认选中，已中止投稿（防止按默认/公开可见误发布）`)
     }
   }
 
-  onLog(`提示: 未找到可见范围「${text}」，请手动设置`)
+  const finalContainer = findTargetVisibilityContainer(text) || container
+  if (!isClassSelected(finalContainer)) {
+    throw new Error(`可见范围「${text}」终检未处于选中状态，已中止投稿`)
+  }
+  onLog(`可见范围已设置为「${text}」并校验通过`)
   await sleep(TIMEOUTS.visibilitySettle)
 }

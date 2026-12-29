@@ -97,7 +97,7 @@ export const TIMEOUTS = {
   coverConfirmEnabled: 10000, // 封面确认按钮可用
   frameCapture: 30000, // 视频截帧超时（大文件/页面短暂不可见需要更长时间）
   submitWait: 30000, // 立即投稿按钮可用等待
-  submitVerify: 5000, // 投稿生效验证
+  submitVerify: 15000, // 投稿生效正信号验证（未拿到正信号绝不盲目点第二次）
   dialogGoneMaxTries: 20, // 封面弹窗关闭轮询次数
   dialogGoneInterval: 250, // 封面弹窗关闭轮询间隔(ms)
   afterFormLoad: 1000, // 表单加载后的稳定等待（后面还有具体元素等待兜底）

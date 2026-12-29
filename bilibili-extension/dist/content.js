@@ -105,8 +105,8 @@
     // 视频截帧超时（大文件/页面短暂不可见需要更长时间）
     submitWait: 3e4,
     // 立即投稿按钮可用等待
-    submitVerify: 5e3,
-    // 投稿生效验证
+    submitVerify: 15e3,
+    // 投稿生效正信号验证（未拿到正信号绝不盲目点第二次）
     dialogGoneMaxTries: 20,
     // 封面弹窗关闭轮询次数
     dialogGoneInterval: 250,
@@ -601,8 +601,7 @@
       try {
         input = await waitForElement(SELECTORS.titleFallback, TIMEOUTS.titleFallback);
       } catch (err) {
-        onLog("提示: 未找到标题输入框，跳过标题填写");
-        return;
+        throw new Error("未找到标题输入框，已中止该视频投稿（避免空标题/错误标题投出）");
       }
     }
     const proto = input.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -620,7 +619,7 @@
       await sleep(TIMEOUTS.afterTitleSet);
     }
     if ((input.value || "").trim() !== title.trim()) {
-      onLog(`警告: 标题填写后未生效（当前值: ${input.value || "(空)"}），请检查标题框是否被锁定`);
+      throw new Error(`标题填写后未生效（当前值: ${input.value || "(空)"}），已中止该视频投稿`);
     } else {
       onLog("标题已填写");
     }
@@ -647,8 +646,7 @@
     const labelEl = findLabelElement(labels, maxLen);
     dbg("标签", descEl(labelEl));
     if (!labelEl) {
-      onLog("未找到「创作声明」标签，跳过（可手动设置）");
-      return;
+      throw new Error("未找到「创作声明」标签（必填项未确认），已中止该视频投稿");
     }
     let row = labelEl;
     let selectEl = null;
@@ -783,41 +781,97 @@
       dbg("失败快照·bcc-select HTML:", (selectEl ? selectEl.outerHTML : "(无)").replace(/\s+/g, " ").slice(0, 900));
     } catch (e) {
     }
+    throw new Error("未能自动设置创作声明（必填项未确认），已中止该视频投稿");
   }
-  async function stepSetVisibility(onLog, targetText) {
-    const text = targetText || "仅自己可见";
-    onLog(`设置可见范围为「${text}」...`);
+  function hasActiveVisibilityClass(cls) {
+    if (typeof cls !== "string" || !cls) return false;
+    const tokens = cls.trim().split(/\s+/);
+    return tokens.some((t) => t === "active" || t === "checked" || t === "check-radio-v2-box-checked");
+  }
+  var VISIBILITY_ALLOWED_TARGETS = ["公开可见", "仅自己可见", "仅互关可见"];
+  function isClassSelected(container) {
+    if (!container) return false;
+    if (hasActiveVisibilityClass((container.className || "").toString())) return true;
+    const box = container.querySelector(SELECTORS.visibilityBox);
+    return !!(box && hasActiveVisibilityClass((box.className || "").toString()));
+  }
+  function findTargetVisibilityContainer(text) {
     const nameSpans = document.querySelectorAll(SELECTORS.visibilityName);
     for (const span of nameSpans) {
       if (span.textContent.trim() === text) {
         const container = span.closest(SELECTORS.visibilityContainer);
-        if (container) {
-          if (container.classList.contains("active") || container.classList.contains("checked") || container.querySelector(SELECTORS.visibilityBox)?.classList.contains("checked")) {
-            onLog(`可见范围已是「${text}」`);
-          } else {
-            container.click();
-            onLog(`可见范围已设置为「${text}」`);
-          }
-          await sleep(TIMEOUTS.visibilitySettle);
-          return;
-        }
+        if (container && !(container.closest && container.closest("#bili-helper-panel"))) return container;
       }
     }
-    onLog("提示: 未通过 class 定位，尝试备用方案...");
     const allEls = document.querySelectorAll("div, span, label");
     for (const el of allEls) {
+      if (el.closest && el.closest("#bili-helper-panel")) continue;
       const directText = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim();
       if (directText === text) {
-        const clickable = el.closest(SELECTORS.visibilityContainer) || el.parentElement;
-        if (clickable) {
-          clickable.click();
-          onLog(`可见范围已设置为「${text}」（备用方案）`);
-          await sleep(TIMEOUTS.visibilitySettle);
-          return;
-        }
+        const c = el.closest(SELECTORS.visibilityContainer) || el.parentElement;
+        if (c) return c;
       }
     }
-    onLog(`提示: 未找到可见范围「${text}」，请手动设置`);
+    return null;
+  }
+  async function ensureVisibilityExpanded(onLog, text) {
+    const visibleTarget = () => {
+      const c = findTargetVisibilityContainer(text);
+      if (!c) return null;
+      const r = c.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? c : null;
+    };
+    const already = visibleTarget();
+    if (already) return already;
+    let toggle = null;
+    const settingBox = document.querySelector(".setting");
+    if (settingBox && settingBox.previousElementSibling) {
+      const prev = settingBox.previousElementSibling;
+      toggle = prev.querySelector(".label") || prev;
+    }
+    if (!toggle) {
+      const all = document.querySelectorAll("div, span, label");
+      for (const el of all) {
+        if (el.closest && el.closest("#bili-helper-panel")) continue;
+        const t = normalizeText(el.textContent);
+        if (!t.startsWith("更多设置") || t.length > 40) continue;
+        const row = el.closest(".title");
+        toggle = row || toClickable(el) || el;
+        break;
+      }
+    }
+    if (!toggle) throw new Error("未找到「更多设置」展开按钮，无法设置可见范围，已中止投稿");
+    onLog("展开「更多设置」...");
+    toggle.click();
+    const expanded = await waitFor(() => visibleTarget(), 6e3, 150);
+    if (!expanded) throw new Error("「更多设置」展开超时（可见范围区域仍不可见），已中止投稿");
+    return expanded;
+  }
+  async function stepSetVisibility(onLog, targetText) {
+    const text = targetText || "仅自己可见";
+    if (!VISIBILITY_ALLOWED_TARGETS.includes(text)) {
+      throw new Error(`不支持的可见范围目标「${text}」，已中止投稿`);
+    }
+    onLog(`设置可见范围为「${text}」...`);
+    let container = await ensureVisibilityExpanded(onLog, text);
+    if (!isClassSelected(container)) {
+      container.click();
+      let applied = await waitFor(() => isClassSelected(findTargetVisibilityContainer(text) || container) ? true : null, 5e3, 100);
+      if (!applied) {
+        onLog("首次点击未确认选中，尝试事件序列重试一次...");
+        container = findTargetVisibilityContainer(text) || container;
+        dispatchFullClickSequence(container);
+        applied = await waitFor(() => isClassSelected(findTargetVisibilityContainer(text) || container) ? true : null, 4e3, 100);
+      }
+      if (!applied) {
+        throw new Error(`可见范围「${text}」点击后未确认选中，已中止投稿（防止按默认/公开可见误发布）`);
+      }
+    }
+    const finalContainer = findTargetVisibilityContainer(text) || container;
+    if (!isClassSelected(finalContainer)) {
+      throw new Error(`可见范围「${text}」终检未处于选中状态，已中止投稿`);
+    }
+    onLog(`可见范围已设置为「${text}」并校验通过`);
     await sleep(TIMEOUTS.visibilitySettle);
   }
 
@@ -868,6 +922,21 @@
     }
   }
   var hex2 = (n) => n.toString(16).padStart(2, "0");
+  var MAX_MOOV_BYTES = 64 * 1024 * 1024;
+  var MAX_SAMPLE_COUNT = 10 * 1e3 * 1e3;
+  var MAX_TABLE_ROWS = 2 * 1e3 * 1e3;
+  function checkTableBounds(box, headerBytes, entryBytes, count, label, cap) {
+    if (!box || typeof box.contentEnd !== "number" || typeof box.contentStart !== "number") {
+      throw new Error(`${label} 表缺失`);
+    }
+    if (!Number.isInteger(count) || count < 0 || count > cap) {
+      throw new Error(`${label} 表项数量超过安全上限`);
+    }
+    const entriesStart = box.contentStart + headerBytes;
+    if (entriesStart > box.contentEnd || entriesStart + count * entryBytes > box.contentEnd) {
+      throw new Error(`${label} 表项数量超出 box 边界`);
+    }
+  }
   function parseStsd(buf, stsd) {
     for (const entry of iterateBoxes(buf, stsd.contentStart + 8, stsd.contentEnd)) {
       if (entry.type === "avc1" || entry.type === "avc3") {
@@ -880,7 +949,7 @@
             break;
           }
         }
-        if (!avcC) continue;
+        if (!avcC || avcC.contentEnd - avcC.contentStart < 4) continue;
         const p = avcC.contentStart;
         const codec = "avc1." + hex2(buf[p + 1]) + hex2(buf[p + 2]) + hex2(buf[p + 3]);
         const description = buf.slice(avcC.contentStart, avcC.contentEnd);
@@ -922,9 +991,11 @@
       else if (b.type === "minf") minf = b;
     }
     if (!hdlr || !mdhd || !minf) return null;
-    if (typeAt(buf, hdlr.contentStart + 8) !== "vide") return null;
+    if (hdlr.contentEnd - hdlr.contentStart < 12 || typeAt(buf, hdlr.contentStart + 8) !== "vide") return null;
     const mdhdVersion = buf[mdhd.contentStart];
-    const timescale = u32At(buf, mdhd.contentStart + (mdhdVersion === 1 ? 20 : 12));
+    const timescaleOffset = mdhdVersion === 1 ? 20 : 12;
+    if (mdhd.contentStart + timescaleOffset + 4 > mdhd.contentEnd) return null;
+    const timescale = u32At(buf, mdhd.contentStart + timescaleOffset);
     if (!timescale) return null;
     let stbl = null;
     for (const b of iterateBoxes(buf, minf.contentStart, minf.contentEnd)) {
@@ -942,8 +1013,9 @@
     const codecInfo = parseStsd(buf, t.stsd);
     if (!codecInfo) return null;
     if (codecInfo.unsupported) return { unsupported: codecInfo.unsupported };
-    const sttsPairs = [];
     const sttsCount = u32At(buf, t.stts.contentStart + 4);
+    checkTableBounds(t.stts, 8, 8, sttsCount, "stts", MAX_TABLE_ROWS);
+    const sttsPairs = [];
     for (let i = 0; i < sttsCount; i++) {
       const off = t.stts.contentStart + 8 + i * 8;
       sttsPairs.push({ count: u32At(buf, off), delta: u32At(buf, off + 4) });
@@ -951,11 +1023,13 @@
     let keyframes = null;
     if (t.stss) {
       const n = u32At(buf, t.stss.contentStart + 4);
+      checkTableBounds(t.stss, 8, 4, n, "stss", MAX_TABLE_ROWS);
       keyframes = [];
       for (let i = 0; i < n; i++) keyframes.push(u32At(buf, t.stss.contentStart + 8 + i * 4) - 1);
     }
-    const stscEntries = [];
     const stscCount = u32At(buf, t.stsc.contentStart + 4);
+    checkTableBounds(t.stsc, 8, 12, stscCount, "stsc", MAX_TABLE_ROWS);
+    const stscEntries = [];
     for (let i = 0; i < stscCount; i++) {
       const off = t.stsc.contentStart + 8 + i * 12;
       stscEntries.push({ firstChunk: u32At(buf, off), samplesPerChunk: u32At(buf, off + 4) });
@@ -965,11 +1039,15 @@
     if (!sampleCount) return null;
     let sampleSizes = null;
     if (uniformSize === 0) {
+      checkTableBounds(t.stsz, 12, 4, sampleCount, "stsz", MAX_SAMPLE_COUNT);
       sampleSizes = new Uint32Array(sampleCount);
       for (let i = 0; i < sampleCount; i++) sampleSizes[i] = u32At(buf, t.stsz.contentStart + 12 + i * 4);
+    } else if (sampleCount > MAX_SAMPLE_COUNT) {
+      throw new Error("stsz 样本数量超过安全上限");
     }
     const chunkBox = t.co64 || t.stco;
     const chunkCount = u32At(buf, chunkBox.contentStart + 4);
+    checkTableBounds(chunkBox, 8, t.co64 ? 8 : 4, chunkCount, t.co64 ? "co64" : "stco", MAX_SAMPLE_COUNT);
     const chunkOffsets = new Float64Array(chunkCount);
     for (let i = 0; i < chunkCount; i++) {
       const off = chunkBox.contentStart + 8 + i * (t.co64 ? 8 : 4);
@@ -1048,12 +1126,18 @@
     let moov = null;
     for (const b of scanTopBoxHeaders(head, 0, head.length)) {
       if (b.type === "moov") {
-        moov = new Uint8Array(await file.slice(b.start, b.start + b.size).arrayBuffer());
+        if (!Number.isSafeInteger(b.size) || b.size < b.headerSize || b.size > MAX_MOOV_BYTES || b.start + b.size > file.size) {
+          throw new Error("moov box 大小异常或超过 64MB 安全上限");
+        }
+        const moovBuf = await file.slice(b.start, b.start + b.size).arrayBuffer();
+        if (moovBuf.byteLength !== b.size) throw new Error("moov box 数据读取不完整");
+        moov = new Uint8Array(moovBuf);
         break;
       }
       if (b.type === "mdat") break;
     }
     if (!moov) moov = await readMoovFromTail(file);
+    if (!moov || !moov.length) throw new Error("未找到有效的 moov box（可能文件损坏、超出尾部扫描窗口或超过大小上限）");
     const track = parseMoovVideoTrack(moov);
     if (!track) throw new Error("未找到视频轨（可能不是标准 MP4）");
     if (track.unsupported) throw new Error(track.unsupported);
@@ -1082,17 +1166,27 @@
     for (const strict of [true, false]) {
       for (let i = tail.length - 4; i >= 4; i--) {
         if (!isMoov(i)) continue;
+        const size32 = u32At(tail, i - 4);
+        const isLarge = size32 === 1;
+        if (isLarge && i + 12 > tail.length) continue;
+        const moovSize = isLarge ? u64At(tail, i + 4) : size32;
+        const headerSize = isLarge ? 16 : 8;
+        if (!Number.isSafeInteger(moovSize) || moovSize < headerSize || moovSize > MAX_MOOV_BYTES) continue;
         const boxStart = tailStart + i - 4;
-        const moovSize = u32At(tail, i - 4);
-        if (moovSize < 16 || moovSize > 64 * 1024 * 1024) continue;
-        if (boxStart < 0 || boxStart + moovSize > file.size) continue;
+        if (boxStart < tailStart || boxStart + moovSize > file.size) continue;
         if (strict && boxStart + moovSize !== file.size) continue;
         if (!strict) {
           if (moovSize > 16 * 1024 * 1024 || looseTries >= 5) continue;
           looseTries++;
         }
-        const cand = new Uint8Array(await file.slice(boxStart, boxStart + moovSize).arrayBuffer());
-        if (parseMoovVideoTrack(cand)) return cand;
+        try {
+          const candBuf = await file.slice(boxStart, boxStart + moovSize).arrayBuffer();
+          if (candBuf.byteLength !== moovSize) continue;
+          const cand = new Uint8Array(candBuf);
+          if (parseMoovVideoTrack(cand)) return cand;
+        } catch {
+          continue;
+        }
       }
     }
     return null;
@@ -1639,15 +1733,35 @@
   }
 
   // src/content/steps/submit.js
+  var isDisabled = (btn) => {
+    if (!btn) return true;
+    if (btn.disabled) return true;
+    if (btn.getAttribute("aria-disabled") === "true") return true;
+    const cls = btn.className || "";
+    return typeof cls === "string" && /disabled/.test(cls);
+  };
+  function checkSubmitEvidence() {
+    const txt = typeof document !== "undefined" && document.body && document.body.innerText || "";
+    if (txt.indexOf("等待视频上传完成后自动提交") >= 0) return { how: "waitAuto" };
+    if (typeof location !== "undefined" && location.href && location.href.indexOf("/platform/upload/video/frame") < 0) {
+      return { how: "urlChanged" };
+    }
+    if (/投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)) return { how: "successText" };
+    if (/投稿中|正在提交/.test(txt)) return { how: "submittingText" };
+    return null;
+  }
+  function findVisibleMessageBox() {
+    if (typeof document === "undefined") return null;
+    for (const el of document.querySelectorAll(SELECTORS.messageBox)) {
+      const r = el.getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      if (r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden") return el;
+    }
+    return null;
+  }
   async function stepSubmit(onLog) {
     onLog("准备提交稿件...");
     const MAX_WAIT = TIMEOUTS.submitWait;
-    const isDisabled = (btn) => {
-      if (btn.disabled) return true;
-      if (btn.getAttribute("aria-disabled") === "true") return true;
-      const cls = btn.className || "";
-      return typeof cls === "string" && /disabled/.test(cls);
-    };
     const submitBtn = await waitFor(() => {
       const btn = findButtonByText(BUTTON_LABELS.submit);
       if (!btn || isDisabled(btn)) return null;
@@ -1656,41 +1770,24 @@
     if (!submitBtn) {
       const exists = findButtonByText(BUTTON_LABELS.submit);
       if (exists) {
-        onLog(`警告: 「立即投稿」按钮 ${MAX_WAIT / 1e3}s 内始终禁用，可能上传/封面未完成，请手动检查`);
-      } else {
-        onLog("警告: 未找到「立即投稿」按钮，请手动提交");
+        throw new Error(`「立即投稿」按钮 ${MAX_WAIT / 1e3}s 内始终禁用（上传/封面或必填项未完成），已中止该视频投稿`);
       }
-      return;
+      throw new Error("未找到「立即投稿」按钮，已中止该视频投稿");
     }
     submitBtn.click();
-    onLog("已点击「立即投稿」");
-    let disappearCount = 0;
+    onLog("已点击「立即投稿」，等待提交生效信号...");
     const confirmed = await waitFor(() => {
-      const btn = findButtonByText(BUTTON_LABELS.submit);
-      if (btn) {
-        disappearCount = 0;
-        return isDisabled(btn) ? true : null;
-      }
-      disappearCount++;
-      return disappearCount >= 3 ? true : null;
+      const ev = checkSubmitEvidence();
+      return ev ? ev : null;
     }, TIMEOUTS.submitVerify, 500);
     if (confirmed) {
-      onLog("投稿已提交");
+      onLog(`投稿请求已被受理（确认信号: ${confirmed.how}）`);
       return;
     }
-    const msgBox = document.querySelector(SELECTORS.messageBox);
-    if (msgBox) {
-      onLog("检测到确认弹窗，请手动确认投稿");
-      return;
+    if (findVisibleMessageBox()) {
+      throw new Error("出现二次确认弹窗，需人工确认，本次不视为自动投稿成功（未自动重试）");
     }
-    onLog("警告: 未确认投稿生效，重试点击...");
-    const retryBtn = findButtonByText(BUTTON_LABELS.submit);
-    if (retryBtn && !isDisabled(retryBtn)) {
-      retryBtn.click();
-      onLog("已重试点击「立即投稿」");
-    } else {
-      onLog("警告: 按钮状态异常，请手动确认投稿状态");
-    }
+    throw new Error("点击「立即投稿」后未拿到明确提交信号，已停止自动重试以防重复投稿，请人工核对页面状态");
   }
 
   // src/content/flow.js
@@ -1712,6 +1809,7 @@
   }
   async function batchUpload(files, onLog, targetText) {
     onLog("提示: 投稿期间请保持本页面可见，最小化窗口会导致浏览器节流、提交可能卡住");
+    const results = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       setCurrentStep({ name: `batchUpload-第${i + 1}个`, source: "" });
@@ -1803,12 +1901,27 @@
           onLog("");
           onLog(`第 ${i + 1} 个视频处理完成`);
         }
+        results.push({ name: file.name, ok: true });
       } catch (err) {
         recordError(err, { 批次: `第 ${i + 1}/${files.length} 个`, 文件: file.name });
         onLog(`第 ${i + 1} 个视频失败: ${err.message}`);
+        results.push({ name: file.name, ok: false, error: err && err.message ? err.message : String(err) });
       }
     }
-    onLog("===== 全部处理完成 =====");
+    const succeeded = results.filter((r) => r.ok).length;
+    const failed = results.length - succeeded;
+    if (failed === 0) {
+      onLog("===== 全部处理完成（全部成功） =====");
+    } else {
+      onLog(`===== 批量处理结束：成功 ${succeeded}/${files.length}，失败 ${failed}（详见上方错误与错误包） =====`);
+    }
+    return {
+      total: files.length,
+      succeeded,
+      failed,
+      failures: results.filter((r) => !r.ok),
+      results
+    };
   }
 
   // src/content/ui/panel.js
@@ -1941,8 +2054,8 @@
       setIsUploading(true);
       try {
         const visText = document.getElementById("bili-helper-visibility").value;
-        await batchUpload(files, onLog, visText);
-        startBtn.textContent = "全部完成";
+        const summary = await batchUpload(files, onLog, visText);
+        startBtn.textContent = summary && summary.failed > 0 ? `失败 ${summary.failed} 个，请查看日志` : "全部完成";
       } catch (err) {
         recordError(err);
         onLog(`错误: ${err.message}`);
@@ -1969,6 +2082,64 @@
       startBtn.removeEventListener("click", startClickHandler);
       startBtn.addEventListener("click", startClickHandler);
     });
+  }
+
+  // src/content/core/autoFilesGuard.js
+  var HEX_RE = (n) => new RegExp(`^[0-9a-f]{${n}}$`);
+  var FILE_ID_RE = HEX_RE(32);
+  var DOWNLOAD_TOKEN_RE = HEX_RE(48);
+  var DONE_TOKEN_RE = HEX_RE(64);
+  var MAX_AUTO_FILES = 200;
+  function parseAndValidateAutoFiles(autoFilesParam) {
+    if (typeof autoFilesParam !== "string" || !autoFilesParam.trim()) {
+      return { ok: false, reason: "autoFiles 参数为空" };
+    }
+    const rawList = autoFilesParam.split(",").map((u) => u.trim()).filter(Boolean);
+    if (!rawList.length || rawList.length > MAX_AUTO_FILES) {
+      return { ok: false, reason: `文件数量不合法（1~${MAX_AUTO_FILES}）` };
+    }
+    let origin = "";
+    let doneToken = "";
+    const fileUrls = [];
+    for (const raw of rawList) {
+      let u;
+      try {
+        u = new URL(raw);
+      } catch {
+        return { ok: false, reason: "包含无法解析的 URL" };
+      }
+      if (u.protocol !== "http:") return { ok: false, reason: "只允许 http 协议的本地文件服务地址" };
+      if (u.hostname !== "127.0.0.1") return { ok: false, reason: "文件地址主机必须是 127.0.0.1" };
+      if (u.username || u.password) return { ok: false, reason: "URL 不允许包含用户名或密码" };
+      const port = Number(u.port);
+      if (!u.port || !Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, reason: "本地文件服务端口不合法" };
+      }
+      const fileId = u.searchParams.get("fileId") || "";
+      const token = u.searchParams.get("token") || "";
+      const batchToken = u.searchParams.get("doneToken") || "";
+      if (!FILE_ID_RE.test(fileId) || !DOWNLOAD_TOKEN_RE.test(token) || !DONE_TOKEN_RE.test(batchToken)) {
+        return { ok: false, reason: "缺少有效的随机文件 ID 或访问令牌" };
+      }
+      if (!origin) {
+        origin = u.origin;
+        doneToken = batchToken;
+      } else if (u.origin !== origin || batchToken !== doneToken) {
+        return { ok: false, reason: "同一批次的所有文件地址必须属于同一服务端口与批次令牌" };
+      }
+      fileUrls.push(u.href);
+    }
+    return { ok: true, fileUrls, origin, doneToken };
+  }
+  function extractSafeFileName(fileUrl, index = 0) {
+    const fallback = `video_${index + 1}.mp4`;
+    try {
+      const raw = new URL(fileUrl).searchParams.get("name") || "";
+      const clean = raw.replace(/[\\/]/g, "_").replace(/[\u0000-\u001f<>:"|?*]/g, "_").trim().slice(0, 180);
+      return clean || fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   // src/content/index.js
@@ -2003,58 +2174,71 @@
       urlParams.delete("autoFiles");
       const newSearch = urlParams.toString();
       history.replaceState(null, "", location.pathname + (newSearch ? "?" + newSearch : "") + location.hash);
-      const fileUrls = autoFilesParam.split(",").map((u) => u.trim()).filter(Boolean);
-      if (fileUrls.length > 0) {
-        console.log("[B站投稿助手] 检测到自动上传参数，文件数:", fileUrls.length);
-        const serverBaseUrl = fileUrls[0].split("?")[0];
-        setTimeout(async () => {
-          logBuffer.length = 0;
-          const logDiv = document.getElementById("bili-helper-log");
-          const logContent = document.getElementById("bili-helper-log-content");
-          if (logDiv) logDiv.style.display = "block";
-          const onLog = (msg) => {
-            if (logContent) {
-              logBuffer.push(msg);
-              if (logBuffer.length > MAX_LOG_BUFFER) logBuffer.shift();
-              logContent.textContent += msg + "\n";
-              logContent.scrollTop = logContent.scrollHeight;
-            }
-            console.log("[B站投稿助手]", msg);
-          };
-          onLog("收到视频合并app的自动上传指令...");
-          setIsUploading(true);
-          try {
-            const files = [];
-            for (let i = 0; i < fileUrls.length; i++) {
-              onLog(`正在获取第 ${i + 1}/${fileUrls.length} 个视频...`);
-              const resp = await fetch(fileUrls[i]);
-              if (!resp.ok) throw new Error(`下载失败: ${resp.status}`);
-              const blob = await resp.blob();
-              const urlObj = new URL(fileUrls[i]);
-              const fileName = urlObj.searchParams.get("name") || `video_${i + 1}.mp4`;
-              files.push(new File([blob], fileName, { type: "video/mp4" }));
-              onLog(`已获取: ${fileName} (${(blob.size / 1024 / 1024).toFixed(1)}MB)`);
-            }
-            onLog(`共获取 ${files.length} 个视频，开始自动上传...`);
-            onLog("");
-            const visText = document.getElementById("bili-helper-visibility").value;
-            await batchUpload(files, onLog, visText);
+      const guard = parseAndValidateAutoFiles(autoFilesParam);
+      if (!guard.ok) {
+        console.warn("[B站投稿助手] 已拒绝未授权的 autoFiles 自动上传请求:", guard.reason);
+        const logDiv = document.getElementById("bili-helper-log");
+        const logContent = document.getElementById("bili-helper-log-content");
+        if (logDiv) logDiv.style.display = "block";
+        if (logContent) logContent.textContent = "已拒绝非本 App 签发的自动上传链接：" + guard.reason + "\n";
+        return;
+      }
+      const { fileUrls, origin: fileServerOrigin, doneToken } = guard;
+      console.log("[B站投稿助手] 检测到本 App 的自动上传参数，文件数:", fileUrls.length);
+      setTimeout(async () => {
+        logBuffer.length = 0;
+        const logDiv = document.getElementById("bili-helper-log");
+        const logContent = document.getElementById("bili-helper-log-content");
+        if (logDiv) logDiv.style.display = "block";
+        const onLog = (msg) => {
+          if (logContent) {
+            logBuffer.push(msg);
+            if (logBuffer.length > MAX_LOG_BUFFER) logBuffer.shift();
+            logContent.textContent += msg + "\n";
+            logContent.scrollTop = logContent.scrollHeight;
+          }
+          console.log("[B站投稿助手]", msg);
+        };
+        onLog("收到视频合并app的自动上传指令（已通过来源与令牌校验）...");
+        setIsUploading(true);
+        try {
+          const files = [];
+          for (let i = 0; i < fileUrls.length; i++) {
+            onLog(`正在获取第 ${i + 1}/${fileUrls.length} 个视频...`);
+            const resp = await fetch(fileUrls[i]);
+            if (!resp.ok) throw new Error(`下载失败: ${resp.status}`);
+            const blob = await resp.blob();
+            const fileName = extractSafeFileName(fileUrls[i], i);
+            files.push(new File([blob], fileName, { type: "video/mp4" }));
+            onLog(`已获取: ${fileName} (${(blob.size / 1024 / 1024).toFixed(1)}MB)`);
+          }
+          onLog(`共获取 ${files.length} 个视频，开始自动上传...`);
+          onLog("");
+          const visText = document.getElementById("bili-helper-visibility").value;
+          const summary = await batchUpload(files, onLog, visText);
+          if (summary && summary.failed === 0 && summary.succeeded === files.length) {
             onLog("");
             onLog("===== 全部处理完成 =====");
             try {
-              await fetch(serverBaseUrl + "?signal=done");
-              onLog("已通知 app 关闭");
+              const signalResp = await fetch(
+                fileServerOrigin + "/?signal=done&token=" + encodeURIComponent(doneToken)
+              );
+              if (signalResp.ok) onLog("已通知 App 投稿完成");
+              else onLog("通知 App 完成信号被拒绝（令牌已失效或服务已重启），请手动确认投稿结果");
             } catch (e) {
               console.log("[B站投稿助手] 发送完成信号失败:", e);
             }
-          } catch (err) {
-            recordError(err);
-            onLog(`错误: ${err.message}`);
-          } finally {
-            setIsUploading(false);
+          } else {
+            onLog("");
+            onLog(`⚠️ 本批有 ${summary ? summary.failed : files.length} 个视频未确认成功，未发送完成信号，App 不会自动关闭`);
           }
-        }, 800);
-      }
+        } catch (err) {
+          recordError(err);
+          onLog(`错误: ${err.message}`);
+        } finally {
+          setIsUploading(false);
+        }
+      }, 800);
     }
   })();
 })();

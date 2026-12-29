@@ -429,17 +429,10 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                 }
               }
             } else {
-            // 如果开启了插件联动，注册文件并传递 URL
-            const fileUrls: string[] = []
+            // 如果开启了插件联动，整批注册文件（共享同一个一次性批次完成令牌）并传递 URL
+            let fileUrls: string[] = []
             if (pluginLinkage) {
-              for (const task of successTasks) {
-                try {
-                  const url = await window.api.registerFileForServe(task.outputPath)
-                  fileUrls.push(url)
-                } catch {
-                  // 单个文件注册失败不影响其他
-                }
-              }
+              fileUrls = await window.api.registerFilesForServe(successTasks.map((t) => t.outputPath))
             }
             // 打开B站投稿页面，带文件 URL 参数（仅插件联动时）
             let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
@@ -494,8 +487,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
             }
             } // end of extension engine branch
           }
-        } catch {
-          // ignore
+        } catch (err: any) {
+          message.error(`自动打开投稿/上传失败：${err?.message || '未知错误'}`)
         }
       }
 

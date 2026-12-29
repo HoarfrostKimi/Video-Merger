@@ -33,6 +33,10 @@ function safeEqualBuf(a: Buffer, b: Buffer): boolean {
   return timingSafeEqual(a, b)
 }
 
+export function safeEqualString(a: string, b: string): boolean {
+  return safeEqualBuf(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+}
+
 /** 校验明文密码：支持 scrypt 哈希与旧版明文配置（供首次登录后迁移） */
 export function verifyPassword(password: unknown, stored: unknown): boolean {
   if (typeof password !== 'string' || typeof stored !== 'string' || !stored) return false

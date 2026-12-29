@@ -148,8 +148,10 @@ export function createPanel() {
     setIsUploading(true)
     try {
       const visText = document.getElementById('bili-helper-visibility').value
-      await batchUpload(files, onLog, visText)
-      startBtn.textContent = '全部完成'
+      const summary = await batchUpload(files, onLog, visText)
+      startBtn.textContent = summary && summary.failed > 0
+        ? `失败 ${summary.failed} 个，请查看日志`
+        : '全部完成'
     } catch (err) {
       recordError(err)
       onLog(`错误: ${err.message}`)

@@ -48,6 +48,7 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
 
   // 本地文件服务器（给 Chrome 插件提供视频文件）
   registerFileForServe: (filePath: string) => invokeApi('fileServer:register', filePath),
+  registerFilesForServe: (filePaths: string[]) => invokeApi('fileServer:registerBatch', filePaths),
   checkUploadDone: () => invokeApi('fileServer:checkDone'),
 
   // 最小化外部浏览器窗口

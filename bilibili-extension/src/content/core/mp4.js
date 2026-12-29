@@ -67,6 +67,28 @@ function* scanTopBoxHeaders(u8, start, end) {
 
 const hex2 = (n) => n.toString(16).padStart(2, '0')
 
+// 内存与表项上限：超限时在分配数组/进入循环前直接拒绝（防恶意/损坏 MP4 OOM 崩页）
+const MAX_MOOV_BYTES = 64 * 1024 * 1024 // moov 整块读取上限 64MB
+const MAX_SAMPLE_COUNT = 10 * 1000 * 1000 // 样本数上限 1000 万
+const MAX_TABLE_ROWS = 2 * 1000 * 1000 // stts/stss/stsc 行数上限 200 万
+
+/**
+ * 校验样本表条目数：必须能完整落在 box.contentEnd 之内且不超过数量上限。
+ * headerBytes 指 version/flags(4) 及后续固定头字段长度，其后才是 count 个 entryBytes 宽度的条目。
+ */
+function checkTableBounds(box, headerBytes, entryBytes, count, label, cap) {
+  if (!box || typeof box.contentEnd !== 'number' || typeof box.contentStart !== 'number') {
+    throw new Error(`${label} 表缺失`)
+  }
+  if (!Number.isInteger(count) || count < 0 || count > cap) {
+    throw new Error(`${label} 表项数量超过安全上限`)
+  }
+  const entriesStart = box.contentStart + headerBytes
+  if (entriesStart > box.contentEnd || entriesStart + count * entryBytes > box.contentEnd) {
+    throw new Error(`${label} 表项数量超出 box 边界`)
+  }
+}
+
 /**
  * 解析 stsd 里的视频编码信息（当前支持 AVC：avc1/avc3）。
  * @returns {{codec:string, description:Uint8Array, width:number, height:number}|{unsupported:string}|null}
@@ -82,7 +104,7 @@ function parseStsd(buf, stsd) {
       for (const child of iterateBoxes(buf, entry.contentStart + 78, entry.contentEnd)) {
         if (child.type === 'avcC') { avcC = child; break }
       }
-      if (!avcC) continue
+      if (!avcC || avcC.contentEnd - avcC.contentStart < 4) continue
       // avcC 载荷即 AVCDecoderConfigurationRecord：[version][profile][compat][level]...
       const p = avcC.contentStart
       const codec = 'avc1.' + hex2(buf[p + 1]) + hex2(buf[p + 2]) + hex2(buf[p + 3])
@@ -128,11 +150,13 @@ function parseTrak(buf, trak) {
   if (!hdlr || !mdhd || !minf) return null
 
   // hdlr: version/flags(4) + pre_defined(4) + handler_type(4)
-  if (typeAt(buf, hdlr.contentStart + 8) !== 'vide') return null
+  if (hdlr.contentEnd - hdlr.contentStart < 12 || typeAt(buf, hdlr.contentStart + 8) !== 'vide') return null
 
   // mdhd timescale（v0 与 v1 版本的字段宽度不同）
   const mdhdVersion = buf[mdhd.contentStart]
-  const timescale = u32At(buf, mdhd.contentStart + (mdhdVersion === 1 ? 20 : 12))
+  const timescaleOffset = mdhdVersion === 1 ? 20 : 12
+  if (mdhd.contentStart + timescaleOffset + 4 > mdhd.contentEnd) return null
+  const timescale = u32At(buf, mdhd.contentStart + timescaleOffset)
   if (!timescale) return null
 
   let stbl = null
@@ -151,10 +175,11 @@ function parseTrak(buf, trak) {
   if (!codecInfo) return null
   if (codecInfo.unsupported) return { unsupported: codecInfo.unsupported }
 
-  // ---- 样本表 ----
-  // stts: (sample_count, sample_delta) 对
-  const sttsPairs = []
+  // ---- 样本表（先按 contentEnd 验算条目数，再循环/分配） ----
+  // stts: (sample_count, sample_delta) 对；4 字节 version/flags + 4 字节 count
   const sttsCount = u32At(buf, t.stts.contentStart + 4)
+  checkTableBounds(t.stts, 8, 8, sttsCount, 'stts', MAX_TABLE_ROWS)
+  const sttsPairs = []
   for (let i = 0; i < sttsCount; i++) {
     const off = t.stts.contentStart + 8 + i * 8
     sttsPairs.push({ count: u32At(buf, off), delta: u32At(buf, off + 4) })
@@ -163,28 +188,34 @@ function parseTrak(buf, trak) {
   let keyframes = null
   if (t.stss) {
     const n = u32At(buf, t.stss.contentStart + 4)
+    checkTableBounds(t.stss, 8, 4, n, 'stss', MAX_TABLE_ROWS)
     keyframes = []
     for (let i = 0; i < n; i++) keyframes.push(u32At(buf, t.stss.contentStart + 8 + i * 4) - 1)
   }
-  // stsc: (first_chunk, samples_per_chunk) 条目（sample_description_index 不用）
-  const stscEntries = []
+  // stsc: (first_chunk, samples_per_chunk, desc_idx) 12 字节/条
   const stscCount = u32At(buf, t.stsc.contentStart + 4)
+  checkTableBounds(t.stsc, 8, 12, stscCount, 'stsc', MAX_TABLE_ROWS)
+  const stscEntries = []
   for (let i = 0; i < stscCount; i++) {
     const off = t.stsc.contentStart + 8 + i * 12
     stscEntries.push({ firstChunk: u32At(buf, off), samplesPerChunk: u32At(buf, off + 4) })
   }
-  // stsz: 统一样本大小，或逐样本大小表
+  // stsz: version/flags(4) + sample_size(4) + sample_count(4) = 12 字节固定头
   const uniformSize = u32At(buf, t.stsz.contentStart + 4)
   const sampleCount = u32At(buf, t.stsz.contentStart + 8)
   if (!sampleCount) return null
   let sampleSizes = null
   if (uniformSize === 0) {
+    checkTableBounds(t.stsz, 12, 4, sampleCount, 'stsz', MAX_SAMPLE_COUNT)
     sampleSizes = new Uint32Array(sampleCount)
     for (let i = 0; i < sampleCount; i++) sampleSizes[i] = u32At(buf, t.stsz.contentStart + 12 + i * 4)
+  } else if (sampleCount > MAX_SAMPLE_COUNT) {
+    throw new Error('stsz 样本数量超过安全上限')
   }
-  // stco / co64: 各 chunk 起始的文件绝对偏移
+  // stco / co64: 各 chunk 起始的文件绝对偏移（4 字节 count 头）
   const chunkBox = t.co64 || t.stco
   const chunkCount = u32At(buf, chunkBox.contentStart + 4)
+  checkTableBounds(chunkBox, 8, t.co64 ? 8 : 4, chunkCount, t.co64 ? 'co64' : 'stco', MAX_SAMPLE_COUNT)
   const chunkOffsets = new Float64Array(chunkCount)
   for (let i = 0; i < chunkCount; i++) {
     const off = chunkBox.contentStart + 8 + i * (t.co64 ? 8 : 4)
@@ -275,12 +306,18 @@ export async function locateKeyframeInMp4(file, atSeconds = 2) {
   let moov = null
   for (const b of scanTopBoxHeaders(head, 0, head.length)) {
     if (b.type === 'moov') {
-      moov = new Uint8Array(await file.slice(b.start, b.start + b.size).arrayBuffer())
+      if (!Number.isSafeInteger(b.size) || b.size < b.headerSize || b.size > MAX_MOOV_BYTES || b.start + b.size > file.size) {
+        throw new Error('moov box 大小异常或超过 64MB 安全上限')
+      }
+      const moovBuf = await file.slice(b.start, b.start + b.size).arrayBuffer()
+      if (moovBuf.byteLength !== b.size) throw new Error('moov box 数据读取不完整')
+      moov = new Uint8Array(moovBuf)
       break
     }
     if (b.type === 'mdat') break // mdat 在 moov 前 → moov 在文件尾
   }
   if (!moov) moov = await readMoovFromTail(file)
+  if (!moov || !moov.length) throw new Error('未找到有效的 moov box（可能文件损坏、超出尾部扫描窗口或超过大小上限）')
 
   // ---- 2. 解析视频轨 ----
   const track = parseMoovVideoTrack(moov)
@@ -314,22 +351,34 @@ async function readMoovFromTail(file) {
   const isMoov = (i) => tail[i] === 0x6d && tail[i + 1] === 0x6f && tail[i + 2] === 0x6f && tail[i + 3] === 0x76
 
   // 第一遍（严格）：moov 恰好顶到文件末尾——ffmpeg「ftyp+mdat+moov」布局的标准形态；
-  // 第二遍（宽松）：只要尺寸合理就试读解析（防 moov 后还垫了 free 等 box），限制尝试次数防误匹配开销
+  // 第二遍（宽松）：只要尺寸合理就试读解析（防 moov 后还垫了 free 等 box），限制尝试次数防误匹配开销。
+  // 支持 size==1 的 64 位 largesize：布局为 [size32=1][type='moov'][largesize u64]，因此 type 在 i 时 largesize 位于 i+4。
   let looseTries = 0
   for (const strict of [true, false]) {
     for (let i = tail.length - 4; i >= 4; i--) {
       if (!isMoov(i)) continue
+      const size32 = u32At(tail, i - 4)
+      const isLarge = size32 === 1
+      if (isLarge && i + 12 > tail.length) continue
+      const moovSize = isLarge ? u64At(tail, i + 4) : size32
+      const headerSize = isLarge ? 16 : 8
+      if (!Number.isSafeInteger(moovSize) || moovSize < headerSize || moovSize > MAX_MOOV_BYTES) continue
       const boxStart = tailStart + i - 4
-      const moovSize = u32At(tail, i - 4)
-      if (moovSize < 16 || moovSize > 64 * 1024 * 1024) continue
-      if (boxStart < 0 || boxStart + moovSize > file.size) continue
+      if (boxStart < tailStart || boxStart + moovSize > file.size) continue
       if (strict && boxStart + moovSize !== file.size) continue
       if (!strict) {
         if (moovSize > 16 * 1024 * 1024 || looseTries >= 5) continue
         looseTries++
       }
-      const cand = new Uint8Array(await file.slice(boxStart, boxStart + moovSize).arrayBuffer())
-      if (parseMoovVideoTrack(cand)) return cand
+      try {
+        const candBuf = await file.slice(boxStart, boxStart + moovSize).arrayBuffer()
+        if (candBuf.byteLength !== moovSize) continue
+        const cand = new Uint8Array(candBuf)
+        if (parseMoovVideoTrack(cand)) return cand
+      } catch {
+        // 尾部裸字节特征可能误命中 mdat 内的 'moov' 字符串或损坏表：跳过继续找下一个
+        continue
+      }
     }
   }
   return null

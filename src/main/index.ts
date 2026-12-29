@@ -47,7 +47,7 @@ import { sanitizeConfigPatch } from './configUtils'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
-import { registerFileForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
+import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import { PASSWORD_MASK } from './authUtils'
 import * as mergedFiles from './mergedFiles'
@@ -610,6 +610,23 @@ ipcMain.handle('fileServer:register', async (_event, filePath: string) => {
   }
 })
 
+// 12b. 批量注册文件到本地服务器（共享一个一次性批次完成令牌）
+ipcMain.handle('fileServer:registerBatch', async (_event, filePaths: unknown) => {
+  try {
+    if (!Array.isArray(filePaths) || filePaths.length === 0 || !filePaths.every((p) => typeof p === 'string')) {
+      return { success: false, message: '文件列表不合法' }
+    }
+    const cfg = loadConfig()
+    if (!cfg.outputFolder || !filePaths.every((p) => isPathUnderBases(p as string, [cfg.outputFolder]))) {
+      return { success: false, message: '只能注册输出目录内的文件' }
+    }
+    const urls = await registerFilesForServe(filePaths as string[])
+    return { success: true, data: urls }
+  } catch (error: any) {
+    return { success: false, message: error.message || '文件服务启动失败' }
+  }
+})
+
 // 13. 检查插件是否已完成投稿
 ipcMain.handle('fileServer:checkDone', () => {
   return getUploadDone()
@@ -1068,11 +1085,7 @@ async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: strin
     return { fileUrls: [] }
   }
 
-  const fileUrls: string[] = []
-  for (const fp of filePaths) {
-    const url = await registerFileForServe(fp)
-    fileUrls.push(url)
-  }
+  const fileUrls = await registerFilesForServe(filePaths)
   // 打开B站投稿页
   let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
   bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
@@ -1214,7 +1227,7 @@ app.whenReady().then(() => {
   // 根据配置设置原生主题（窗口标题栏颜色跟随深色模式）
   nativeTheme.themeSource = config.darkMode ? 'dark' : 'light'
   setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
-  setFileServerCallback(registerFileForServe)
+  setFileServerCallback((filePaths) => registerFilesForServe(filePaths))
   setOpenExternalCallback((url: string) => {
     if (isAllowedHttpUrl(url)) void shell.openExternal(url).catch(() => {})
   })

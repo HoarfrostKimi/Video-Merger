@@ -49,6 +49,7 @@ export async function uploadAndSubmit(file, onLog, targetText) {
  */
 export async function batchUpload(files, onLog, targetText) {
   onLog('提示: 投稿期间请保持本页面可见，最小化窗口会导致浏览器节流、提交可能卡住')
+  const results = []
   for (let i = 0; i < files.length; i++) {
     const file = files[i]
     // 重置当前步骤标记：批次内非 runStep 错误（如找不到按钮）也能定位到具体第几个
@@ -165,10 +166,26 @@ export async function batchUpload(files, onLog, targetText) {
         onLog('')
         onLog(`第 ${i + 1} 个视频处理完成`)
       }
+      results.push({ name: file.name, ok: true })
     } catch (err) {
       recordError(err, { 批次: `第 ${i + 1}/${files.length} 个`, 文件: file.name })
       onLog(`第 ${i + 1} 个视频失败: ${err.message}`)
+      results.push({ name: file.name, ok: false, error: err && err.message ? err.message : String(err) })
     }
   }
-  onLog('===== 全部处理完成 =====')
+  const succeeded = results.filter((r) => r.ok).length
+  const failed = results.length - succeeded
+  if (failed === 0) {
+    onLog('===== 全部处理完成（全部成功） =====')
+  } else {
+    onLog(`===== 批量处理结束：成功 ${succeeded}/${files.length}，失败 ${failed}（详见上方错误与错误包） =====`)
+  }
+  // 返回真实统计供调用方决定是否显示“全部完成”或发送完成信号
+  return {
+    total: files.length,
+    succeeded,
+    failed,
+    failures: results.filter((r) => !r.ok),
+    results
+  }
 }
