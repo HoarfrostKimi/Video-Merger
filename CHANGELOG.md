@@ -29,6 +29,7 @@
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。
 - 新增 `configVersion` 配置迁移机制（当前 v1）：自动清理死字段 `outputFileName`、收敛数值与枚举范围、非法可见范围回退私密，保留用户显式开关，迁移后原子写回配置（`0d7f165`）。
 - 合并后自动动作收敛为纯函数 `computePostMergePlan` 接入桌面手动合并与定时合并，矩阵写入 `AGENTS.md` 并覆盖 128 种组合不变量测试（`0d7f165`）。
+- 将手机控制面板 843 行内嵌 HTML/JS 模板拆为独立 mobilePanel.html 与 mobilePanel.client.js（输出逐字节一致）；index.ts 系统/文件服务 IPC 拆入 src/main/ipc/；Home 合并任务构建与汇总抽纯函数 mergeTasks.ts
 
 ## 2026-12-29（安全/稳定性大修与仓库整理 · 已推送 master 至 `0e3e227`）
 

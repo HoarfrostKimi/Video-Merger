@@ -12,6 +12,10 @@ import FileCleanupModal from '../components/FileCleanupModal'
 import { formatPercent, formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
 import { computePostMergePlan } from '../../../shared/postMergePlan'
+import {
+  buildMergeTasks, findDuplicateOutputTasks, computeTotalProgress, summarizeBatchResults,
+  type MergeSummary, type MergeFailureItem,
+} from '../utils/mergeTasks'
 
 const { Header, Content } = Layout
 const { Title, Text } = Typography
@@ -19,21 +23,6 @@ const { Title, Text } = Typography
 interface HomeProps {
   darkMode: boolean
   onToggleDarkMode: (value: boolean) => void
-}
-
-interface MergeFailureItem {
-  key: string
-  folderName: string
-  error: string
-}
-
-interface MergeSummary {
-  successCount: number
-  failCount: number
-  partialCount: number
-  totalCount: number
-  failures: MergeFailureItem[]
-  finishedAt: number
 }
 
 const SUMMARY_STORAGE_KEY = 'vm_last_merge_summary'
@@ -425,26 +414,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
     try {
       // 任务构建放进 try 内：任何异常都由 finally 恢复状态
-      const tasks = targetKeys.map((key) => {
-        const folder = folders.find((f) => f.key === key)
-        if (!folder) throw new Error(`找不到分组（可能已被外部修改，请重新扫描）: ${String(key)}`)
-        const outputFileName = genMergeFileName(folder)
-        const outputPath = outputFolder.replace(/[\\/]$/, '') + '/' + outputFileName + '.mp4'
-        return {
-          taskId: folder.key,
-          filePaths: folder.files.map((f) => f.path),
-          outputPath,
-          folderName: folder.folderName
-        }
-      })
+      const tasks = buildMergeTasks(targetKeys, folders, outputFolder, genMergeFileName)
 
       // 重名覆盖提示：合并前检查输出目录已有同名文件
       const currentFiles = await window.api.getMergedFiles()
-      const existingNames = new Set(currentFiles.map((f) => f.name))
-      const dupTasks = tasks.filter((t) => {
-        const name = t.outputPath.split(/[\\/]/).pop() || ''
-        return existingNames.has(name)
-      })
+      const dupTasks = findDuplicateOutputTasks(tasks, currentFiles)
       if (dupTasks.length > 0) {
         const ok = await askConfirm(
           `有 ${dupTasks.length} 个同名输出文件已存在`,
@@ -458,51 +432,24 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         try {
           const p = await window.api!.getBatchProgress()
           setBatchProgress(p)
-          const values = Object.values(p)
-          if (values.length > 0) {
-            // 失败任务已结束（-1）不拖住总进度：按已结束计入 100，再按任务维度给真实失败结果
-            const totalProgress = values.reduce((sum, v) => sum + (v < 0 ? 100 : v), 0) / values.length
-            setProgress(Math.min(99.9, totalProgress))
-          }
+          const totalProgress = computeTotalProgress(p)
+          if (totalProgress !== null) setProgress(totalProgress)
         } catch { /* 轮询失败忽略 */ }
       }, 1000)
 
       setStatusText(`正在并行合并 ${tasks.length} 个分组（并发数: ${Math.min(4, concurrency)}）`)
       const results = await window.api.batchMergeVideos(tasks, Math.min(4, concurrency))
 
-      let successCount = 0
-      const successKeys: string[] = []
-      const failures: MergeFailureItem[] = []
-      let partialCount = 0
-
-      for (const result of results) {
-        if (result.success) {
-          successCount++
-          successKeys.push(result.taskId)
-          if ((result.skippedCount ?? 0) > 0) partialCount++
-          if (result.warning) message.warning(result.warning)
-        } else {
-          failures.push({
-            key: result.taskId,
-            folderName: result.folderName,
-            error: result.error || '合并失败'
-          })
-        }
-      }
+      const r = summarizeBatchResults(tasks.length, results)
+      const { successCount, successKeys, partialCount, failures } = r
+      for (const w of r.warnings) message.warning(w)
 
       setFolders((prev) => prev.filter((f) => !successKeys.includes(f.key)))
       setSelectedRowKeys((prev) => prev.filter((k) => !successKeys.includes(k as string)))
-      setProgress(tasks.length ? Math.round((successCount / tasks.length) * 100) : 100)
+      setProgress(r.progressPercent)
       setStatusText('')
 
-      const summary: MergeSummary = {
-        successCount,
-        failCount: failures.length,
-        partialCount,
-        totalCount: tasks.length,
-        failures,
-        finishedAt: Date.now()
-      }
+      const summary: MergeSummary = r.summary
       setLastMergeSummary(summary)
       try { sessionStorage.setItem(SUMMARY_STORAGE_KEY, JSON.stringify(summary)) } catch { /* ignore */ }
       loadMergedFiles()

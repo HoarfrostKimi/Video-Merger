@@ -26,7 +26,7 @@
 
 | 维度 | `'cdp'`（主进程接管浏览器） | `'extension'`（浏览器扩展） |
 |---|---|---|
-| 核心入口 | `src/main/index.ts` 的 `runCdpUploadInner` → `src/main/biliUploader/index.ts` 的 `runBiliUpload` | 主进程注册 `fileServer` 后 `shell.openExternal` 打开带 `autoFiles` 参数的投稿页；扩展接管 |
+| 核心入口 | `src/main/index.ts`（部分独立系统/文件服务 IPC 已拆到 `src/main/ipc/`）与 `runCdpUploadInner` → `src/main/biliUploader/index.ts` 的 `runBiliUpload` | 主进程注册 `fileServer` 后 `shell.openExternal` 打开带 `autoFiles` 参数的投稿页；扩展接管 |
 | 浏览器 profile | 默认独立 profile `AppData/Roaming/video-merger/bili-profile`（首次需扫码登录一次） | 用户系统默认浏览器日常 profile（装扩展的那个浏览器） |
 | 文件怎么进页面 | CDP `DOM.setFileInputFiles` 走真 `Page.fileChooserOpened`（`isTrusted=true`） | 扩展 content script 内 `fetch` 下载 Blob 后 `DataTransfer` 写入 `input.files` 派发 `change` |
 | 封面 | FFmpeg 先截好 4:3 与 16:9 两张 JPG（`src/main/biliUploader/frame.ts`），再走**点画布激活 + 上传封面真 chooser** 老方案 | 扩展内 WebCodecs 或 `<video>` 截帧（`bilibili-extension/src/content/steps/cover.js`） |
@@ -74,11 +74,13 @@
 | 已合并列表缓存、场次记录 | `src/main/mergedFiles.ts` | `tests/mergedFilesCache.test.ts`、`tests/mergedSessions.test.ts` | 合并/删除后要失效缓存（`invalidateCache`） |
 | 新增/删除一个配置项 | `src/main/config.ts`（`AppConfig`）、`src/shared/configRules.ts`、界面 `src/renderer/src/pages/SettingsDrawer.tsx` 与 `src/renderer/src/pages/Home.tsx` | `tests/configSanitize.test.ts`、`tests/namingAndConfig.test.ts`；若删改旧字段还需在 `src/shared/configMigrations.ts` 递增 `CURRENT_CONFIG_VERSION` 并同步 `AGENTS.md` | `configVersion` 一改，`AGENTS.md` 第 6 节版本号也要改（否则 `check:docs` 拦截）；删配置不能默默用 `{}` 覆盖损坏文件 |
 | 手机端允许远程修改的配置范围 | `src/main/configUtils.ts`（`HTTP_ALLOWED_KEYS`） | `tests/configSanitize.test.ts`、`tests/controlServerAuth.test.ts` | 白名单默认不开放路径、可执行文件、投稿引擎等敏感键；绝不改回 CORS `*` |
-| 手机控制面板页面、接口、登录、视频流 | `src/main/controlServer.ts`、`src/main/authUtils.ts` | `tests/controlServerAuth.test.ts`、`tests/authUtils.test.ts`、`tests/rangeParse.test.ts` | 密码只存 scrypt 哈希；界面字符串拼接禁内联事件注入；不能重新依赖 URL 传 token |
+| 手机控制面板页面 UI（HTML/脚本）、接口、登录、视频流 | HTML 与脚本改 `src/main/mobilePanel.html` 和 `src/main/mobilePanel.client.js`（组装在 `src/main/mobilePanelHtml.ts`）；接口/登录改 `src/main/controlServer.ts`、`src/main/authUtils.ts` | `tests/controlServerAuth.test.ts`、`tests/authUtils.test.ts`、`tests/rangeParse.test.ts` | 密码只存 scrypt 哈希；界面字符串拼接禁内联事件注入；不能重新依赖 URL 传 token |
 | 自动清理规则 | `src/main/cleanup.ts` | `tests/cleanupTargets.test.ts` | 默认关闭（仅 `autoCleanEnabled === true` 跑）、必须移回收站而非永久删、合并/录制中绝不删 |
 | 定时自动合并策略 | `src/main/autoMerge.ts`、`src/shared/postMergePlan.ts` | `tests/autoMergeBothFolders.test.ts`、`tests/configMigrationsAndPlan.test.ts` | 只合并昨天的场次；定时任务绝不自动关 App |
+| 桌面合并任务构建/结果汇总纯逻辑 | `src/renderer/src/utils/mergeTasks.ts` | `tests/modularDecomposition.test.ts` | 纯函数不弹 message，warnings 由返回值交调用方展示 |
 | 桌面主页面交互、表格、设置抽屉、各弹窗 | `src/renderer/src/pages/Home.tsx`、`src/renderer/src/pages/SettingsDrawer.tsx`、`src/renderer/src/components/` | `tests/uxLogic.test.ts` + `npm run check:all`（含 strict web 检查） | Hook 依赖数组写全；清理/重名覆盖要有用户确认；进行中操作要防重复点击锁 |
-| 新增或修改一个 IPC 接口 | **三处同步**：主进程 handler `src/main/index.ts`、桥方法 `src/preload/index.ts`、类型 `src/renderer/src/env.d.ts` | `tests/invokeApi.test.ts`、`tests/securityBoundaries.test.ts` | 不暴露原始 `ipcRenderer`/事件对象；文件删除/打开类 handler 必须校验路径与后缀白名单 |
+| 系统信息/诊断或文件服务 IPC | `src/main/ipc/systemInfoIpc.ts` / `src/main/ipc/fileServerIpc.ts` + 同样三处同步 | `tests/modularDecomposition.test.ts` | 通过 deps 注入窗口引用，不在 IPC 模块里直接摸全局窗口 |
+| 其他新增或修改 IPC 接口 | **三处同步**：主进程 handler `src/main/index.ts`、桥方法 `src/preload/index.ts`、类型 `src/renderer/src/env.d.ts` | `tests/invokeApi.test.ts`、`tests/securityBoundaries.test.ts` | 不暴露原始 `ipcRenderer`/事件对象；文件删除/打开类 handler 必须校验路径与后缀白名单 |
 | CDP 浏览器启动、端口、旧标签回收 | `src/main/biliUploader/browser.ts`、`src/main/biliUploader/cdp.ts`、`src/main/biliUploader/browserState.ts` | `tests/cdpAndUploaderP1.test.ts`、`tests/biliUploaderDriver.test.ts`、`tests/browserStateAndPack.test.ts` | WS 只允许 `ws://127.0.0.1`；绝不清整个 B 站 origin 的存储（会抹掉保留标签数据） |
 | CDP 页面探针 / 选择器 / 可见范围 / 画布出图判定 | `src/main/biliUploader/pageAgentSource.js` | `tests/domSnapshotReplay.test.ts`、`tests/biliUploaderCoverProbe.test.ts`（需先 `npm run build` 让 `?raw` 更新，或直接跑 Vitest 已实时读源码） | **禁止出现反引号、 `setTimeout`、`await`、`new Promise`**（探针必须纯同步）；改真实选择器时在 `tests/fixtures/dom/` 补真实脱敏快照 |
 | CDP 视频注入、封面 input、句柄释放 | `src/main/biliUploader/driver.ts` | `tests/biliUploaderDriver.test.ts`、`tests/biliUploaderCoverProbe.test.ts` | 视频只走真 file chooser（严禁给主视频 input 伪造 `input/change`，会重复入队卡片） |

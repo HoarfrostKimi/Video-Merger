@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>视频合并控制</title>
+<style>
+:root{--primary:#1677ff;--primary-light:#e6f4ff;--success:#52c41a;--success-light:#f6ffed;--warning:#faad14;--warning-light:#fffbe6;--danger:#ff4d4f;--danger-light:#fff1f0;--orange:#fa8c16;--text:#262626;--text-secondary:#8c8c8c;--bg:#f5f5f5;--bg-card:#fff;--border:#f0f0f0;--shadow:0 1px 4px rgba(0,0,0,.08);--shadow-lg:0 4px 16px rgba(0,0,0,.12);--radius:12px;--radius-sm:8px}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text);padding:12px;padding-bottom:90px;-webkit-font-smoothing:antialiased}
+/* 卡片 */
+.card{background:var(--bg-card);border-radius:var(--radius);padding:16px;margin-bottom:12px;box-shadow:var(--shadow);transition:box-shadow .25s ease}
+.card:active{box-shadow:var(--shadow-lg)}
+.card h3{font-size:15px;font-weight:600;margin-bottom:12px;color:var(--primary)}
+/* 状态栏 */
+.status-bar{padding:20px 16px;text-align:center}
+.status-text{font-size:20px;font-weight:700;margin-bottom:6px;letter-spacing:.3px}
+.status-detail{font-size:13px;color:var(--text-secondary);margin-bottom:10px;word-break:break-all;line-height:1.5}
+.progress-wrap{width:100%;height:14px;background:#e8e8e8;border-radius:7px;overflow:hidden;margin-top:10px}
+.progress-fill{height:100%;background:linear-gradient(90deg,var(--primary),#69b1ff,#52c41a);border-radius:7px;background-size:200% 100%;animation:progressShine 2s ease infinite;transition:width .4s cubic-bezier(.4,0,.2,1)}
+@keyframes progressShine{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.progress-text{font-size:22px;font-weight:700;color:var(--primary);margin-top:6px;letter-spacing:.5px}
+/* 投稿状态 */
+.upload-status{border-radius:var(--radius-sm);padding:14px;margin-top:10px}
+.upload-status.uploading{background:var(--warning-light);border:1px solid #ffd591}
+.upload-status.done{background:var(--success-light);border:1px solid #b7eb8f}
+.upload-status .title{font-size:15px;font-weight:600;margin-bottom:6px}
+.upload-status .files{font-size:12px;color:#666;margin-top:8px}
+.upload-status .files div{padding:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 分组列表 */
+.group-item{display:flex;align-items:center;padding:12px 0;border-bottom:1px solid var(--border);transition:background .15s ease;border-radius:4px;margin:0 -4px;padding:12px 4px}
+.group-item:active{background:#f5f5f5}
+.group-item:last-child{border-bottom:none}
+.group-check{margin-right:12px;width:22px;height:22px;flex-shrink:0;accent-color:var(--primary);cursor:pointer}
+.group-info{flex:1;min-width:0}
+.group-name{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
+.group-meta{font-size:12px;color:var(--text-secondary);margin-top:4px}
+/* 日期筛选条 */
+.date-filter{display:flex;gap:8px;overflow-x:auto;padding:0 0 10px;margin-bottom:4px;border-bottom:1px solid var(--border);-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.date-filter::-webkit-scrollbar{display:none}
+.date-chip{flex-shrink:0;display:inline-flex;align-items:center;padding:7px 12px;border-radius:999px;background:#f0f0f0;color:#595959;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:all .2s ease;min-height:34px;line-height:1;-webkit-user-select:none;user-select:none}
+.date-chip:active{transform:scale(.95)}
+.date-chip.active{background:var(--primary);color:#fff;box-shadow:0 2px 6px rgba(22,119,255,.3)}
+.date-chip .cnt{margin-left:5px;font-size:11px;opacity:.7}
+.date-chip.active .cnt{opacity:.85}
+.group-count{float:right;font-size:12px;color:var(--text-secondary);font-weight:400}
+/* 按钮 */
+.btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 18px;border-radius:var(--radius-sm);border:none;font-size:14px;font-weight:500;cursor:pointer;transition:all .2s ease;min-height:44px;-webkit-user-select:none;user-select:none}
+.btn:active{transform:scale(.96);opacity:.85}
+.btn-primary{background:var(--primary);color:#fff}
+.btn-primary:active{background:#0958d9}
+.btn-success{background:var(--success);color:#fff}
+.btn-success:active{background:#389e0d}
+.btn-warning{background:var(--warning);color:#fff}
+.btn-warning:active{background:#d48806}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-danger:active{background:#cf1322}
+.btn-ghost{background:#f0f0f0;color:var(--text)}
+.btn-ghost:active{background:#d9d9d9}
+.btn-block{display:flex;width:100%;text-align:center;padding:14px;font-size:15px}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none!important}
+/* 底部栏 */
+.bottom-bar{position:fixed;bottom:0;left:0;right:0;background:var(--bg-card);padding:10px 12px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0));display:flex;gap:8px;box-shadow:0 -2px 8px rgba(0,0,0,.08);z-index:10;flex-wrap:wrap;border-top:1px solid var(--border)}
+.bottom-bar .btn{flex:1;min-width:0;font-size:13px;padding:10px 8px;min-height:44px}
+/* 空状态 */
+.empty{text-align:center;padding:48px 20px;color:var(--text-secondary);font-size:14px;line-height:1.6}
+/* 投稿列表展开/收起 */
+.upload-expand{text-align:center;padding:14px 0;color:var(--primary);font-size:13px;font-weight:500;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+.upload-expand:active{opacity:.7}
+/* 视频预览浮层 */
+.video-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.92);z-index:999;flex-direction:column;align-items:center;justify-content:center}
+.video-overlay video{max-width:100%;max-height:80vh;border-radius:4px}
+.video-close{position:absolute;top:16px;right:16px;width:40px;height:40px;background:rgba(255,255,255,.2);border:none;border-radius:50%;color:#fff;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+/* Toast */
+.toast{position:fixed;top:20px;left:50%;transform:translateX(-50%) translateY(-20px);background:rgba(0,0,0,.8);color:#fff;padding:12px 24px;border-radius:var(--radius-sm);font-size:14px;z-index:100;opacity:0;transition:all .3s ease;pointer-events:none;white-space:nowrap;backdrop-filter:blur(8px)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* Tab栏 */
+.tab-bar{display:flex;gap:0;margin-bottom:12px;background:var(--bg-card);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow);border:1px solid var(--border)}
+.tab{flex:1;text-align:center;padding:12px 6px;font-size:13px;font-weight:500;cursor:pointer;color:var(--text-secondary);transition:all .25s ease;position:relative}
+.tab:active{background:#f5f5f5}
+.tab.active{color:var(--primary);background:var(--primary-light);font-weight:600}
+/* 登录页 */
+.login-box{max-width:340px;margin:80px auto;text-align:center}
+.login-box .card{padding:32px 24px}
+.login-box input{width:100%;padding:14px 16px;border:1.5px solid #d9d9d9;border-radius:var(--radius-sm);font-size:16px;margin:16px 0;transition:border-color .25s ease;outline:none}
+.login-box input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(22,119,255,.15)}
+.login-box .btn{width:100%;padding:14px;font-size:16px;min-height:48px}
+.hidden{display:none!important}
+.section-title{font-size:13px;color:var(--text-secondary);margin:16px 0 10px;padding-left:4px;font-weight:500}
+.setting-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid #f5f5f5;min-height:48px}
+.setting-row label{font-size:14px;flex:1;margin-right:12px;color:var(--text)}
+.setting-row input,.setting-row select{padding:8px 12px;border:1.5px solid #d9d9d9;border-radius:6px;font-size:14px;width:120px;outline:none;transition:border-color .2s}
+.setting-row input:focus,.setting-row select:focus{border-color:var(--primary)}
+/* 状态颜色 */
+.status-idle .status-text{color:var(--success)}
+.status-scanning .status-text{color:var(--primary)}
+.status-merging .status-text{color:var(--orange)}
+.status-uploading .status-text{color:var(--warning)}
+.status-done .status-text{color:var(--success)}
+/* 动画 */
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.pulse{animation:pulse 1.5s ease-in-out infinite}
+/* 断线提示条 */
+.disconnect-banner{background:var(--danger-light);border:1px solid #ffa39e;border-radius:var(--radius-sm);padding:12px 16px;margin-bottom:12px;text-align:center;color:#cf1322;font-size:14px;font-weight:600;display:none;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="toast" id="toast"></div>
+<div class="disconnect-banner" id="disconnectBanner">连接已断开，请检查网络</div>
+
+<!-- 登录页 -->
+<div id="loginPage" class="login-box">
+  <div class="card">
+    <h3 style="text-align:center;font-size:18px;margin-bottom:16px">视频合并控制</h3>
+    <input type="password" id="passwordInput" placeholder="请输入控制密码" onkeypress="if(event.key==='Enter')doLogin()">
+    <button class="btn btn-primary btn-block" onclick="doLogin()">登录</button>
+  </div>
+</div>
+
+<!-- 主页面 -->
+<div id="mainPage" class="hidden">
+  <div class="tab-bar">
+    <div class="tab active" onclick="switchTab('groups')">分组</div>
+    <div class="tab" onclick="switchTab('upload')">投稿</div>
+    <div class="tab" onclick="switchTab('settings')">设置</div>
+  </div>
+
+  <!-- 状态卡片 -->
+  <div class="card status-bar" id="statusCard">
+    <div class="status-text" id="statusText">空闲</div>
+    <div class="status-detail" id="statusDetail">就绪</div>
+    <div class="progress-wrap" id="progressBar" style="display:none">
+      <div class="progress-fill" id="progressFill" style="width:0%"></div>
+    </div>
+    <div class="progress-text" id="progressText" style="display:none">0%</div>
+    <!-- 投稿状态区域 -->
+    <div id="uploadStatusArea"></div>
+  </div>
+
+  <!-- 已合并文件提示（已移除） -->
+
+  <!-- 分组列表 -->
+  <div id="tabGroups">
+    <div class="card">
+      <h3 style="display:flex;align-items:center;gap:8px">视频分组 <span class="group-count" id="groupCount" style="float:none;margin-left:auto"></span><span id="selectAllWrap" style="font-size:12px;color:#1890ff;cursor:pointer;flex-shrink:0" onclick="toggleSelectAll()">全选</span></h3>
+      <div class="date-filter" id="dateFilter"></div>
+      <div id="groupList"><div class="empty">点击下方「扫描」按钮加载</div></div>
+    </div>
+  </div>
+
+  <!-- 投稿页 -->
+  <div id="tabUpload" class="hidden">
+    <div class="card">
+      <h3>待投稿文件 <span id="uploadSelectAllWrap" style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="toggleUploadSelectAll()">全选</span></h3>
+      <div id="uploadFileList"><div class="empty">暂无已合并文件，请先合并</div></div>
+      <div style="margin-top:12px">
+        <button class="btn btn-success btn-block" onclick="doUploadSelected()" id="uploadSelectedBtn" disabled>投稿选中文件</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置页 -->
+  <div id="tabSettings" class="hidden">
+    <div class="card">
+      <h3>设置</h3>
+      <div id="settingsContent"><div class="empty">加载中...</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- 视频预览浮层 -->
+<div class="video-overlay" id="videoPlayerOverlay" onclick="closeVideoPreview()">
+  <button class="video-close" onclick="event.stopPropagation();closeVideoPreview()">✕</button>
+  <video id="videoPlayer" controls autoplay onclick="event.stopPropagation()"></video>
+</div>
+
+<div class="bottom-bar" id="bottomBar">
+  <button class="btn btn-primary" id="scanBtn" onclick="doScan()">📡 扫描</button>
+  <button class="btn btn-success" id="batchMergeBtn" onclick="doBatchMerge()" disabled>⚡ 批量合并</button>
+  <button class="btn btn-warning" id="mergeUploadBtn" onclick="doMergeAndUpload()" disabled>📤 合并投稿</button>
+</div>
+
+<script>__MOBILE_PANEL_SCRIPT__</script>
+</body>
+</html>

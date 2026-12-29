@@ -15,7 +15,7 @@ import trayIconPath from '../../resources/tray.png?asset'
 import trayIconPath125 from '../../resources/tray@1.25x.png?asset'
 import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
 import trayIconPath2 from '../../resources/tray@2x.png?asset'
-import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, isFfmpegAvailable, type MergeVideoOutcome } from './ffmpeg'
+import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, type MergeVideoOutcome } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import {
   startControlServer,
@@ -46,7 +46,8 @@ import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
-import { buildDiagnosticsZip } from './diagnostics'
+import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
+import { registerFileServerIpc } from './ipc/fileServerIpc'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
@@ -676,64 +677,9 @@ ipcMain.handle('merge:cancelAll', () => {
   return { success: true, data: { cancelled } }
 })
 
-// FFmpeg 可执行文件健康检查（替代假“FFmpeg 就绪”静态标签）
-ipcMain.handle('app:checkFfmpeg', async () => {
-  const ok = await isFfmpegAvailable()
-  return { success: true, data: { ok } }
-})
-
-// 构建版本信息（版本号 + git commit + 构建时间），排障/界面展示用，杜绝同名 v1.0.0 分不清装的是哪版
-ipcMain.handle('app:getBuildInfo', async () => ({
-  success: true,
-  data: {
-    ...__APP_BUILD_INFO__,
-    appVersion: app.getVersion(),
-    electron: process.versions.electron,
-    chrome: process.versions.chrome,
-    node: process.versions.node,
-    packaged: app.isPackaged
-  }
-}))
-
-// 一键导出脱敏诊断包（用户选保存位置，密码/令牌类字段全部替换 ***）
-ipcMain.handle('app:exportDiagnostics', async () => {
-  try {
-    const pad = (n: number): string => String(n).padStart(2, '0')
-    const d = new Date()
-    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    const opts: Electron.SaveDialogOptions = {
-      title: '导出诊断包（配置已脱敏）',
-      defaultPath: join(app.getPath('desktop'), `video-merger-诊断包-${stamp}.zip`),
-      filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
-    }
-    const res = mainWindow && !mainWindow.isDestroyed()
-      ? await dialog.showSaveDialog(mainWindow, opts)
-      : await dialog.showSaveDialog(opts)
-    if (res.canceled || !res.filePath) return { success: true, data: { canceled: true } }
-
-    const zip = buildDiagnosticsZip({
-      userDataDir: app.getPath('userData'),
-      config: loadConfig(),
-      buildInfo: {
-        ...__APP_BUILD_INFO__,
-        appVersion: app.getVersion(),
-        electron: process.versions.electron,
-        chrome: process.versions.chrome,
-        node: process.versions.node,
-        packaged: app.isPackaged
-      },
-      status: {
-        isMerging: getIsMerging(),
-        activeMerges: getActiveMergeCount(),
-        cdpUploadRunning,
-        cdpStatusText
-      }
-    })
-    writeFileSync(res.filePath, Buffer.from(zip.data))
-    return { success: true, data: { canceled: false, filePath: res.filePath, screenshots: zip.includedScreenshots } }
-  } catch (error: any) {
-    return { success: false, message: error?.message || '导出诊断包失败' }
-  }
+registerSystemInfoIpc({
+  getMainWindow: () => mainWindow,
+  getRuntimeStatus: () => ({ isMerging: getIsMerging(), activeMerges: getActiveMergeCount(), cdpUploadRunning, cdpStatusText })
 })
 
 // 8. 获取当前进度（渲染进程轮询调用）
@@ -741,42 +687,7 @@ ipcMain.handle('progress:get', () => {
   return { mergeProgress, convertProgress }
 })
 
-// 12. 注册文件到本地服务器（给 Chrome 插件提供视频文件）
-ipcMain.handle('fileServer:register', async (_event, filePath: string) => {
-  try {
-    // 只允许注册输出目录内的文件（否则可把磁盘任意文件暴露给本机 HTTP 读取）
-    const cfg = loadConfig()
-    if (!cfg.outputFolder || !isPathUnderBases(filePath, [cfg.outputFolder])) {
-      return { success: false, message: '只能注册输出目录内的文件' }
-    }
-    const url = await registerFileForServe(filePath)
-    return { success: true, data: url }
-  } catch (error: any) {
-    return { success: false, message: error.message || '文件服务启动失败' }
-  }
-})
-
-// 12b. 批量注册文件到本地服务器（共享一个一次性批次完成令牌）
-ipcMain.handle('fileServer:registerBatch', async (_event, filePaths: unknown) => {
-  try {
-    if (!Array.isArray(filePaths) || filePaths.length === 0 || !filePaths.every((p) => typeof p === 'string')) {
-      return { success: false, message: '文件列表不合法' }
-    }
-    const cfg = loadConfig()
-    if (!cfg.outputFolder || !filePaths.every((p) => isPathUnderBases(p as string, [cfg.outputFolder]))) {
-      return { success: false, message: '只能注册输出目录内的文件' }
-    }
-    const urls = await registerFilesForServe(filePaths as string[])
-    return { success: true, data: urls }
-  } catch (error: any) {
-    return { success: false, message: error.message || '文件服务启动失败' }
-  }
-})
-
-// 13. 检查插件是否已完成投稿
-ipcMain.handle('fileServer:checkDone', () => {
-  return getUploadDone()
-})
+registerFileServerIpc()
 
 // 14. 获取当前前台窗口句柄（用于判断浏览器是否抢了焦点）
 ipcMain.handle('browser:getForegroundWindow', async () => {
