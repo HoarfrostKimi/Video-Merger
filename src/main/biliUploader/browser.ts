@@ -234,7 +234,8 @@ const INSPECT_TAB_EXPR = `(() => {
     }
     out.waitAuto = txt.indexOf('等待视频上传完成后自动提交') >= 0
     out.submitting = /投稿中|正在提交/.test(txt)
-    out.landed = /投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)
+    // 成功提示判定排除「卡片仍在页面」的情况，避免卡片标题文字含「投稿成功」把在传页误判为已落地
+    out.landed = cards.length === 0 && /投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)
     return out
   } catch (e) {
     return { error: String(e) }
@@ -279,14 +280,15 @@ async function inspectUploadTab(conn: CdpConnection, targetId: string): Promise<
  *   - 还在传 / 还在排队 / 还在等自动提交 / 读不到状态 → 一律保留
  * 之前一律不关（keepExistingUploadTabs=true）导致标签页跨轮次无限累积。
  */
-function decideOldUploadTab(st: OldTabState | null): { close: boolean; reason: string } {
+export function decideOldUploadTab(st: OldTabState | null): { close: boolean; reason: string } {
   if (!st) return { close: false, reason: '读不到页面状态，保守保留' }
-  if (st.landed) return { close: true, reason: '已投稿完成' }
+  // 先判活动/未完成任务，再看 landed：任何在传/排队/提交中/等自动提交的状态都绝不关闭
   if (st.uploading > 0 || st.waiting > 0) {
     return { close: false, reason: `还有视频在传（上传中 ${st.uploading} / 排队 ${st.waiting}）` }
   }
   if (st.submitting) return { close: false, reason: '正在提交中' }
   if (st.waitAuto) return { close: false, reason: '等待视频上传完成后自动提交' }
+  if (st.landed) return { close: true, reason: '已投稿完成' }
   if (st.cards > 0) return { close: false, reason: `还有 ${st.cards} 个视频卡片未提交` }
   return { close: true, reason: '页面空闲（无视频卡片、无待提交任务）' }
 }
@@ -397,21 +399,11 @@ export async function openUploadPage(
   await conn.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => { /* 旧版本不支持则忽略 */ })
   await conn.send('Page.setWebLifecycleState', { state: 'active' }, sessionId).catch(() => { /* 同上 */ })
 
-  // 清掉 B站 存在本地浏览器里的「未完成上传任务」。
-  //
-  // 2026-12-05 13:00 实测：这些任务会在页面打开后**延迟几十秒**才被恢复出来，
-  // 而且会反复恢复。表现就是——表单刚就绪时只有 1 张卡片（校验通过），
-  // 等设完声明/可见范围/封面，卡片已经变成 3 张，投稿就会投出 3 个一模一样的视频。
-  // 开新标签也挡不住（它是从 profile 里恢复的），只能从存储层清掉。
-  //
-  // 只清 indexeddb + local_storage，不动 cookies —— 登录态（SESSDATA）在 cookie 里，不受影响。
-  await conn
-    .send('Storage.clearDataForOrigin', {
-      origin: 'https://member.bilibili.com',
-      storageTypes: 'indexeddb,local_storage',
-    }, sessionId)
-    .catch(() => { /* 个别内核/版本不支持，降级为不清，靠后面的卡片数校验兜底 */ })
-
+  // 不再对 https://member.bilibili.com 整个 origin 执行 Storage.clearDataForOrigin：
+  // 那会抹掉本批次明确要保留（keepExistingUploadTabs=true）的旧投稿标签的共享草稿/本地缓存。
+  // 后续防重复卡片的防线（见 pageAgent 2026-12-05 实测纠正与 driver.setFileToInput）：
+  //   1) 视频上传只走真 file chooser（isTrusted change），严禁伪造 change 重复入队；
+  //   2) uploader 上传前与投稿前 dismissDraftRecovery（点「不用了」）+ assertCardCount 硬断言兜底。
   await conn.send('Page.navigate', { url }, sessionId)
 
   return { conn, sessionId, targetId }

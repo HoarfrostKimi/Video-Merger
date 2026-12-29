@@ -1090,6 +1090,16 @@ export const PAGE_AGENT_SOURCE = String.raw`
     },
 
     findVisibility(text) {
+      // 主路径与兜底共用精确 token 判定：绝不把 inactive 里的 active 或 unchecked 里的 checked 当选中
+      var clsActive = function (cls) {
+        if (!cls) return false
+        var parts = String(cls).replace(/^\s+|\s+$/g, '').split(/\s+/)
+        for (var k = 0; k < parts.length; k++) {
+          var t = parts[k]
+          if (t === 'active' || t === 'checked' || t === 'check-radio-v2-box-checked') return true
+        }
+        return false
+      }
       var target = norm(text || '仅自己可见')
       var spans = document.querySelectorAll('.check-radio-v2-name')
       for (var i = 0; i < spans.length; i++) {
@@ -1098,12 +1108,8 @@ export const PAGE_AGENT_SOURCE = String.raw`
         if (!container) continue
         var box = container.querySelector('.check-radio-v2-box')
         // 注意：选中态类名是 check-radio-v2-box-checked，不是独立的 checked 类。
-        // 旧写法 classList.contains('checked') 永远 false —— 点击明明生效也会被判「未选中」
-        // （2026-12-05 实测：box 已带 -checked，流程却报点击后未生效）。
         var boxCls = box ? (box.className || '').toString() : ''
-        var active = container.classList.contains('active') ||
-          container.classList.contains('checked') ||
-          /(^|[\s-])checked(\s|$)|box-checked/.test(boxCls)
+        var active = clsActive(container.className || '') || clsActive(boxCls)
         // 命中 ≠ 可点：整块藏在「更多设置」里时 rect 是 0x0。
         // 这里明确区分「没找到」和「找到了但没展开」，避免 Node 侧报含糊的「点击目标不可见」。
         var rect = container.getBoundingClientRect()
@@ -1120,7 +1126,7 @@ export const PAGE_AGENT_SOURCE = String.raw`
         var clickable = all[j].closest('.check-radio-v2-container') || all[j].parentElement
         if (!clickable) continue
         var cls = (clickable.className || '').toString() + ' ' + ((clickable.querySelector('.check-radio-v2-box') || {}).className || '')
-        var act = /active|checked/.test(cls)
+        var act = clsActive(cls)
         var r2 = clickable.getBoundingClientRect()
         if (r2.width <= 0 || r2.height <= 0) {
           return { ok: false, hidden: true, reason: '可见范围区域在折叠区（未展开「更多设置」）' }

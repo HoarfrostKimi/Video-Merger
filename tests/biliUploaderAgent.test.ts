@@ -153,11 +153,11 @@ describe('pageAgent 源码完整性', () => {
     expect(idx).not.toContain('freshPage')
     expect(up).not.toContain('pageFactory')
 
-    // B站 会把「未完成上传任务」存在本地，延迟恢复 —— 换页时仍从存储层清掉
-    expect(br).toContain('Storage.clearDataForOrigin')
-    expect(br).toContain('indexeddb,local_storage')
-    // 只清 storage，不动 cookies：登录态在 cookie 里
-    expect(br).not.toMatch(/storageTypes:\s*'[^']*cookies/)
+    // 不再清整个共享 origin 的 indexeddb/local_storage（会抹掉被保留旧投稿标签的缓存）。
+    // 改用「真 file chooser（防伪造 change 重复入队）+ dismissDraftRecovery + assertCardCount 硬断言」在本页兜底。
+    expect(br).not.toContain("send('Storage.clearDataForOrigin'")
+    expect(up).toContain('dismissDraftRecovery')
+    expect(up).toContain("assertCardCount(expectedCards, '投稿前')")
   })
 
   it('全程同一个页面：第 2 个起点「添加视频」+ 点自己的卡片，填完就投稿（2026-12-05 用户最终定调）', () => {

@@ -328,6 +328,8 @@ export class BiliUploader {
     // Step 5: 终检 —— 第 1 个视频硬断言卡片数；第 2 个起只核对表单四项
     await this.step('终检', res, async () => {
       if (index === 0) {
+        // 投稿前最后再检查一次草稿恢复提示（替代原先 origin 级清存储对本页的兜底），再硬断言卡片数
+        await this.dismissDraftRecovery()
         await this.assertCardCount(expectedCards, '投稿前')
         await this.verifyBeforeSubmit(res.title, expectedCards)
       } else {
