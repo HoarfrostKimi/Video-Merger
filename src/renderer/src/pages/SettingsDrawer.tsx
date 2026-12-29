@@ -100,6 +100,20 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
   const [networkListening, setNetworkListening] = useState(false)
   const [saving, setSaving] = useState(false)
   const [buildInfoText, setBuildInfoText] = useState('版本信息读取中...')
+  const [exportingDiag, setExportingDiag] = useState(false)
+
+  const handleExportDiagnostics = async (): Promise<void> => {
+    if (!window.api?.exportDiagnostics) { message.warning('当前环境不支持导出诊断包'); return }
+    setExportingDiag(true)
+    try {
+      const r = await window.api.exportDiagnostics()
+      if (!r.canceled && r.filePath) message.success(`诊断包已导出：${r.filePath}`)
+    } catch (e) {
+      message.error(`导出失败：${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setExportingDiag(false)
+    }
+  }
   const baselineRef = useRef<string>(JSON.stringify(initialDraft))
 
   const configRef = useRef(config)
@@ -443,7 +457,16 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         <Text type="secondary" style={descStyle}>已设置密码时显示 ***（不回传明文/哈希）；输入新密码可修改，清空后保存则取消密码</Text>
 
         <Divider style={{ margin: '8px 0' }} />
-        <Text type="secondary" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>🩺 故障排查诊断包（密码已自动脱敏）</Text>
+          <Button size="small" loading={exportingDiag} onClick={() => void handleExportDiagnostics()}>
+            导出诊断包
+          </Button>
+        </div>
+        <Text type="secondary" style={{ display: 'block', fontSize: 11, lineHeight: 1.5 }}>
+          包含版本与 commit 信息、脱敏后的配置、近期投稿日志和最近几张失败截图，可打包发给 AI 或他人排查。
+        </Text>
+        <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 8, wordBreak: 'break-all' }}>
           {buildInfoText}
         </Text>
       </Space>

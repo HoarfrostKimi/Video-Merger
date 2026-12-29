@@ -46,6 +46,7 @@ import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
+import { buildDiagnosticsZip } from './diagnostics'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
@@ -693,6 +694,47 @@ ipcMain.handle('app:getBuildInfo', async () => ({
     packaged: app.isPackaged
   }
 }))
+
+// 一键导出脱敏诊断包（用户选保存位置，密码/令牌类字段全部替换 ***）
+ipcMain.handle('app:exportDiagnostics', async () => {
+  try {
+    const pad = (n: number): string => String(n).padStart(2, '0')
+    const d = new Date()
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+    const opts: Electron.SaveDialogOptions = {
+      title: '导出诊断包（配置已脱敏）',
+      defaultPath: join(app.getPath('desktop'), `video-merger-诊断包-${stamp}.zip`),
+      filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
+    }
+    const res = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showSaveDialog(mainWindow, opts)
+      : await dialog.showSaveDialog(opts)
+    if (res.canceled || !res.filePath) return { success: true, data: { canceled: true } }
+
+    const zip = buildDiagnosticsZip({
+      userDataDir: app.getPath('userData'),
+      config: loadConfig(),
+      buildInfo: {
+        ...__APP_BUILD_INFO__,
+        appVersion: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+        packaged: app.isPackaged
+      },
+      status: {
+        isMerging: getIsMerging(),
+        activeMerges: getActiveMergeCount(),
+        cdpUploadRunning,
+        cdpStatusText
+      }
+    })
+    writeFileSync(res.filePath, Buffer.from(zip.data))
+    return { success: true, data: { canceled: false, filePath: res.filePath, screenshots: zip.includedScreenshots } }
+  } catch (error: any) {
+    return { success: false, message: error?.message || '导出诊断包失败' }
+  }
+})
 
 // 8. 获取当前进度（渲染进程轮询调用）
 ipcMain.handle('progress:get', () => {
