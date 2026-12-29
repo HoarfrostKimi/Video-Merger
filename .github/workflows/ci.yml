@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - 'feat/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gates:
+    name: Windows · typecheck + unit tests + build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # CI 环境统一用 cmd 跑 npm 脚本，避免 PowerShell 默认执行策略差异
+      npm_config_script_shell: cmd.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            bilibili-extension/package-lock.json
+
+      # 根 --ignore-scripts 跳过 electron-builder 原生重编译与 Electron 二进制下载：
+      # 单测与类型检查均在 Node 环境（vi.mock('electron')）执行，构建产物打包由 electron-vite 完成。
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install browser extension build dependencies
+        working-directory: bilibili-extension
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck (strict, node + web)
+        run: npm run typecheck
+
+      - name: Unit tests + extension dist consistency check
+        run: npm test
+
+      - name: Production build (electron-vite)
+        run: npm run build
