@@ -1,18 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Checkbox, Collapse, Empty, List, message, Modal, Space, Tabs, Tag, Typography } from 'antd'
 import { DeleteOutlined, ReloadOutlined } from '@ant-design/icons'
-import { formatSize, formatUploadName } from '../utils/format'
+import { formatSize } from '../utils/format'
 
 const { Text } = Typography
 
 interface FileCleanupModalProps {
   open: boolean
   onClose: () => void
-  /** 删除完成后回调（让主界面刷新分组和投稿列表） */
   onDeleted: () => void
 }
 
-/** 按「日期 + 标题」聚合的一场直播 */
 interface FileGroup {
   key: string
   date: string
@@ -21,7 +19,6 @@ interface FileGroup {
   totalSize: number
 }
 
-/** 把平铺文件列表按场次聚合（优先用主进程打的 sessionKey，跨天直播也能归到同一场） */
 function groupBySession(items: CleanupFileItem[]): FileGroup[] {
   const map = new Map<string, FileGroup>()
   for (const item of items) {
@@ -37,10 +34,6 @@ function groupBySession(items: CleanupFileItem[]): FileGroup[] {
   return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title))
 }
 
-/**
- * 清理文件面板：原文件与已合并文件按「一场直播」分组展示，
- * 整场勾选、一键删除（移至回收站）。
- */
 const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDeleted }) => {
   const [segments, setSegments] = useState<CleanupFileItem[]>([])
   const [merged, setMerged] = useState<CleanupFileItem[]>([])
@@ -78,7 +71,14 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
   const activeSelected = isSegTab ? segSelected : mergedSelected
   const activeSetter = isSegTab ? setSegSelected : setMergedSelected
 
-  /** 切换一场直播的整组选中状态 */
+  const selectedBytes = useMemo(() => {
+    let sum = 0
+    for (const g of activeGroups) {
+      for (const f of g.files) if (activeSelected.has(f.path)) sum += f.size
+    }
+    return sum
+  }, [activeGroups, activeSelected])
+
   const toggleGroup = (group: FileGroup) => {
     const next = new Set(activeSelected)
     const allChecked = group.files.every((f) => next.has(f.path))
@@ -89,10 +89,29 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
     activeSetter(next)
   }
 
+  const toggleFile = (path: string, checked: boolean) => {
+    const next = new Set(activeSelected)
+    if (checked) next.add(path)
+    else next.delete(path)
+    activeSetter(next)
+  }
+
   const toggleAll = () => {
     const allPaths = activeGroups.flatMap((g) => g.files.map((f) => f.path))
     const allChecked = allPaths.length > 0 && allPaths.every((p) => activeSelected.has(p))
     activeSetter(allChecked ? new Set() : new Set(allPaths))
+  }
+
+  const selectOlderThan7Days = () => {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000
+    const next = new Set<string>()
+    for (const g of activeGroups) {
+      for (const f of g.files) {
+        const basis = (f.timestamp && f.timestamp > 0) ? f.timestamp : f.mtime
+        if (basis && basis < cutoff) next.add(f.path)
+      }
+    }
+    activeSetter(next)
   }
 
   const handleDelete = () => {
@@ -100,16 +119,20 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
     if (paths.length === 0) return
     const label = isSegTab ? '原始分段文件' : '已合并 MP4'
     Modal.confirm({
-      title: `确认删除 ${paths.length} 个${label}？`,
-      content: '文件将移至回收站，删除后不可恢复。',
-      okText: '删除',
+      title: `确认删除 ${paths.length} 个${label}（预计释放 ${formatSize(selectedBytes)}）？`,
+      content: '文件将移至回收站，可从回收站还原（清空回收站后才不可恢复）。',
+      okText: '移至回收站',
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: async () => {
         setDeleting(true)
         try {
           const res = await window.api!.deleteFiles(paths)
-          message.success(`已删除 ${res.deleted} 个文件${res.failed.length > 0 ? `，${res.failed.length} 个失败` : ''}`)
+          if (res.failed.length > 0) {
+            message.warning(`已移至回收站 ${res.deleted} 个文件，${res.failed.length} 个失败`)
+          } else {
+            message.success(`已移至回收站 ${res.deleted} 个文件`)
+          }
           await load()
           onDeleted()
         } catch (e: any) {
@@ -121,11 +144,15 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
     })
   }
 
-  const renderFileRow = (item: CleanupFileItem, selected: Set<string>) => (
+  const renderFileRow = (item: CleanupFileItem) => (
     <List.Item key={item.path} style={{ padding: '4px 0' }}>
-      <Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 0 }} ellipsis>
-        {item.name}
-      </Text>
+      <Checkbox
+        checked={activeSelected.has(item.path)}
+        onChange={(e) => toggleFile(item.path, e.target.checked)}
+        style={{ marginRight: 8 }}
+      >
+        <Text type="secondary" style={{ fontSize: 12 }} ellipsis>{item.name}</Text>
+      </Checkbox>
       <Text type="secondary" style={{ fontSize: 12, marginLeft: 8, flexShrink: 0 }}>{formatSize(item.size)}</Text>
     </List.Item>
   )
@@ -140,12 +167,14 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
         items={groups.map((g) => ({
           key: g.key,
           label: (
-            <Space size={8} style={{ width: '100%' }} onClick={(e) => e.stopPropagation()}>
-              <Checkbox
-                checked={g.files.every((f) => selected.has(f.path))}
-                indeterminate={g.files.some((f) => selected.has(f.path)) && !g.files.every((f) => selected.has(f.path))}
-                onChange={() => toggleGroup(g)}
-              />
+            <Space size={8} style={{ width: '100%' }}>
+              <span onClick={(e) => e.stopPropagation()}>
+                <Checkbox
+                  checked={g.files.every((f) => selected.has(f.path))}
+                  indeterminate={g.files.some((f) => selected.has(f.path)) && !g.files.every((f) => selected.has(f.path))}
+                  onChange={() => toggleGroup(g)}
+                />
+              </span>
               <Tag color="blue" style={{ marginRight: 0 }}>{g.date}</Tag>
               <Text strong style={{ fontSize: 13 }} ellipsis>{g.title}</Text>
               <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
@@ -155,26 +184,42 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
           ),
           children: (
             <div style={{ paddingLeft: 28 }}>
-              <List size="small" dataSource={g.files} renderItem={(f) => renderFileRow(f, selected)} />
+              <List size="small" dataSource={g.files} renderItem={renderFileRow} />
             </div>
           )
         }))}
       />
     )
 
+  const tabPanel = (items: CleanupFileItem[], labelText: string, listNode: React.ReactNode, desc: string) => (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {desc}（{items.length} 个文件）
+        </Text>
+        <Space size={8}>
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={selectOlderThan7Days}>勾选 7 天前</Button>
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={toggleAll}>
+            {items.length > 0 && activeSelected.size === items.length ? '取消全选' : '全选'}
+          </Button>
+        </Space>
+      </div>
+      <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+        {labelText} · 已选 {activeSelected.size} 个，预计释放 {formatSize(selectedBytes)}
+      </Text>
+      <div style={{ maxHeight: 400, overflowY: 'auto' }}>{listNode}</div>
+    </div>
+  )
+
   return (
     <Modal
       open={open}
       onCancel={onClose}
-      title="清理文件"
-      width={760}
+      title="清理文件（移至回收站，可还原）"
+      width={820}
       footer={[
-        <Button key="reload" icon={<ReloadOutlined />} onClick={load} disabled={loading}>
-          刷新
-        </Button>,
-        <Button key="close" onClick={onClose}>
-          关闭
-        </Button>,
+        <Button key="reload" icon={<ReloadOutlined />} onClick={load} disabled={loading}>刷新</Button>,
+        <Button key="close" onClick={onClose}>关闭</Button>,
         <Button
           key="delete"
           danger
@@ -193,7 +238,7 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
         type="info"
         showIcon
         style={{ marginBottom: 12 }}
-        message="删除功能集中在这里。文件按「一场直播」分组，勾选整场即可删除（移至回收站），点击场次可查看该场的分段明细。"
+        message="文件按「一场直播」分组：点击行文字可展开/收起，勾选框可选整场或单个文件，删除统一移至回收站。"
       />
       <Tabs
         activeKey={activeTab}
@@ -202,36 +247,12 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
           {
             key: 'segments',
             label: <span>原文件 <Tag>{segmentGroups.length} 场</Tag></span>,
-            children: (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    共 {segments.length} 个分段文件，按直播场次聚合；删除后该场直播无法再合并
-                  </Text>
-                  <Button type="link" size="small" style={{ padding: 0 }} onClick={toggleAll}>
-                    {segments.length > 0 && segSelected.size === segments.length ? '取消全选' : '全选'}
-                  </Button>
-                </div>
-                <div style={{ maxHeight: 420, overflowY: 'auto' }}>{renderGroupList(segmentGroups, segSelected)}</div>
-              </div>
-            )
+            children: tabPanel(segments, '删除后该场对应分段无法再合并', renderGroupList(segmentGroups, segSelected), '原始分段源文件')
           },
           {
             key: 'merged',
             label: <span>已合并文件 <Tag color="green">{mergedGroups.length} 场</Tag></span>,
-            children: (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    共 {merged.length} 个合并 MP4；删除后不影响原始分段文件
-                  </Text>
-                  <Button type="link" size="small" style={{ padding: 0 }} onClick={toggleAll}>
-                    {merged.length > 0 && mergedSelected.size === merged.length ? '取消全选' : '全选'}
-                  </Button>
-                </div>
-                <div style={{ maxHeight: 420, overflowY: 'auto' }}>{renderGroupList(mergedGroups, mergedSelected)}</div>
-              </div>
-            )
+            children: tabPanel(merged, '删除已合并 MP4 不影响原始分段', renderGroupList(mergedGroups, mergedSelected), '已合并 MP4 文件')
           }
         ]}
       />

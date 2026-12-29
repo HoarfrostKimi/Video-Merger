@@ -15,6 +15,30 @@ export function sanitizeFileNamePart(input: unknown, maxLen = 100): string {
  * 统一输出基础名（不含 .mp4）：标题_YYYY-MM-DD_HHMMSS。
  * startTimestamp 仅在 >0 且可解析为有效日期时附加 _HHMMSS（修掉 0 在 GMT+8 变成 _080000 的问题）。
  */
+/**
+ * 恢复单个隐藏分组的 key：移除该场次精确 key；
+ * 若存在旧版「日期_标题」宽排除键，则展开为同组其他场次的精确 key 继续保留排除（不误放开同一天其他场次）。
+ */
+export function computeHiddenKeysAfterRestore(
+  hiddenKeys: string[],
+  keyToRestore: string,
+  allHidden: Array<{ key: string; date: string; title: string }>
+): string[] {
+  const target = allHidden.find((f) => f.key === keyToRestore)
+  const legacyKey = target ? `${target.date}_${target.title}` : keyToRestore.replace(/_\d{6}$/, '')
+  const next = hiddenKeys.filter((k) => k !== keyToRestore && k !== legacyKey)
+  const kept = new Set(next)
+  if (target && hiddenKeys.includes(legacyKey)) {
+    for (const h of allHidden) {
+      if (h.key !== keyToRestore && `${h.date}_${h.title}` === legacyKey && !kept.has(h.key)) {
+        kept.add(h.key)
+        next.push(h.key)
+      }
+    }
+  }
+  return next
+}
+
 export function genSessionBaseName(opts: { title: string; date: string; startTimestamp?: number }): string {
   const title = sanitizeFileNamePart(opts.title || '未命名', 100)
   const datePart = /^\d{4}-\d{2}-\d{2}$/.test(opts.date || '')

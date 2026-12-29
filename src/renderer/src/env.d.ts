@@ -21,7 +21,7 @@ interface Window {
     checkFfmpeg: () => Promise<{ ok: boolean }>
     getBiliStatus: () => Promise<{ running: boolean; message: string; startedAt: number }>
     // 批量并行合并
-    batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) => Promise<Array<{ taskId: string; folderName: string; success: boolean; warning?: string; error?: string }>>
+    batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) => Promise<Array<{ taskId: string; folderName: string; success: boolean; warning?: string; error?: string; skippedCount?: number }>>
     // 进度（轮询获取）
     getProgress: () => Promise<{ mergeProgress: number; convertProgress: number }>
     getBatchProgress: () => Promise<Record<string, number>>

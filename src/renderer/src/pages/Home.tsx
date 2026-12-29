@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Layout, Button, Space, Tag, message, Typography, Empty, Progress, Card } from 'antd'
-import { MergeCellsOutlined, BulbOutlined, BulbFilled, SettingOutlined, UploadOutlined } from '@ant-design/icons'
+import { Layout, Button, Space, Tag, message, Typography, Empty, Progress, Card, Alert, Badge, Modal } from 'antd'
+import { MergeCellsOutlined, BulbOutlined, BulbFilled, SettingOutlined, UploadOutlined, CopyOutlined, RedoOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
 import FolderToolbar from '../components/FolderToolbar'
 import MergeTable from '../components/MergeTable'
@@ -10,7 +10,7 @@ import MergeActionBar from '../components/MergeActionBar'
 import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
 import { formatPercent, formatTime } from '../utils/format'
-import { genSessionBaseName } from '../../../shared/naming'
+import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
 
 const { Header, Content } = Layout
 const { Title, Text } = Typography
@@ -20,9 +20,47 @@ interface HomeProps {
   onToggleDarkMode: (value: boolean) => void
 }
 
-/** 判断分组是否在排除列表（兼容旧 key 格式「日期_标题」） */
+interface MergeFailureItem {
+  key: string
+  folderName: string
+  error: string
+}
+
+interface MergeSummary {
+  successCount: number
+  failCount: number
+  partialCount: number
+  totalCount: number
+  failures: MergeFailureItem[]
+  finishedAt: number
+}
+
+const SUMMARY_STORAGE_KEY = 'vm_last_merge_summary'
+
 function isHiddenGroup(f: { key: string; date: string; title: string }, hiddenKeys: Set<string>): boolean {
   return hiddenKeys.has(f.key) || hiddenKeys.has(`${f.date}_${f.title}`)
+}
+
+function askConfirm(title: string, content: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title,
+      content,
+      okText: '继续',
+      cancelText: '取消',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false)
+    })
+  })
+}
+
+function loadCachedSummary(): MergeSummary | null {
+  try {
+    const raw = sessionStorage.getItem(SUMMARY_STORAGE_KEY)
+    return raw ? (JSON.parse(raw) as MergeSummary) : null
+  } catch {
+    return null
+  }
 }
 
 function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
@@ -59,10 +97,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [autoMergeEnabled, setAutoMergeEnabled] = useState(false)
   const [autoMergeTime, setAutoMergeTime] = useState('03:00')
   const [autoMergeUpload, setAutoMergeUpload] = useState(false)
-  const [controlUrl, setControlUrl] = useState('')
   const [showSettings, setShowSettings] = useState(false)
-  // 投稿弹窗状态
-  const [mergedFiles, setMergedFiles] = useState<Array<{ index: number; name: string; path: string; mtime: number }>>([])
+  const [mergedFiles, setMergedFiles] = useState<Array<{ index: number; name: string; path: string; mtime: number; size?: number }>>([])
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [uploadSelectedKeys, setUploadSelectedKeys] = useState<React.Key[]>([])
@@ -70,20 +106,60 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [uploadElapsed, setUploadElapsed] = useState(0)
   const [uploadDone, setUploadDone] = useState(false)
   const [uploadingFileNames, setUploadingFileNames] = useState<string[]>([])
+
+  const [ffmpegReady, setFfmpegReady] = useState<boolean | null>(null)
+  const [cdpRunning, setCdpRunning] = useState(false)
+  const [cdpStatusText, setCdpStatusText] = useState('')
+  const [cdpElapsed, setCdpElapsed] = useState(0)
+  const [lastMergeSummary, setLastMergeSummary] = useState<MergeSummary | null>(loadCachedSummary)
+
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pluginPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const uploadPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const cdpStatusTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const websiteOpenedRef = useRef(false)
   const folderOpenedRef = useRef(false)
+  const isMergingRef = useRef(false)
+  const handleScanRef = useRef<(bypassCache?: unknown) => Promise<void>>(async () => {})
+
+  const clearMergeTimer = useCallback(() => {
+    if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null }
+  }, [])
+
+  // 卸载时清理所有定时器（不能在 handleMerge 结束时清插件完成轮询）
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current)
+      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
+      if (uploadPollRef.current) clearInterval(uploadPollRef.current)
+      if (cdpStatusTimerRef.current) clearInterval(cdpStatusTimerRef.current)
+    }
+  }, [])
+
+  // FFmpeg 健康检查（替换静态假标签）
+  const refreshFfmpegStatus = useCallback(async () => {
+    if (!window.api) return
+    setFfmpegReady(null)
+    try {
+      const r = await window.api.checkFfmpeg()
+      setFfmpegReady(!!r.ok)
+    } catch {
+      setFfmpegReady(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshFfmpegStatus()
+  }, [refreshFfmpegStatus])
 
   useEffect(() => {
     if (!window.api) return
     ;(async () => {
-      // 第一步：加载配置
       let loadedInputFolder = ''
-      let loadedOutputFolder = ''
       let loadedInputFolder2 = ''
+      let loadedOutputFolder = ''
       let loadedHiddenKeys: string[] = []
+      let loadedMaxIntervalHours = 2.5
       try {
         const config = await window.api.loadConfig()
         if (config.inputFolder) {
@@ -99,59 +175,26 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           setOutputFolder(config.outputFolder)
         }
         if (config.maxIntervalHours !== undefined) {
+          loadedMaxIntervalHours = config.maxIntervalHours
           setMaxIntervalHours(config.maxIntervalHours)
         }
-        if (config.concurrency !== undefined) {
-          setConcurrency(config.concurrency)
-        }
-        if (config.autoOpenWebsite !== undefined) {
-          setAutoOpenWebsite(config.autoOpenWebsite)
-        }
-        if (config.autoOpenFolder !== undefined) {
-          setAutoOpenFolder(config.autoOpenFolder)
-        }
-        if (config.pluginLinkage !== undefined) {
-          setPluginLinkage(config.pluginLinkage)
-        }
-        if (config.uploadEngine !== undefined) {
-          setUploadEngine(config.uploadEngine === 'cdp' ? 'cdp' : 'extension')
-        }
-        if (config.uploadVisibility !== undefined) {
-          setUploadVisibility(config.uploadVisibility)
-        }
-        if (config.autoCloseBrowser !== undefined) {
-          setAutoCloseBrowser(config.autoCloseBrowser)
-        }
-        if (config.autoCloseApp !== undefined) {
-          setAutoCloseApp(config.autoCloseApp)
-        }
-        if (config.runInBackground !== undefined) {
-          setRunInBackground(config.runInBackground)
-        }
-        if (config.controlEnabled !== undefined) {
-          setControlEnabled(config.controlEnabled)
-        }
-        if (config.controlPort !== undefined) {
-          setControlPort(config.controlPort)
-        }
-        if (config.controlPassword !== undefined) {
-          setControlPassword(config.controlPassword)
-        }
-        if (config.autoCleanEnabled !== undefined) {
-          setAutoCleanEnabled(config.autoCleanEnabled)
-        }
-        if (config.autoCleanDays !== undefined) {
-          setAutoCleanDays(config.autoCleanDays)
-        }
-        if (config.autoMergeEnabled !== undefined) {
-          setAutoMergeEnabled(config.autoMergeEnabled)
-        }
-        if (config.autoMergeTime) {
-          setAutoMergeTime(config.autoMergeTime)
-        }
-        if (config.autoMergeUpload !== undefined) {
-          setAutoMergeUpload(config.autoMergeUpload)
-        }
+        if (config.concurrency !== undefined) setConcurrency(config.concurrency)
+        if (config.autoOpenWebsite !== undefined) setAutoOpenWebsite(config.autoOpenWebsite)
+        if (config.autoOpenFolder !== undefined) setAutoOpenFolder(config.autoOpenFolder)
+        if (config.pluginLinkage !== undefined) setPluginLinkage(config.pluginLinkage)
+        if (config.uploadEngine !== undefined) setUploadEngine(config.uploadEngine === 'cdp' ? 'cdp' : 'extension')
+        if (config.uploadVisibility !== undefined) setUploadVisibility(config.uploadVisibility)
+        if (config.autoCloseBrowser !== undefined) setAutoCloseBrowser(config.autoCloseBrowser)
+        if (config.autoCloseApp !== undefined) setAutoCloseApp(config.autoCloseApp)
+        if (config.runInBackground !== undefined) setRunInBackground(config.runInBackground)
+        if (config.controlEnabled !== undefined) setControlEnabled(config.controlEnabled)
+        if (config.controlPort !== undefined) setControlPort(config.controlPort)
+        if (config.controlPassword !== undefined) setControlPassword(config.controlPassword)
+        if (config.autoCleanEnabled !== undefined) setAutoCleanEnabled(config.autoCleanEnabled)
+        if (config.autoCleanDays !== undefined) setAutoCleanDays(config.autoCleanDays)
+        if (config.autoMergeEnabled !== undefined) setAutoMergeEnabled(config.autoMergeEnabled)
+        if (config.autoMergeTime) setAutoMergeTime(config.autoMergeTime)
+        if (config.autoMergeUpload !== undefined) setAutoMergeUpload(config.autoMergeUpload)
         if (config.hiddenFolderKeys && Array.isArray(config.hiddenFolderKeys)) {
           loadedHiddenKeys = config.hiddenFolderKeys
           setHiddenFolderKeys(config.hiddenFolderKeys)
@@ -160,27 +203,18 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         console.warn('加载配置失败:', err)
       }
 
-      // 获取手机控制地址
-      try {
-        const url = await window.api.getControlUrl()
-        setControlUrl(url)
-      } catch {
-        // ignore
-      }
-
-      // 加载已合并文件列表（投稿页使用）
       try {
         const list = await window.api.getMergedFiles()
         setMergedFiles(list)
-      } catch {
-        // ignore
-      }
+      } catch { /* ignore */ }
 
-      // 第二步：配置加载完成后，立即自动扫描（使用刚加载的排除列表）
+      // 首扫使用刚加载的 maxIntervalHours（不再硬编码 2.5）
       if (loadedInputFolder) {
         try {
           setScanning(true)
-          const result: ScanResult = await window.api.scanFlvFiles(loadedInputFolder, 2.5, loadedOutputFolder || loadedInputFolder, undefined, loadedInputFolder2 || undefined)
+          const result: ScanResult = await window.api.scanFlvFiles(
+            loadedInputFolder, loadedMaxIntervalHours, loadedOutputFolder || loadedInputFolder, undefined, loadedInputFolder2 || undefined
+          )
           const hiddenSet = new Set(loadedHiddenKeys)
           const filtered = result.folders.filter((f) => !isHiddenGroup(f, hiddenSet))
           const hidden = result.folders.filter((f) => isHiddenGroup(f, hiddenSet))
@@ -189,40 +223,59 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           setSelectedRowKeys([])
           setSelectedFolder(null)
           const totalFiles = filtered.reduce((s, g) => s + g.fileCount, 0)
-          if (totalFiles > 0) {
-            message.success(`自动扫描完成，找到 ${filtered.length} 组待合并，共 ${totalFiles} 个片段`)
-          }
-        } catch {
-          // ignore
-        } finally {
+          if (totalFiles > 0) message.success(`自动扫描完成，找到 ${filtered.length} 组待合并，共 ${totalFiles} 个片段`)
+        } catch { /* ignore */ } finally {
           setScanning(false)
         }
       }
     })()
   }, [])
 
-  // 监听配置变更（手机端操作后同步）
+  // 手机端/外部改配置后（config:updated 事件已修正频道名）完整同步配置与列表
   useEffect(() => {
     if (!window.api) return
     const unsubscribe = window.api.onConfigUpdated(async () => {
-      console.log('[Home] 收到配置变更通知，重新加载配置')
       try {
-        const config = await window.api!.loadConfig()
-        if (config.hiddenFolderKeys && Array.isArray(config.hiddenFolderKeys)) {
-          setHiddenFolderKeys(config.hiddenFolderKeys)
+        const cfg = await window.api!.loadConfig()
+        setInputFolder(cfg.inputFolder || '')
+        setInputFolder2(cfg.inputFolder2 || '')
+        setOutputFolder(cfg.outputFolder || '')
+        if (cfg.maxIntervalHours !== undefined) setMaxIntervalHours(cfg.maxIntervalHours)
+        if (cfg.concurrency !== undefined) setConcurrency(cfg.concurrency)
+        if (cfg.autoOpenWebsite !== undefined) setAutoOpenWebsite(cfg.autoOpenWebsite)
+        if (cfg.autoOpenFolder !== undefined) setAutoOpenFolder(cfg.autoOpenFolder)
+        if (cfg.pluginLinkage !== undefined) setPluginLinkage(cfg.pluginLinkage)
+        if (cfg.uploadEngine !== undefined) setUploadEngine(cfg.uploadEngine === 'cdp' ? 'cdp' : 'extension')
+        if (cfg.uploadVisibility !== undefined) setUploadVisibility(cfg.uploadVisibility)
+        if (cfg.autoCloseBrowser !== undefined) setAutoCloseBrowser(cfg.autoCloseBrowser)
+        if (cfg.autoCloseApp !== undefined) setAutoCloseApp(cfg.autoCloseApp)
+        if (cfg.runInBackground !== undefined) setRunInBackground(cfg.runInBackground)
+        if (cfg.controlEnabled !== undefined) setControlEnabled(cfg.controlEnabled)
+        if (cfg.controlPort !== undefined) setControlPort(cfg.controlPort)
+        if (cfg.controlPassword !== undefined) setControlPassword(cfg.controlPassword)
+        if (cfg.autoCleanEnabled !== undefined) setAutoCleanEnabled(cfg.autoCleanEnabled)
+        if (cfg.autoCleanDays !== undefined) setAutoCleanDays(cfg.autoCleanDays)
+        if (cfg.autoMergeEnabled !== undefined) setAutoMergeEnabled(cfg.autoMergeEnabled)
+        if (cfg.autoMergeTime) setAutoMergeTime(cfg.autoMergeTime)
+        if (cfg.autoMergeUpload !== undefined) setAutoMergeUpload(cfg.autoMergeUpload)
+        const hKeys = Array.isArray(cfg.hiddenFolderKeys) ? cfg.hiddenFolderKeys : []
+        setHiddenFolderKeys(hKeys)
+        const hSet = new Set(hKeys)
+        if (cfg.inputFolder) {
+          const result = await window.api!.scanFlvFiles(
+            cfg.inputFolder, cfg.maxIntervalHours || 2.5, cfg.outputFolder || undefined, undefined, cfg.inputFolder2 || undefined, false
+          )
+          setFolders(result.folders.filter((f) => !isHiddenGroup(f, hSet)))
+          setHiddenFolders(result.folders.filter((f) => isHiddenGroup(f, hSet)))
         }
       } catch (err) {
-        console.warn('重新加载配置失败:', err)
+        console.warn('同步外部配置变更失败:', err)
       }
     })
     return unsubscribe
   }, [])
 
-  // CDP 投稿日志不再在界面上展示（用户要求去掉日志面板），主进程仍会落盘到 bili-cdp.log
-
-  const genMergeFileName = useCallback((folder: FolderGroup) => {
-    return genSessionBaseName(folder)
-  }, [])
+  const genMergeFileName = useCallback((folder: FolderGroup) => genSessionBaseName(folder), [])
 
   const handleSelectInputFolder = useCallback(async () => {
     if (!window.api) return
@@ -234,19 +287,21 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         setOutputFolder(folder)
         configToSave.outputFolder = folder
       }
-      window.api.saveConfig(configToSave)
-      setFolders([]); setHiddenFolderKeys([]); setHiddenFolders([])
+      await window.api.saveConfig(configToSave)
+      setFolders([]); setHiddenFolders([]) // 保留 hiddenFolderKeys 与磁盘一致，扫描时统一过滤
       setShowHidden(false); setSelectedRowKeys([]); setSelectedFolder(null)
+      folderOpenedRef.current = false
+      websiteOpenedRef.current = false
     } catch (err: any) { message.error(err.message || '选择文件夹失败') }
   }, [outputFolder])
 
   const handleSelectInputFolder2 = useCallback(async () => {
     if (!window.api) return
     try {
-      const folder = await window.api.selectFolder()
+      const folder = await window.api.selectFolder(false)
       setInputFolder2(folder)
-      window.api.saveConfig({ inputFolder2: folder })
-      setFolders([]); setHiddenFolderKeys([]); setHiddenFolders([])
+      await window.api.saveConfig({ inputFolder2: folder })
+      setFolders([]); setHiddenFolders([])
       setShowHidden(false); setSelectedRowKeys([]); setSelectedFolder(null)
     } catch (err: any) { message.error(err.message || '选择文件夹失败') }
   }, [])
@@ -256,15 +311,13 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     try {
       const folder = await window.api.selectOutputFolder()
       setOutputFolder(folder)
-      window.api.saveConfig({ outputFolder: folder })
+      await window.api.saveConfig({ outputFolder: folder })
+      folderOpenedRef.current = false
     } catch (err: any) {
       message.error(err.message || '选择输出文件夹失败')
     }
   }, [])
 
-  // bypassCache=false 供事件驱动刷新使用（走主进程 10 秒扫描缓存，防事件风暴重复全量遍历）；
-  // 手动点「扫描」保持默认 true。注意 onScan 可能被 Button onClick 直接引用而传入事件对象，
-  // 因此只认显式 false，其他一律按 true 处理。
   const handleScan = useCallback(async (bypassCache?: unknown) => {
     if (!window.api) return
     if (!inputFolder) {
@@ -273,50 +326,88 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     }
     setScanning(true)
     try {
-      const result: ScanResult = await window.api.scanFlvFiles(inputFolder, maxIntervalHours, outputFolder || undefined, undefined, inputFolder2 || undefined, bypassCache !== false)
+      const result: ScanResult = await window.api.scanFlvFiles(
+        inputFolder, maxIntervalHours, outputFolder || undefined, undefined, inputFolder2 || undefined, bypassCache !== false
+      )
       const hiddenSet = new Set(hiddenFolderKeys)
-      const filtered = result.folders.filter((f) => !isHiddenGroup(f, hiddenSet))
-      // 保存被排除的完整对象用于显示
-      const hidden = result.folders.filter((f) => isHiddenGroup(f, hiddenSet))
-      setFolders(filtered)
-      setHiddenFolders(hidden)
+      setFolders(result.folders.filter((f) => !isHiddenGroup(f, hiddenSet)))
+      setHiddenFolders(result.folders.filter((f) => isHiddenGroup(f, hiddenSet)))
       setSelectedRowKeys([])
       setSelectedFolder(null)
-      const totalFiles = filtered.reduce((s, g) => s + g.fileCount, 0)
-      message.success(`扫描完成，找到 ${filtered.length} 组待合并，共 ${totalFiles} 个片段`)
+      const visibleGroups = result.folders.filter((f) => !isHiddenGroup(f, hiddenSet))
+      const totalFiles = visibleGroups.reduce((s, g) => s + g.fileCount, 0)
+      message.success(`扫描完成，找到 ${visibleGroups.length} 组待合并，共 ${totalFiles} 个片段`)
     } catch (err: any) {
       message.error(err.message || '扫描失败')
     } finally {
       setScanning(false)
     }
-  }, [inputFolder, hiddenFolderKeys, maxIntervalHours, outputFolder])
+  }, [inputFolder, inputFolder2, hiddenFolderKeys, maxIntervalHours, outputFolder])
+  handleScanRef.current = handleScan
 
-  // 加载已合并文件列表（投稿用）
   const loadMergedFiles = useCallback(async () => {
     if (!window.api) return
     try {
       const list = await window.api.getMergedFiles()
       setMergedFiles(list)
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
   }, [])
 
-  // 监听文件变更（手机端「清理」删除文件后同步刷新桌面端列表）
   useEffect(() => {
     if (!window.api) return
     const unsubscribe = window.api.onFilesChanged(() => {
-      console.log('[Home] 收到文件变更通知，刷新分组和投稿列表')
-      // 主进程在删除/合并/清理时已 clear 扫描缓存，这里走缓存即可（防事件风暴）
-      handleScan(false)
-      loadMergedFiles()
+      void handleScanRef.current(false)
+      void loadMergedFiles()
     })
     return unsubscribe
-  }, [handleScan, loadMergedFiles])
+  }, [loadMergedFiles])
 
-  const handleMerge = useCallback(async () => {
+  // CDP 投稿独立状态跟踪：不弹日志面板、不订阅日志流，仅轮询阶段状态与耗时
+  const runCdpTracked = useCallback(async (paths: string[]): Promise<{ ok: boolean; error?: string }> => {
+    if (!window.api || paths.length === 0) return { ok: true }
+    setCdpRunning(true)
+    setCdpElapsed(0)
+    setCdpStatusText('正在启动 CDP 投稿...')
+    const start = Date.now()
+    if (cdpStatusTimerRef.current) clearInterval(cdpStatusTimerRef.current)
+    cdpStatusTimerRef.current = setInterval(async () => {
+      setCdpElapsed(Math.floor((Date.now() - start) / 1000))
+      try {
+        const st = await window.api!.getBiliStatus()
+        if (st.message) setCdpStatusText(st.message)
+      } catch { /* ignore */ }
+    }, 1000)
+    try {
+      await window.api.uploadMergedFiles(paths)
+      return { ok: true }
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'CDP 投稿未完成' }
+    } finally {
+      if (cdpStatusTimerRef.current) clearInterval(cdpStatusTimerRef.current)
+      cdpStatusTimerRef.current = null
+      setCdpRunning(false)
+      void loadMergedFiles()
+    }
+  }, [loadMergedFiles])
+
+  const handleCancelMerge = useCallback(async () => {
     if (!window.api) return
-    if (selectedRowKeys.length === 0) {
+    try {
+      const r = await window.api.cancelAllMerges()
+      message.info(r.cancelled > 0 ? `已发送取消信号（${r.cancelled} 个 ffmpeg 进程），正在收尾...` : '当前没有可取消的 ffmpeg 进程（投稿任务请在浏览器确认）')
+    } catch (err: any) {
+      message.error(err?.message || '取消失败')
+    }
+  }, [])
+
+  const handleMerge = useCallback(async (overrideKeys?: unknown) => {
+    if (!window.api) return
+    const targetKeys: React.Key[] = Array.isArray(overrideKeys) ? overrideKeys : selectedRowKeys
+    if (isMergingRef.current) {
+      message.warning('已有合并任务正在进行中')
+      return
+    }
+    if (targetKeys.length === 0) {
       message.warning('请至少选择1个文件夹进行合并')
       return
     }
@@ -325,188 +416,210 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       return
     }
 
+    isMergingRef.current = true
     setProcessing(true)
     setProgress(0)
     setElapsedSeconds(0)
     setBatchProgress({})
 
-    // 准备批量合并任务
-    const tasks = selectedRowKeys.map((key) => {
-      const folder = folders.find((f) => f.key === key)
-      if (!folder) throw new Error(`找不到分组: ${key}`)
-
-      const outputFileName = genMergeFileName(folder)
-      const outputPath = outputFolder.replace(/[\\/]$/, '') + '/' + outputFileName + '.mp4'
-      const filePaths = folder.files.map((f) => f.path)
-
-      return {
-        taskId: folder.key,
-        filePaths,
-        outputPath,
-        folderName: folder.folderName
-      }
-    })
-
-    // 启动统一轮询（1秒间隔）：同时更新进度和已用时间
-    timerRef.current = setInterval(async () => {
-      setElapsedSeconds((prev) => prev + 1)
-      try {
-        const progress = await window.api!.getBatchProgress()
-        setBatchProgress(progress)
-        // 计算总体进度
-        const values = Object.values(progress)
-        if (values.length > 0) {
-          const totalProgress = values.reduce((sum, p) => sum + Math.max(0, p), 0) / values.length
-          setProgress(totalProgress)
-        }
-      } catch (err) {
-        console.warn('批量进度轮询失败:', err)
-      }
-    }, 1000)
-
     try {
-      setStatusText(`正在并行合并 ${tasks.length} 个分组（并发数: ${concurrency}）`)
+      // 任务构建放进 try 内：任何异常都由 finally 恢复状态
+      const tasks = targetKeys.map((key) => {
+        const folder = folders.find((f) => f.key === key)
+        if (!folder) throw new Error(`找不到分组（可能已被外部修改，请重新扫描）: ${String(key)}`)
+        const outputFileName = genMergeFileName(folder)
+        const outputPath = outputFolder.replace(/[\\/]$/, '') + '/' + outputFileName + '.mp4'
+        return {
+          taskId: folder.key,
+          filePaths: folder.files.map((f) => f.path),
+          outputPath,
+          folderName: folder.folderName
+        }
+      })
 
-      // 调用批量合并API
-      const results = await window.api.batchMergeVideos(tasks, concurrency)
+      // 重名覆盖提示：合并前检查输出目录已有同名文件
+      const currentFiles = await window.api.getMergedFiles()
+      const existingNames = new Set(currentFiles.map((f) => f.name))
+      const dupTasks = tasks.filter((t) => {
+        const name = t.outputPath.split(/[\\/]/).pop() || ''
+        return existingNames.has(name)
+      })
+      if (dupTasks.length > 0) {
+        const ok = await askConfirm(
+          `有 ${dupTasks.length} 个同名输出文件已存在`,
+          `继续合并将安全替换这 ${dupTasks.length} 个旧文件（不会先删原文件）：${dupTasks.slice(0, 3).map((t) => t.outputPath.split(/[\\/]/).pop()).join('、')}${dupTasks.length > 3 ? ' 等' : ''}。是否继续？`
+        )
+        if (!ok) return
+      }
 
-      // 统计结果
+      timerRef.current = setInterval(async () => {
+        setElapsedSeconds((prev) => prev + 1)
+        try {
+          const p = await window.api!.getBatchProgress()
+          setBatchProgress(p)
+          const values = Object.values(p)
+          if (values.length > 0) {
+            // 失败任务已结束（-1）不拖住总进度：按已结束计入 100，再按任务维度给真实失败结果
+            const totalProgress = values.reduce((sum, v) => sum + (v < 0 ? 100 : v), 0) / values.length
+            setProgress(Math.min(99.9, totalProgress))
+          }
+        } catch { /* 轮询失败忽略 */ }
+      }, 1000)
+
+      setStatusText(`正在并行合并 ${tasks.length} 个分组（并发数: ${Math.min(4, concurrency)}）`)
+      const results = await window.api.batchMergeVideos(tasks, Math.min(4, concurrency))
+
       let successCount = 0
-      let failCount = 0
       const successKeys: string[] = []
+      const failures: MergeFailureItem[] = []
+      let partialCount = 0
 
       for (const result of results) {
         if (result.success) {
           successCount++
           successKeys.push(result.taskId)
-          if (result.warning) {
-            message.warning(result.warning)
-          }
+          if ((result.skippedCount ?? 0) > 0) partialCount++
+          if (result.warning) message.warning(result.warning)
         } else {
-          failCount++
-          message.error(`合并 ${result.folderName} 失败: ${result.error}`)
+          failures.push({
+            key: result.taskId,
+            folderName: result.folderName,
+            error: result.error || '合并失败'
+          })
         }
       }
 
-      // 移除成功的分组
       setFolders((prev) => prev.filter((f) => !successKeys.includes(f.key)))
       setSelectedRowKeys((prev) => prev.filter((k) => !successKeys.includes(k as string)))
-
-      setProgress(100)
+      setProgress(tasks.length ? Math.round((successCount / tasks.length) * 100) : 100)
       setStatusText('')
 
-      // 刷新已合并文件列表（更新投稿角标）
+      const summary: MergeSummary = {
+        successCount,
+        failCount: failures.length,
+        partialCount,
+        totalCount: tasks.length,
+        failures,
+        finishedAt: Date.now()
+      }
+      setLastMergeSummary(summary)
+      try { sessionStorage.setItem(SUMMARY_STORAGE_KEY, JSON.stringify(summary)) } catch { /* ignore */ }
       loadMergedFiles()
 
-      // 合并完成后自动打开输出文件夹和B站投稿页面（仅首次）
-      if (successCount > 0 && window.api && outputFolder) {
+      if (summary.failCount > 0) {
+        message.warning(`合并完成：成功 ${successCount} 组，失败 ${failures.length} 组（下方结果区可查看原因/重试）`)
+      }
+
+      // 合并完成后自动动作（按会话首次或换目录后一次）
+      if (successCount > 0) {
         try {
-          if (autoOpenFolder && !folderOpenedRef.current) {
+          if (autoOpenFolder && !folderOpenedRef.current && outputFolder) {
             await window.api.openDirectory(outputFolder)
             folderOpenedRef.current = true
           }
-          // 根据开关状态和是否已打开过来决定是否打开网站
           if (autoOpenWebsite && !websiteOpenedRef.current) {
             const successTasks = tasks.filter((t) => successKeys.includes(t.taskId))
-
-            // CDP 引擎：不开浏览器，由主进程接管已登录浏览器完成投稿
             if (uploadEngine === 'cdp') {
-              websiteOpenedRef.current = true
               const paths = successTasks.map((t) => t.outputPath)
-              if (paths.length > 0) {
-                message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
-                try {
-                  const r = await window.api.biliUploadByCdp(paths)
-                  message.success(`CDP 投稿完成：成功 ${r.succeeded}/${r.total}`)
-                  // 显式退出进程（避免 runInBackground 下 window.close() 只隐藏到托盘）
-                  if (autoCloseApp) await window.api.forceQuit()
-                } catch (err: any) {
-                  message.error(`CDP 投稿失败：${err?.message || '未知错误'}（详见控制台日志）`)
-                }
+              // 立即结束“合并中”展示，切换为独立 CDP 投稿状态条
+              clearMergeTimer()
+              setProcessing(false)
+              setStatusText('')
+              message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
+              const cdpRes = await runCdpTracked(paths)
+              if (cdpRes.ok) {
+                websiteOpenedRef.current = true
+                message.success(`CDP 投稿完成（${paths.length} 个文件已提交）`)
+                if (autoCloseApp) await window.api.forceQuit()
+              } else {
+                message.error(`CDP 投稿失败：${cdpRes.error || '未知错误'}（不会自动关闭 App）`)
               }
             } else {
-            // 如果开启了插件联动，整批注册文件（共享同一个一次性批次完成令牌）并传递 URL
-            let fileUrls: string[] = []
-            if (pluginLinkage) {
-              fileUrls = await window.api.registerFilesForServe(successTasks.map((t) => t.outputPath))
-            }
-            // 打开B站投稿页面，带文件 URL 参数（仅插件联动时）
-            let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
-            if (fileUrls.length > 0) {
-              bilibiliUrl += '?autoFiles=' + fileUrls.map(u => encodeURIComponent(u)).join(',')
-            }
+              let fileUrls: string[] = []
+              if (pluginLinkage) {
+                fileUrls = await window.api.registerFilesForServe(successTasks.map((t) => t.outputPath))
+              }
+              let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
+              if (fileUrls.length > 0) {
+                bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
+              }
 
-            // 插件联动且开启最小化设置时，先记住当前前台窗口
-            let prevHwnd = 0
-            if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
-              prevHwnd = await window.api.getForegroundWindow()
-            }
+              let prevHwnd = 0
+              if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
+                prevHwnd = await window.api.getForegroundWindow()
+              }
 
-            await window.api.openExternal(bilibiliUrl)
-            websiteOpenedRef.current = true
+              await window.api.openExternal(bilibiliUrl)
+              websiteOpenedRef.current = true
+              if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
+                window.api.minimizeBrowser(prevHwnd)
+              }
 
-            // 插件联动且开启最小化设置时，仅当浏览器抢了焦点才最小化它
-            if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
-              window.api.minimizeBrowser(prevHwnd)
-            }
-
-            // 插件联动开启时，轮询等待插件完成投稿，然后根据设置关闭
-            if (pluginLinkage && fileUrls.length > 0) {
-              let pollCount = 0
-              const maxPoll = 600 // 最多等10分钟
-              // 清理之前的插件轮询定时器（如果有）
-              if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-              pluginPollTimerRef.current = setInterval(async () => {
-                pollCount++
-                try {
-                  const done = await window.api.checkUploadDone()
-                  if (done) {
+              if (pluginLinkage && fileUrls.length > 0) {
+                let pollCount = 0
+                const maxPoll = 600 // 10 分钟（与 fileServer 10 分钟超时对齐）
+                if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
+                pluginPollTimerRef.current = setInterval(async () => {
+                  pollCount++
+                  try {
+                    const done = await window.api!.checkUploadDone()
+                    if (done) {
+                      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
+                      pluginPollTimerRef.current = null
+                      if (autoCloseApp) {
+                        await window.api!.forceQuit()
+                      }
+                    }
+                  } catch { /* ignore */ }
+                  if (pollCount >= maxPoll) {
                     if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
                     pluginPollTimerRef.current = null
-                    console.log('[App] 插件投稿完成')
-                    // 根据设置决定是否退出 App（走 forceQuit 真正退出，而非 runInBackground 下仅隐藏）
-                    if (autoCloseApp) {
-                      console.log('[App] 自动退出 App')
-                      await window.api.forceQuit()
-                    } else {
-                      console.log('[App] 不自动关闭 App')
-                    }
+                    message.info('等待插件完成信号超时（10 分钟），已停止自动关闭检测，请手动确认投稿状态')
                   }
-                } catch {
-                  // ignore
-                }
-                if (pollCount >= maxPoll) {
-                  if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-                  pluginPollTimerRef.current = null
-                  message.info('等待插件完成信号超时（10 分钟），已停止自动关闭检测，请手动确认投稿状态')
-                }
-              }, 1000)
+                }, 1000)
+              }
             }
-            } // end of extension engine branch
           }
         } catch (err: any) {
           message.error(`自动打开投稿/上传失败：${err?.message || '未知错误'}`)
         }
       }
 
-      if (failCount > 0) {
-        message.warning(`合并完成：成功 ${successCount} 组，失败 ${failCount} 组`)
-      } else {
-        message.success(`合并完成！共处理 ${successCount} 组`)
+      if (failures.length === 0) {
+        message.success(`合并完成！共处理 ${successCount} 组${partialCount ? `（其中 ${partialCount} 组有跳过分段，见提示）` : ''}`)
       }
     } catch (err: any) {
-      message.error(`批量合并失败: ${err.message}`)
+      message.error(`批量合并失败: ${err?.message || '未知错误'}`)
     } finally {
-      // 只停合并进度计时器；pluginPollTimerRef 是异步投稿完成轮询，必须保留到投稿完成/超时自行结束
-      if (timerRef.current) clearInterval(timerRef.current)
+      clearMergeTimer()
+      isMergingRef.current = false
       setProcessing(false)
     }
-  }, [selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles, uploadEngine, autoCloseApp, autoOpenWebsite, autoOpenFolder, pluginLinkage, autoCloseBrowser])
+  }, [selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles, uploadEngine, autoCloseApp, autoOpenWebsite, autoOpenFolder, pluginLinkage, autoCloseBrowser, clearMergeTimer, runCdpTracked])
 
-  const handleOpenDirectory = useCallback(async () => {
-    if (!window.api) return
-    if (!inputFolder) {
-      message.warning('请先选择文件夹')
+
+  const handleRetryFailed = useCallback(() => {
+    if (!lastMergeSummary || lastMergeSummary.failures.length === 0) return
+    const keys = lastMergeSummary.failures.map((f) => f.key).filter((k) => folders.some((f) => f.key === k))
+    if (keys.length === 0) {
+      message.warning('失败分组已不在当前列表中，请先点击「扫描视频」刷新后再重试')
+      return
+    }
+    void handleMerge(keys)
+  }, [lastMergeSummary, folders, handleMerge])
+
+  const handleCopyFailureReasons = useCallback(() => {
+    if (!lastMergeSummary) return
+    const text = lastMergeSummary.failures.map((f) => `${f.folderName}\n  ${f.error}`).join('\n')
+    navigator.clipboard.writeText(text || '本轮没有失败项').then(
+      () => message.success('已复制失败原因到剪贴板'),
+      () => message.error('复制失败（剪贴板权限不可用）')
+    )
+  }, [lastMergeSummary])
+
+  const handleOpenInputDirectory = useCallback(async () => {
+    if (!window.api || !inputFolder) {
+      message.warning('请先选择输入目录')
       return
     }
     try {
@@ -516,40 +629,51 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     }
   }, [inputFolder])
 
-  // 排除选中的分组（移到隐藏列表）
+  const handleOpenOutputDirectory = useCallback(async () => {
+    if (!window.api || !outputFolder) {
+      message.warning('请先选择输出目录')
+      return
+    }
+    try {
+      await window.api.openDirectory(outputFolder)
+    } catch (err: any) {
+      message.error(err.message || '打开目录失败')
+    }
+  }, [outputFolder])
+
   const handleHideSelected = useCallback(() => {
     if (selectedRowKeys.length === 0) {
       message.warning('请先选择要排除的分组')
       return
     }
     const toHide = folders.filter((f) => selectedRowKeys.includes(f.key))
-    const newKeys = [...hiddenFolderKeys, ...toHide.map((f) => f.key)]
+    const newKeys = Array.from(new Set([...hiddenFolderKeys, ...toHide.map((f) => f.key)]))
     setHiddenFolderKeys(newKeys)
-    setHiddenFolders((prev) => [...prev, ...toHide])
+    setHiddenFolders((prev) => {
+      const exist = new Set(prev.map((p) => p.key))
+      return [...prev, ...toHide.filter((t) => !exist.has(t.key))]
+    })
     setFolders((prev) => prev.filter((f) => !selectedRowKeys.includes(f.key)))
     setSelectedRowKeys([])
     setSelectedFolder(null)
     if (window.api) window.api.saveConfig({ hiddenFolderKeys: newKeys })
     message.success(`已排除 ${toHide.length} 个分组`)
-  }, [selectedRowKeys, folders])
+  }, [selectedRowKeys, folders, hiddenFolderKeys])
 
-  // 恢复单个隐藏分组
   const handleRestoreOne = useCallback((key: string) => {
     const folder = hiddenFolders.find((f) => f.key === key)
     if (!folder) return
-    // 同时移除新 key 和旧 key（日期_标题），兼容升级前的排除记录
-    const legacyKey = key.replace(/_\d{6}$/, '')
-    const newKeys = hiddenFolderKeys.filter((k) => k !== key && k !== legacyKey)
+    // 若存在旧宽 key 只解除目标场次，保留同日其他场次排除
+    const newKeys = computeHiddenKeysAfterRestore(hiddenFolderKeys, key, hiddenFolders)
     setHiddenFolderKeys(newKeys)
     setHiddenFolders((prev) => prev.filter((f) => f.key !== key))
-    setFolders((prev) => [...prev, folder])
+    setFolders((prev) => (prev.some((f) => f.key === folder.key) ? prev : [...prev, folder]))
     if (window.api) window.api.saveConfig({ hiddenFolderKeys: newKeys })
     message.success(`已恢复：${folder.folderName}`)
   }, [hiddenFolders, hiddenFolderKeys])
 
-  // 恢复所有隐藏分组
   const handleRestoreAll = useCallback(() => {
-    setFolders((prev) => [...prev, ...hiddenFolders])
+    setFolders((prev) => [...prev, ...hiddenFolders.filter((h) => !prev.some((p) => p.key === h.key))])
     setHiddenFolderKeys([])
     setHiddenFolders([])
     setShowHidden(false)
@@ -557,36 +681,32 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     message.success(`已恢复全部 ${hiddenFolders.length} 个分组`)
   }, [hiddenFolders])
 
-  const handleRowClick = (record: FolderGroup) => {
+  const handleRowClick = useCallback((record: FolderGroup) => {
     setSelectedFolder(record)
-  }
-
-  // 仅在页面组件卸载时清理所有定时器（不能在 handleMerge 结束时就清投稿完成轮询）
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current)
-      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-      if (uploadPollRef.current) clearInterval(uploadPollRef.current)
-    }
   }, [])
+
+  const handleDeleteUploadFile = useCallback(async (path: string) => {
+    if (!window.api) return
+    try {
+      const r = await window.api.deleteFiles([path])
+      if (r.failed.length > 0) message.warning('文件移至回收站失败，可能正在被占用')
+      else message.success('已移至回收站')
+      await loadMergedFiles()
+    } catch (err: any) {
+      message.error(err?.message || '删除失败')
+    }
+  }, [loadMergedFiles])
 
   // 投稿上传处理
   const handleUpload = useCallback(async (selectedPaths: string[]) => {
-    if (!window.api) return
+    if (!window.api || selectedPaths.length === 0) return
 
-    // CDP 引擎：不弹旧的「投稿进度」浮层。
-    // 那个浮层是给旧扩展方案用的，文案写着「B站插件正在投稿 / 请勿关闭B站投稿页面」——
-    // CDP 方案既不是插件投稿，也允许最小化/黑屏，弹出来只会误导。
-    // 界面上不再展示日志面板（用户要求），结果靠顶部提示 + 落盘日志。
     if (uploadEngine === 'cdp') {
       setShowUploadModal(false)
       message.info(`开始 CDP 投稿（${selectedPaths.length} 个视频），可最小化窗口或黑屏`)
-      try {
-        await window.api.uploadMergedFiles(selectedPaths)
-        message.success('CDP 投稿已结束')
-      } catch (err: any) {
-        message.error(`投稿失败：${err?.message || '未知错误'}`)
-      }
+      const r = await runCdpTracked(selectedPaths)
+      if (r.ok) message.success('CDP 投稿已完成')
+      else message.error(`CDP 投稿失败：${r.error || '未知错误'}`)
       return
     }
 
@@ -594,13 +714,12 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     setUploadElapsed(0)
     setUploadDone(false)
     try {
-      // 提取文件名用于展示
-      const names = selectedPaths.map(p => p.replace(/.*[/\\]/, ''))
+      const names = selectedPaths.map((p) => p.replace(/.*[/\\]/, ''))
       setUploadingFileNames(names)
       await window.api.uploadMergedFiles(selectedPaths)
-      // 不关闭弹窗，开始轮询等待插件完成
       const startTime = Date.now()
       let pollCount = 0
+      if (uploadPollRef.current) clearInterval(uploadPollRef.current)
       uploadPollRef.current = setInterval(async () => {
         pollCount++
         setUploadElapsed(Math.floor((Date.now() - startTime) / 1000))
@@ -608,24 +727,37 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           const done = await window.api!.checkUploadDone()
           if (done) {
             if (uploadPollRef.current) clearInterval(uploadPollRef.current)
+            uploadPollRef.current = null
             setUploadDone(true)
-            // 刷新列表
             const list = await window.api!.getMergedFiles()
             setMergedFiles(list)
             setUploadSelectedKeys([])
           }
-        } catch {
-          // ignore
-        }
-        if (pollCount >= 600) {  // 10分钟超时
+        } catch { /* ignore */ }
+        if (pollCount >= 600) {
+          // 超时解锁弹窗（不卡在不可关闭的 uploading 状态）
           if (uploadPollRef.current) clearInterval(uploadPollRef.current)
+          uploadPollRef.current = null
+          setUploading(false)
+          message.warning('等待插件完成信号超时（10 分钟），已结束本地等待，请手动确认投稿页面结果')
+          loadMergedFiles()
         }
       }, 1000)
     } catch (err: any) {
       message.error(err.message || '投稿失败')
       setUploading(false)
     }
-  }, [uploadEngine])
+  }, [uploadEngine, runCdpTracked, loadMergedFiles])
+
+  const handleSelectAllKeys = useCallback((keys: React.Key[]) => setSelectedRowKeys(keys), [])
+  const handleClearSelection = useCallback(() => setSelectedRowKeys([]), [])
+  const handleToggleHidden = useCallback(() => setShowHidden((v) => !v), [])
+  const handleOpenCleanup = useCallback(() => setCleanupOpen(true), [])
+  const handleClickMerge = useCallback(() => { void handleMerge() }, [handleMerge])
+  const handleOpenUploadModal = useCallback(() => {
+    void loadMergedFiles()
+    setShowUploadModal(true)
+  }, [loadMergedFiles])
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -647,24 +779,22 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         <Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
           <MergeCellsOutlined style={{ fontSize: 22, color: 'var(--color-primary)' }} /> 视频自动合并工具
         </Title>
-        <Tag color="green" style={{ marginLeft: 16 }}>FFmpeg 就绪</Tag>
+        <Tag
+          color={ffmpegReady === null ? 'processing' : ffmpegReady ? 'green' : 'red'}
+          style={{ marginLeft: 16, cursor: ffmpegReady === false ? 'pointer' : 'default' }}
+          onClick={() => { if (ffmpegReady === false) void refreshFfmpegStatus() }}
+          title={ffmpegReady === false ? 'FFmpeg 不可用，点击重新检测' : '真实探测 ffmpeg 可执行文件状态'}
+        >
+          {ffmpegReady === null ? 'FFmpeg 检测中' : ffmpegReady ? 'FFmpeg 就绪' : 'FFmpeg 不可用'}
+        </Tag>
         <div style={{ flex: 1 }} />
         <Space size={8}>
-          <Button
-            icon={<UploadOutlined />}
-            onClick={() => {
-              loadMergedFiles()
-              setShowUploadModal(true)
-            }}
-            title="待投稿文件"
-          >
-            投稿
-          </Button>
-          <Button
-            icon={<SettingOutlined />}
-            onClick={() => setShowSettings(true)}
-            title="设置"
-          />
+          <Badge count={mergedFiles.length} size="small">
+            <Button icon={<UploadOutlined />} onClick={handleOpenUploadModal} title="待投稿文件">
+              投稿
+            </Button>
+          </Badge>
+          <Button icon={<SettingOutlined />} onClick={() => setShowSettings(true)} title="设置" />
           <Button
             icon={darkMode ? <BulbFilled style={{ color: '#faad14' }} /> : <BulbOutlined />}
             onClick={() => onToggleDarkMode(!darkMode)}
@@ -679,78 +809,124 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         <FolderToolbar
           inputFolder={inputFolder}
           outputFolder={outputFolder}
+          inputFolder2={inputFolder2}
           scanning={scanning}
+          hiddenFolderCount={hiddenFolders.length}
+          showHidden={showHidden}
           onSelectInput={handleSelectInputFolder}
           onSelectOutput={handleSelectOutputFolder}
           onScan={handleScan}
+          onOpenInput={handleOpenInputDirectory}
+          onOpenOutput={handleOpenOutputDirectory}
+          onToggleHidden={handleToggleHidden}
         />
 
-        {folders.length > 0 && (
+        {cdpRunning && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message={`CDP 投稿进行中（已用时 ${formatTime(cdpElapsed)}）`}
+            description={`${cdpStatusText || '正在处理投稿任务'} · 可最小化或黑屏运行，请勿关闭投稿标签页`}
+          />
+        )}
+
+        {lastMergeSummary && !processing && (
+          <Card
+            size="small"
+            style={{ marginBottom: 16, borderRadius: 10 }}
+            title={`上轮合并结果：成功 ${lastMergeSummary.successCount} / ${lastMergeSummary.totalCount} 组${lastMergeSummary.failCount ? ` · 失败 ${lastMergeSummary.failCount}` : ''}${lastMergeSummary.partialCount ? ` · ${lastMergeSummary.partialCount} 组有分段跳过` : ''}`}
+            extra={
+              <Space>
+                {lastMergeSummary.failures.length > 0 && (
+                  <>
+                    <Button size="small" icon={<CopyOutlined />} onClick={handleCopyFailureReasons}>复制失败原因</Button>
+                    <Button size="small" type="primary" icon={<RedoOutlined />} onClick={handleRetryFailed}>重试失败项</Button>
+                  </>
+                )}
+                <Button size="small" type="link" onClick={() => {
+                  setLastMergeSummary(null)
+                  try { sessionStorage.removeItem(SUMMARY_STORAGE_KEY) } catch { /* ignore */ }
+                }}>关闭</Button>
+              </Space>
+            }
+          >
+            {lastMergeSummary.failures.length > 0 ? (
+              <div style={{ maxHeight: 120, overflowY: 'auto', fontSize: 12 }}>
+                {lastMergeSummary.failures.map((f) => (
+                  <div key={f.key} style={{ marginBottom: 4 }}>
+                    <Text type="danger">{f.folderName}</Text>：<Text type="secondary">{f.error}</Text>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Text type="secondary" style={{ fontSize: 12 }}>本轮全部任务均已进入合并收尾流程。</Text>
+            )}
+          </Card>
+        )}
+
+        {folders.length > 0 ? (
           <>
             <MergeTable
               folders={folders}
               selectedRowKeys={selectedRowKeys}
-              onSelectAll={() => setSelectedRowKeys(folders.map((f) => f.key))}
-              onClearSelection={() => setSelectedRowKeys([])}
+              selectedFolderKey={selectedFolder?.key || null}
+              onSelectAll={handleSelectAllKeys}
+              onClearSelection={handleClearSelection}
               onHideSelected={handleHideSelected}
               hiddenFolderCount={hiddenFolders.length}
               showHidden={showHidden}
-              onToggleHidden={() => setShowHidden(!showHidden)}
+              onToggleHidden={handleToggleHidden}
               onRowClick={handleRowClick}
               onSelectionChange={setSelectedRowKeys}
               genMergeFileName={genMergeFileName}
             />
-
             <SubFileList selectedFolder={selectedFolder} />
-
-            {/* 已排除分组面板 */}
-            {showHidden && hiddenFolders.length > 0 && (
-              <HiddenFoldersPanel
-                hiddenFolders={hiddenFolders}
-                onRestoreOne={handleRestoreOne}
-                onRestoreAll={handleRestoreAll}
-              />
-            )}
-
-            <MergeActionBar
-              processing={processing}
-              progress={progress}
-              statusText={statusText}
-              elapsedSeconds={elapsedSeconds}
-              batchProgress={batchProgress}
-              folders={folders}
-              selectedRowKeys={selectedRowKeys}
-              onMerge={handleMerge}
-              onOpenDirectory={handleOpenDirectory}
-              onOpenCleanup={() => setCleanupOpen(true)}
-            />
           </>
+        ) : (
+          !scanning && !processing && (
+            <Card size="small" style={{ marginBottom: 16 }}>
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  <span style={{ color: 'var(--color-text-secondary)' }}>
+                    {inputFolder
+                      ? (hiddenFolders.length > 0 && folders.length === 0
+                          ? `当前分组均已排除（有 ${hiddenFolders.length} 个已排除分组可点击下方恢复），或未发现新视频`
+                          : '未发现待合并的视频分组，请检查目录或调整设置')
+                      : '请选择视频文件所在目录，点击扫描开始'}
+                  </span>
+                }
+              />
+            </Card>
+          )
         )}
 
-        {folders.length === 0 && !scanning && !processing && (
-          <Card size="small" style={{ marginTop: 16 }}>
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                <span style={{ color: 'var(--color-text-secondary)' }}>
-                  {inputFolder ? '未发现待合并的视频分组，请检查目录或调整设置' : '请选择视频文件所在目录，点击扫描开始'}
-                </span>
-              }
-            />
-          </Card>
+        {/* 已排除面板与常驻操作栏移出 folders.length>0 条件：空列表/全部排除时也能恢复、清理和打开目录 */}
+        {showHidden && hiddenFolders.length > 0 && (
+          <HiddenFoldersPanel
+            hiddenFolders={hiddenFolders}
+            onRestoreOne={handleRestoreOne}
+            onRestoreAll={handleRestoreAll}
+          />
         )}
 
-        {processing && !folders.length && (
-          <Card size="small">
-            <Space direction="vertical" size="small" style={{ width: '100%' }}>
-              <Text>{statusText || `正在合并... ${formatPercent(progress)}%  已用时 ${formatTime(elapsedSeconds)}`}</Text>
-              <Progress percent={parseFloat(progress.toFixed(1))} status="active" format={() => `${formatPercent(progress)}%`} />
-            </Space>
-          </Card>
-        )}
+        <MergeActionBar
+          processing={processing}
+          progress={progress}
+          statusText={statusText}
+          elapsedSeconds={elapsedSeconds}
+          batchProgress={batchProgress}
+          folders={folders}
+          selectedRowKeys={selectedRowKeys}
+          onMerge={handleClickMerge}
+          onCancelMerge={handleCancelMerge}
+          onOpenDirectory={handleOpenInputDirectory}
+          onOpenOutputDirectory={handleOpenOutputDirectory}
+          onOpenCleanup={handleOpenCleanup}
+        />
       </Content>
 
-      {/* 设置面板 */}
       <SettingsDrawer
         visible={showSettings}
         onClose={() => setShowSettings(false)}
@@ -775,7 +951,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           uploadEngine,
           uploadVisibility
         }}
-        onSave={(newConfig) => {
+        onSave={async (newConfig) => {
           if (newConfig.maxIntervalHours !== undefined) setMaxIntervalHours(newConfig.maxIntervalHours)
           if (newConfig.concurrency !== undefined) setConcurrency(newConfig.concurrency)
           if (newConfig.autoOpenFolder !== undefined) setAutoOpenFolder(newConfig.autoOpenFolder)
@@ -795,27 +971,20 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.autoMergeUpload !== undefined) setAutoMergeUpload(newConfig.autoMergeUpload)
           if (newConfig.uploadEngine !== undefined) setUploadEngine(newConfig.uploadEngine === 'cdp' ? 'cdp' : 'extension')
           if (newConfig.uploadVisibility !== undefined) setUploadVisibility(newConfig.uploadVisibility)
-          if (window.api) {
-            window.api.saveConfig(newConfig)
-            // 刷新控制地址
-            window.api.getControlUrl().then((url) => setControlUrl(url)).catch(() => {})
-          }
+          if (window.api) await window.api.saveConfig(newConfig)
         }}
         darkMode={darkMode}
       />
 
-      {/* 清理文件面板（所有原文件 + 已合并文件，一键删除） */}
       <FileCleanupModal
         open={cleanupOpen}
         onClose={() => setCleanupOpen(false)}
         onDeleted={() => {
-          // 删除后刷新分组列表和投稿列表（主进程已失效缓存，走缓存路径即可）
-          handleScan(false)
-          loadMergedFiles()
+          void handleScanRef.current(false)
+          void loadMergedFiles()
         }}
       />
 
-      {/* 投稿弹窗 */}
       <UploadModal
         visible={showUploadModal}
         mergedFiles={mergedFiles}
@@ -829,13 +998,12 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           setUploading(false)
           setUploadDone(false)
           if (uploadPollRef.current) clearInterval(uploadPollRef.current)
+          uploadPollRef.current = null
         }}
         onSelectChange={setUploadSelectedKeys}
         onUpload={handleUpload}
+        onDeleteFile={handleDeleteUploadFile}
       />
-
-      {/* CDP 投稿日志面板已按用户要求移除（2026-12-05）：
-          投稿过程不再在界面上刷日志，落盘日志仍在 %APPDATA%/video-merger/bili-cdp.log */}
     </Layout>
   )
 }

@@ -1604,6 +1604,7 @@ async function doMergeByKey(key) {
   var g = null;
   for (var i = 0; i < groups.length; i++) { if (groups[i].key === key) { g = groups[i]; break; } }
   if (!g) return;
+  if (!confirm('确定立即合并「' + (g.folderName || g.title || '该分组') + '」？共 ' + g.fileCount + ' 个片段，合并期间请保持连接')) return;
   toast('开始合并: ' + g.folderName);
   try {
     const data = await api('POST', '/api/merge', { groupKey: g.key });

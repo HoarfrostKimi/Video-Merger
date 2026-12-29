@@ -805,6 +805,8 @@ ipcMain.handle('theme:set', async (_event, darkMode: boolean) => {
 // 22. 获取已合并文件列表（投稿页使用，扫描输出文件夹）
 ipcMain.handle('mergedFiles:get', async () => {
   const config = loadConfig()
+  // 用户显式拉取投稿列表时绕过 12 秒缓存，立即看到刚合并/删除后的文件
+  mergedFiles.invalidateCache()
   const files = await mergedFiles.scanFolderAsync(config.outputFolder || '')
   return { success: true, data: files }
 })
