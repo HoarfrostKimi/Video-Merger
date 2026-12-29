@@ -24,6 +24,16 @@ files:
   - '!bilibili-extension/**'
   - '!*.crx'
   - '!*.pem'
+  # 运行时只需要 out/main、out/preload、out/renderer；防止 tsc -b 残留或杂项进安装包
+  - '!out/src/**'
+  - '!out/tsc-web/**'
+  - '!out/*.js'
+  - '!out/*.d.ts'
+  - '!out/*.png'
+  - '!out/*.tsbuildinfo'
+  - '!docs/**'
+  - '!build.bat'
+  - '!build.sh'
 asarUnpack:
   - resources/**
   - node_modules/@ffmpeg-installer/**

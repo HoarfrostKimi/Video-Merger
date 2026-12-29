@@ -386,7 +386,7 @@ export class Driver {
   /**
    * 往封面某个比例面板传一张图。
    *
-   * 实测结构（scripts/probe-cover-layout.ts dump）：
+   * 实测结构（2026-12-05 临时探针 dump，探针脚本已归档清理）：
    *   - 两个比例是**两块独立画布** div.active / div.inactive（.editor_4_3 / .editor_16_9），
    *     不是可切换的标签页；
    *   - 全弹窗**只有一个**「上传封面」入口（.cover-upload），图片只进当前 active 的那块画布。
@@ -470,7 +470,7 @@ export class Driver {
    * 与 setVideoViaFileChooser 的区别：那个点的是页面上唯一的「上传视频」大区域
    * （只有 0 卡片时才存在）；4:3 稿件已有卡片后，上传区可能被隐藏，
    * 分P 的正确入口是任务列表右上角的「添加视频」——它同样直接弹 file chooser，
-   * 塞完文件卡片数 +1（2026-12-05 scripts/probe-add-video.ts 实测）。
+   * 塞完文件卡片数 +1（2026-12-05 实测结论）。
    */
   async setFileViaAddVideo(files: string[]): Promise<void> {
     // 「添加视频」会重渲染整个任务列表，弹出来的临时 input 节点可能在
@@ -525,7 +525,7 @@ export class Driver {
   async setFileToInput(files: string[], picker: 'video' | 'cover', index = 0): Promise<void> {
     if (picker === 'video') {
       // ===================== 视频只走 file chooser，绝不伪造事件 =====================
-      // 2026-12-05 受控实验（scripts/probe-dispatch-count.ts，同一个 50KB 测试视频，读 `.task` 卡片数）：
+      // 2026-12-05 受控实验（同一个 50KB 测试视频，读 `.task` 卡片数）：
       //   真 file chooser（浏览器派发 isTrusted 的 change） → 1 张卡片 ✅
       //   伪造 change ×1                                  → 2 张卡片
       //   伪造 input + change                             → 0 张（上传根本不启动）
@@ -635,7 +635,7 @@ export class Driver {
     // 已**彻底删除** —— 它给封面步骤埋了一颗地雷：
     //   封面上传时主视频 input 里还留着刚才那个视频的文件，补派发 change 会把**同一个视频
     //   再入队一次**。每注入一张封面就多一张同名卡片，2 张封面 → 3 张卡片。
-    // （2026-12-05 13:40 实验脚本 scripts/probe-cover-cards.ts 实测：
+    // （2026-12-05 13:40 实验实测：
     //   上传后 1 张 → 注入封面 1 后 2 张 → 注入封面 2 后 3 张，卡片名全是视频文件名。
     //   这就是「一个视频变 3 个重复视频」的真正原因，跟草稿恢复、分P 都没有关系。）
     // 封面自己的 input 不需要这段兜底：上面 Runtime.callFunctionOn 已经带着 userGesture

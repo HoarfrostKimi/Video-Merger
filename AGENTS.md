@@ -1,0 +1,116 @@
+# AGENTS.md — 给 AI 与维护者的项目指南
+
+本文档是本仓库**维护规则的权威说明**（与代码同步维护）。改代码前先看这里的「质量门禁」「本机环境坑」和「安全红线」。
+
+## 1. 项目是什么
+
+Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
+把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎）。
+
+配套一个 Chrome MV3 扩展 `bilibili-extension/`（用户在浏览器里以「加载已解压扩展」方式加载该目录，**扩展目录刻意不打进安装包**）。
+
+## 2. 目录结构与职责地图
+
+```text
+src/
+├── main/                        # 主进程
+│   ├── index.ts                 # 入口：单实例锁、窗口/托盘、IPC 注册、自动清理/自动合并调度
+│   ├── config.ts                # config.json 读写、原子写入、损坏备份保护、目录级 watch
+│   ├── configUtils.ts           # 配置脱敏（密码 ***）、HTTP 允许修改的 7 键白名单、数值范围清洗
+│   ├── authUtils.ts             # scrypt 密码哈希、timingSafeEqual、内存 SessionStore、Cookie 解析
+│   ├── scan.ts / scanUtils.ts   # 双目录扫描合并、文件名解析、分组/录制中过滤、完整合并判定
+│   ├── ffmpeg.ts                # FFmpeg 合并/转码、进度行缓冲、磁盘预留、原子替换回滚、任务取消
+│   ├── cleanup.ts               # 自动清理（仅显式开启才执行，移回收站，TOCTOU 复查）
+│   ├── mergedFiles.ts           # 已合并文件扫描与缓存（支持递归）
+│   ├── mergeState.ts            # 合并中锁与状态
+│   ├── fileServer.ts            # 给扩展供文件的本地 HTTP：随机 fileId/下载 token/一次性 doneToken
+│   ├── controlServer.ts         # 手机控制面板 HTTP（内嵌移动端 HTML/JS）、会话鉴权、视频流鉴权
+│   ├── pathUtils.ts / httpUtils.ts # 路径越界/文件名/HTTP 协议校验纯函数
+│   └── biliUploader/            # CDP 投稿引擎（主进程直连 Chrome/Edge CDP）
+│       ├── index.ts             # 投稿入口编排、登录等待、完成回调、日志落盘
+│       ├── browser.ts           # 浏览器探测/启动/接管、开新页与旧页按状态回收、启动参数校验
+│       ├── browserState.ts      # 仅对自有 bili-profile 的 Local State 原子开启 background_mode
+│       ├── cdp.ts               # WebSocket CDP 连接、回环 URL 白名单、超时 terminate
+│       ├── driver.ts            # 隔离世界探针注入、真 file chooser 视频注入、封面双比例槽位
+│       ├── uploader.ts          # BiliUploader 批量/单视频步骤、终检、提交正信号、标题解析
+│       ├── pageAgent.ts         # 通过 ?raw 原样导入探针字符串
+│       ├── pageAgentSource.js   # 页面内同步探针（必须纯同步：禁止 setTimeout/Promise/await）
+│       └── frame.ts             # FFmpeg 截帧（4:3 / 16:9）
+├── preload/index.ts             # contextBridge 仅暴露受控 window.api（无 electronAPI，不透传事件对象）
+├── shared/                      # 主进程与渲染进程共享纯逻辑（配置范围 configRules、命名 naming、筛选 groupFilter）
+└── renderer/src/                # React UI（pages/Home.tsx、SettingsDrawer.tsx；components/ 下各面板）
+
+bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
+├── src/content/                 # 源码（模块化 ES module）
+│   ├── core/                    # find/wait/storage/download/errorReport/title/autoFilesGuard/webcodecsFrame/mp4
+│   ├── steps/                   # upload/form/cover/submit/safety
+│   ├── ui/panel.js              # 注入面板（拖拽/最小化/停止后续任务/设置项/复制错误包）
+│   ├── flow.js                  # uploadAndSubmit / batchUpload 编排（防串稿中止、草稿模式、惰性流水线）
+│   └── index.js                 # 入口：面板注入、URL autoFiles 校验、逐文件下载-上传与完成信号
+├── dist/content.js              # esbuild 产物（被 git 跟踪！改 src 后必须重建）
+├── manifest.json / content.css / popup.html / popup.js
+└── esbuild.config.mjs           # 导出 buildOptions（与一致性检查脚本共用同一份配置）
+
+tests/                           # Vitest 测试（35 个测试文件，直接测真实模块与实例行为）
+scripts/check-extension-dist.mjs # 校验扩展 dist/content.js 与源码一致（接在 npm test 里）
+electron-builder.yml             # 唯一的 electron-builder 配置（NSIS 打包；旧的 .pack.yml 已删除）
+build.bat / build.sh             # 一键打包脚本（动态读 package.json version；build.bat 为 UTF-8 BOM）
+```
+
+**历史遗留说明**：`scripts/` 下曾经的 32 个 `probe-*.ts` / `verify-*.ts` 是 2026-12-05 对真实浏览器的一次性 CDP 调试脚本（部分会直接操作真实投稿页），已于本次整理删除（可在 git 历史中查），日常验证一律走 `tests/` 下的 Vitest 用例。`产品需求文档.md` / `功能规格文档.md` / `deliverables/` / `docs/backend-review` 等过时文档也已清理，不要再把旧规格当依据，**以代码与本文档为准**。
+
+## 3. 质量门禁与常用命令
+
+```bash
+npm run dev            # 开发模式（electron-vite，HMR）
+npm test               # = npm run test:unit && node scripts/check-extension-dist.mjs（单测 + 扩展 dist 一致性）
+npm run test:unit      # 只跑 Vitest（vitest run）
+npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
+npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
+npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
+npm run check:extension # 只检查扩展 dist/content.js 是否与源码构建一致
+npm run dist           # 打 NSIS 安装包 dist/video-merger-<version>-setup.exe
+```
+
+提交前必须全部通过：`npm test`、`npm run typecheck`、`npm run build`（改动扩展时扩展 `dist` 检查已含在 `npm test`）。
+
+### 测试写作原则（重要）
+- **直接测真实导出的模块、实例方法或真实加载的 preload/探针代码**，禁止写「自己抄一遍函数再测自己」或「`readFileSync` 源码后断言包含某句代码/顺序」的字符串假门禁。
+- 少数例外属于架构硬约束断言（例如 `pageAgentSource.js` 必须不含 `setTimeout`/`await`/`new Promise`，`electron-builder.yml` 必须排除 `*.pem`），改这些约束本身时才同步改测试。
+
+## 4. 本机（用户 Windows 环境）已验证的坑
+
+1. **盘符大小写导致 Vitest 全部报 `reading 'config'`**：
+   工具 Bash 的 cwd 常是小写 `d:\qoder\视频合并app`，而 Vite realpath 是大写 `D:\...`，Node 会把 `file:///d:/...` 与 `file:///D:/...` 缓存成两份 `@vitest/runner`。
+   **对策**：在 Node 包装脚本里跑门禁时显式指定 `spawnSync(process.execPath, args, { cwd: 'D:\\qoder\\视频合并app' })`（大写 `D:`）。
+2. **不要用 `npm test | tail` 判断通过**：管道会把非零退出码变成 `tail` 的 0。用 `spawnSync` 检查 `r.status`。
+3. **扩展 `dist/content.js` 被 git 跟踪但命中根 `.gitignore` 的 `dist/`**：
+   `git add bilibili-extension/dist/content.js` 会报 ignored，要用 `git add -u -- bilibili-extension/dist/content.js` 更新已跟踪文件。`scripts/check-extension-dist.mjs` 比对时统一忽略 CRLF/LF 差异。
+4. **本机工具环境限制**：
+   - `wmic` 被策略禁用；从 Bash 调 `powershell` 会被拦截。查进程/端口用 `netstat -ano` + `tasklist /FO CSV /NH`，或用 PowerShell 工具（优先语法兼容 5.1，需要 7 语法时调 `& pwsh`）。
+   - PowerShell 工具禁止 `Add-Type` / `Reflection.Assembly.Load` / `New-Object -ComObject`；它的 `Remove-Item` 已被 WorkBuddy 包装成安全删除（进回收站）。
+   - Bash 沙箱跨目录写工作区外部可能 `EPERM`；PowerShell 工具的 `Move-Item` 可以移到 `D:\qoder\_vm_cleanup_backup_20261229\` 这类外部备份目录。
+   - 不要从工具里代启动 WebView2/Tauri GUI 程序（会白屏/丢托盘）。
+5. **打包别传 `CI=true`**：
+   传 `CI=true` 会让 electron-builder 尝试自动发布 GitHub Release 并报缺 `GH_TOKEN`（此时 exe 其实已生成，但退出码 1）。本地打包保持 `CI` 未定义并设 `CSC_IDENTITY_AUTO_DISCOVERY=false`（无代码签名证书，跳过签名）。
+6. **tsc 编译输出目录**：
+   `tsconfig.node.json` 的 `outDir` 指向 `node_modules/.cache/ts-build/node`，不要让 `tsc -b` 往 `out/` 写编译产物（`out/` 只由 electron-vite 生成 main/preload/renderer，安装包也只应包含这些）。
+
+## 5. 安全与业务红线（改动时绝不可破坏）
+
+- **Preload / IPC**：只暴露 `window.api`；危险 IPC 必须校验路径白名单、文件后缀、http(s) 协议；不向渲染层透传 `IpcRendererEvent`。
+- **手机控制服务（controlServer.ts）**：
+  - 密码只存 scrypt 哈希（`config:load` 对外只回 `'***'`）；鉴权用内存随机 Session（Cookie HttpOnly 或 X-Token），重启后需重登。
+  - HTTP 修改配置只放行 `HTTP_ALLOWED_KEYS` 那 7 个键；不返回 `Access-Control-Allow-Origin: *`；合并输出文件名由服务端统一生成，禁止客户端传任意路径。
+- **文件服务（fileServer.ts）与扩展 autoFiles**：
+  - 必须 `127.0.0.1` Host、随机 `fileId` + 每文件 `downloadToken` + 单次消费批次 `doneToken`。
+  - 扩展只接受 `parseAndValidateAutoFiles` 放行的 URL；只有 `summary.failed === 0` 才发送 `signal=done`。表单/可见范围/提交任一步失败必须抛错，绝不静默跳过或发完成信号。
+- **可见范围与投稿确认（隐私红线）**：
+  - 未明确选中目标可见范围就中止，绝不按页面默认（可能公开）投出去。
+  - 点击「立即投稿」后只认 `waitAuto`/`submitting`/`submitLanded`/成功文本等正信号，未拿到正信号**绝不盲点第二次**；出现二次确认弹窗交人工。
+  - 卡片只做数量断言，程序绝不替用户删除卡片；文件已进入页面队列后失败则中止后续任务防串稿。
+- **数据安全**：
+  - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
+  - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。
+  - 视频上传在 CDP 下只走真 file chooser（`isTrusted`），严禁对主视频 input 补发 `input/change`（实测会重复入队多张同名卡片）。
+  - 提交代码：一次提交一个主题，**绝不 `--no-verify`**，未经用户明确要求不 push。

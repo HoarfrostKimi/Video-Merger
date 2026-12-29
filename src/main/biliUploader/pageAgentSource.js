@@ -1461,7 +1461,7 @@
     /**
      * 封面编辑器里某个比例面板的状态（4:3 = 首页推荐，16:9 = 个人空间）。
      *
-     * 2026-12-05 实测的真实结构（scripts/probe-cover-layout.ts dump 出来的）：
+     * 2026-12-05 实测的真实结构（当时临时探针 dump，探针脚本已清理）：
      *   .cover-editor-panel-canvas
      *     div.active   → .cover-editor-panel-canvas-title  「首页推荐封面（4:3）」+ .sync.ratio_4_3
      *                    .cover-editor-panel-canvas-image.editor_4_3  → canvas.lower-canvas

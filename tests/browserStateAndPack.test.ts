@@ -75,13 +75,12 @@ describe('enableBackgroundMode Local State 安全写入', () => {
   })
 })
 
-describe('electron-builder 配置私钥排除合同', () => {
-  it('electron-builder.yml 与 pack.yml 都排除 *.pem、*.crx、bilibili-extension/**', () => {
-    for (const file of ['electron-builder.yml', 'electron-builder.pack.yml']) {
-      const text = readFileSync(join(process.cwd(), file), 'utf-8')
-      expect(text).toContain("'!bilibili-extension/**'")
-      expect(text).toContain("'!*.crx'")
-      expect(text).toContain("'!*.pem'")
+describe('electron-builder 配置私钥与非运行时排除合同', () => {
+  it('唯一打包配置 electron-builder.yml 排除私钥、扩展源码与 out/ 非运行时杂项；冗余 pack.yml 已移除', () => {
+    expect(existsSync(join(process.cwd(), 'electron-builder.pack.yml'))).toBe(false)
+    const text = readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf-8')
+    for (const rule of ["'!bilibili-extension/**'", "'!*.crx'", "'!*.pem'", "'!out/src/**'", "'!out/*.tsbuildinfo'", "'!tests/**'"]) {
+      expect(text).toContain(rule)
     }
   })
 })
