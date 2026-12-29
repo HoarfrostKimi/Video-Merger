@@ -53,7 +53,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [controlEnabled, setControlEnabled] = useState(true)
   const [controlPort, setControlPort] = useState(9820)
   const [controlPassword, setControlPassword] = useState('')
-  const [autoCleanEnabled, setAutoCleanEnabled] = useState(true)
+  const [autoCleanEnabled, setAutoCleanEnabled] = useState(false)
   const [autoCleanDays, setAutoCleanDays] = useState(7)
   const [autoMergeEnabled, setAutoMergeEnabled] = useState(false)
   const [autoMergeTime, setAutoMergeTime] = useState('03:00')
@@ -423,7 +423,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                 try {
                   const r = await window.api.biliUploadByCdp(paths)
                   message.success(`CDP 投稿完成：成功 ${r.succeeded}/${r.total}`)
-                  if (autoCloseApp) window.close()
+                  // 显式退出进程（避免 runInBackground 下 window.close() 只隐藏到托盘）
+                  if (autoCloseApp) await window.api.forceQuit()
                 } catch (err: any) {
                   message.error(`CDP 投稿失败：${err?.message || '未知错误'}（详见控制台日志）`)
                 }
@@ -468,10 +469,10 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                     if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
                     pluginPollTimerRef.current = null
                     console.log('[App] 插件投稿完成')
-                    // 根据设置决定是否关闭 App
+                    // 根据设置决定是否退出 App（走 forceQuit 真正退出，而非 runInBackground 下仅隐藏）
                     if (autoCloseApp) {
-                      console.log('[App] 自动关闭 App')
-                      window.close()
+                      console.log('[App] 自动退出 App')
+                      await window.api.forceQuit()
                     } else {
                       console.log('[App] 不自动关闭 App')
                     }
@@ -482,6 +483,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                 if (pollCount >= maxPoll) {
                   if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
                   pluginPollTimerRef.current = null
+                  message.info('等待插件完成信号超时（10 分钟），已停止自动关闭检测，请手动确认投稿状态')
                 }
               }, 1000)
             }
@@ -500,8 +502,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     } catch (err: any) {
       message.error(`批量合并失败: ${err.message}`)
     } finally {
+      // 只停合并进度计时器；pluginPollTimerRef 是异步投稿完成轮询，必须保留到投稿完成/超时自行结束
       if (timerRef.current) clearInterval(timerRef.current)
-      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
       setProcessing(false)
     }
   }, [selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles, uploadEngine, autoCloseApp, autoOpenWebsite, autoOpenFolder, pluginLinkage, autoCloseBrowser])
@@ -563,6 +565,15 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const handleRowClick = (record: FolderGroup) => {
     setSelectedFolder(record)
   }
+
+  // 仅在页面组件卸载时清理所有定时器（不能在 handleMerge 结束时就清投稿完成轮询）
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current)
+      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
+      if (uploadPollRef.current) clearInterval(uploadPollRef.current)
+    }
+  }, [])
 
   // 投稿上传处理
   const handleUpload = useCallback(async (selectedPaths: string[]) => {

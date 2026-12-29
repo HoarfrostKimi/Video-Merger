@@ -60,7 +60,7 @@ const initialDraft: DraftConfig = {
   controlPort: 9820,
   inputFolder2: '',
   controlPassword: '',
-  autoCleanEnabled: true,
+  autoCleanEnabled: false,
   autoCleanDays: 7,
   autoMergeEnabled: false,
   autoMergeTime: '03:00',
@@ -100,7 +100,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         controlPort: cfgNow.controlPort ?? 9820,
         inputFolder2: cfgNow.inputFolder2 ?? '',
         controlPassword: cfgNow.controlPassword ?? '',
-        autoCleanEnabled: cfgNow.autoCleanEnabled ?? true,
+        autoCleanEnabled: cfgNow.autoCleanEnabled ?? false,
         autoCleanDays: cfgNow.autoCleanDays ?? 7,
         autoMergeEnabled: cfgNow.autoMergeEnabled ?? false,
         autoMergeTime: cfgNow.autoMergeTime || '03:00',
@@ -387,7 +387,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
             size="small"
           />
         </div>
-        <Text type="secondary" style={descStyle}>每 24 小时把过期的录制片段与合并视频永久删除（不进回收站，删除后无法恢复）</Text>
+        <Text type="secondary" style={descStyle}>默认关闭。开启后每 24 小时把过期的录制片段与合并视频移至回收站（可恢复）</Text>
 
         <div style={settingRowStyle}>
           <Text style={labelStyle}>旧文件保留天数</Text>

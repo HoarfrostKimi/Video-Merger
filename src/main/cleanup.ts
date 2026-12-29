@@ -1,4 +1,4 @@
-// cleanup.ts - 自动清理：以「直播场次」为单位，源分段 + 合并 MP4 联动删除（永久删除，不进回收站）
+// cleanup.ts - 自动清理：以「直播场次」为单位，源分段 + 合并 MP4 联动移至回收站（默认关闭，需显式开启）
 //
 // 旧实现分段与 MP4 各删各的：MP4 文件名丢失时间后缀（或改名）时回退用文件 mtime
 // （= 合并时刻，很新），导致源分段到期被删、合并产物却永远留着。
@@ -220,7 +220,7 @@ export async function listVideoFiles(
     }
     for (const entry of entries) {
       const full = join(dir, entry.name)
-      if (exclude.some((e) => e && resolve(e) === resolve(full))) continue
+      if (exclude.some((e) => e && normPath(e) === normPath(full))) continue
       if (entry.isFile()) {
         if (re.test(entry.name)) candidates.push(full)
       } else if (entry.isDirectory()) {
@@ -262,17 +262,19 @@ export interface CleanupDeps {
   getUploadingMp4Paths(): string[]
   /** 扫描输出目录的合并产物（mtime 为直播时间戳，解析不到时退回文件时间） */
   scanMergedFolder(outputFolder: string): Promise<CleanupMergedInput[]>
+  /** 将文件移至系统回收站（由主进程注入 shell.trashItem，保持本模块不 import electron） */
+  trashFile(path: string): Promise<void>
   /** 删除完成后失效缓存并通知渲染进程 / 手机端 */
   onFilesChanged(): void
 }
 
 /**
- * 自动清理：以场次为单位，把超过保留天数的分段源文件与合并 MP4 永久删除（unlink，不进回收站、不可恢复）。
- * 开关关闭（autoCleanEnabled === false）时不执行。
+ * 自动清理：以场次为单位，把超过保留天数的分段源文件与合并 MP4 移至回收站（可恢复）。
+ * 安全红线：仅在用户显式开启（autoCleanEnabled === true）时执行；未配置/undefined 一律视为关闭。
  */
 export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'): Promise<{ segments: number; mp4: number }> {
   const cfg = deps.loadConfig()
-  if (cfg.autoCleanEnabled === false) return { segments: 0, mp4: 0 }
+  if (cfg.autoCleanEnabled !== true) return { segments: 0, mp4: 0 }
   const days = Math.max(1, cfg.autoCleanDays ?? 7)
 
   // 1) 收集分段（inputFolder / inputFolder2，递归含主播子目录；排除输出目录）
@@ -304,16 +306,16 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
   const deletedMp4Names: string[] = []
   for (const p of selection.segments) {
     try {
-      if (existsSync(p)) { await unlink(p); nSeg++; deletedSegPaths.push(p) }
+      if (existsSync(p)) { await deps.trashFile(p); nSeg++; deletedSegPaths.push(p) }
     } catch (e) {
-      console.warn('[autoCleanup] 片段删除失败:', p, e)
+      console.warn('[autoCleanup] 片段移至回收站失败:', p, e)
     }
   }
   for (const p of selection.mp4s) {
     try {
-      if (existsSync(p)) { await unlink(p); nMp4++; deletedMp4Names.push(basename(p)) }
+      if (existsSync(p)) { await deps.trashFile(p); nMp4++; deletedMp4Names.push(basename(p)) }
     } catch (e) {
-      console.warn('[autoCleanup] 合并视频删除失败:', p, e)
+      console.warn('[autoCleanup] 合并视频移至回收站失败:', p, e)
     }
   }
 
@@ -329,7 +331,7 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
   await pruneEmptyStreamerDirs(deletedSegPaths, [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[])
 
   deps.onFilesChanged()
-  console.log(`[autoCleanup] (${reason}) 保留 ${days} 天：片段 ${nSeg} 个、合并视频 ${nMp4} 个 已永久删除（场次联动）`)
+  console.log(`[autoCleanup] (${reason}) 保留 ${days} 天：片段 ${nSeg} 个、合并视频 ${nMp4} 个 已移至回收站（场次联动）`)
   return { segments: nSeg, mp4: nMp4 }
 }
 
@@ -390,7 +392,7 @@ export function startAutoCleanup(deps: CleanupDeps): void {
   autoCleanupTimers.interval = setInterval(() => {
     autoCleanupOldFiles(deps, 'schedule').catch((e) => console.error('[autoCleanup] 定时清理异常:', e))
   }, AUTO_CLEAN_INTERVAL_MS)
-  console.log('[autoCleanup] 调度已启动：每 24 小时按保留天数清理到期场次（分段与合并视频联动，永久删除）')
+  console.log('[autoCleanup] 调度已启动：每 24 小时检查一次（仅显式开启时执行，删除进回收站）')
 }
 
 /** 停止自动清理调度（应用退出时调用） */

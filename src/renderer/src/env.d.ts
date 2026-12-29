@@ -74,7 +74,7 @@ interface AppConfig {
   controlPort?: number
   controlPassword?: string
   hiddenFolderKeys?: string[]
-  /** 自动清理：定时把 N 天前的录制片段与合并产物永久删除（不进回收站，默认开启） */
+  /** 自动清理：定时把 N 天前的录制片段与合并产物移至回收站（默认关闭，需显式开启） */
   autoCleanEnabled?: boolean
   /** 自动清理保留天数（默认 7 天） */
   autoCleanDays?: number

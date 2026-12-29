@@ -1032,7 +1032,7 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
   }
 })
 
-// 28b. 自动清理：以「直播场次」为单位，到期分段与合并 MP4 联动永久删除（不进回收站，默认开启）
+// 28b. 自动清理：以「直播场次」为单位，到期分段与合并 MP4 联动移至回收站（默认关闭，需显式开启）
 // 实现见 cleanup.ts（含纯函数 selectCleanupTargets，可单测）；此处仅注入依赖。
 let cdpUploadPaths: string[] = [] // CDP 投稿中的 MP4 路径（供自动清理的投稿保护）
 
@@ -1045,6 +1045,7 @@ const cleanupDeps: cleanup.CleanupDeps = {
     ...cdpUploadPaths
   ],
   scanMergedFolder: (folder) => mergedFiles.scanFolderAsync(folder),
+  trashFile: (p) => shell.trashItem(p),
   onFilesChanged: () => {
     clearScanCache()
     mergedFiles.invalidateCache()
