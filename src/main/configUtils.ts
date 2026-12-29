@@ -1,9 +1,11 @@
 // configUtils.ts - 配置写入校验：键白名单 + 类型校验 + 数值钳制
 // IPC config:save 与手机端 POST /api/config 共用。
-// HTTP 模式额外禁止改 controlPassword / mergedSessions（移动端设置页实际只发 7 个设置键）。
+// HTTP 模式采用严格正向白名单：只放行移动端设置页实际使用的 7 个键，其余一律丢弃。
+
+import { PASSWORD_MASK } from './authUtils'
 
 export interface SanitizeOptions {
-  /** true = 来自手机端 HTTP：禁改控制密码与已合并场次记录 */
+  /** true = 来自手机端 HTTP：仅放行 HTTP_ALLOWED_KEYS 中的键 */
   http?: boolean
 }
 
@@ -27,7 +29,11 @@ const NUMBER_RULES: Record<string, [number, number, boolean]> = {
   biliDebugPort: [1024, 65535, true]
 }
 
-const HTTP_FORBIDDEN = new Set(['controlPassword', 'mergedSessions'])
+/** 手机端设置页（controlServer getMobileHtml saveSettings）实际发送的 7 个键 */
+export const HTTP_ALLOWED_KEYS = new Set([
+  'maxIntervalHours', 'concurrency', 'pluginLinkage',
+  'autoOpenFolder', 'autoOpenWebsite', 'autoCloseApp', 'runInBackground'
+])
 
 function isValidSession(s: unknown): boolean {
   if (!s || typeof s !== 'object') return false
@@ -43,6 +49,7 @@ function isValidSession(s: unknown): boolean {
  * - 未知键：丢弃
  * - 类型不对：丢弃该键（不影响其他键）
  * - 数值越界：钳制到边界
+ * - controlPassword：脱敏占位符 *** 忽略不覆盖旧值
  * - autoMergeTime：仅接受 HH:mm（24 小时制）
  * - uploadEngine：仅接受 'extension' | 'cdp'
  */
@@ -52,13 +59,14 @@ export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}):
   const src = input as Record<string, unknown>
 
   for (const [key, value] of Object.entries(src)) {
-    if (opts.http && HTTP_FORBIDDEN.has(key)) continue
+    if (opts.http && !HTTP_ALLOWED_KEYS.has(key)) continue
 
     if (BOOL_KEYS.has(key)) {
       if (typeof value === 'boolean') out[key] = value
       continue
     }
     if (STRING_KEYS.has(key)) {
+      if (key === 'controlPassword' && value === PASSWORD_MASK) continue
       if (typeof value === 'string') out[key] = value
       continue
     }

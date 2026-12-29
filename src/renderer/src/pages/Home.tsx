@@ -787,7 +787,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.runInBackground !== undefined) setRunInBackground(newConfig.runInBackground)
           if (newConfig.controlEnabled !== undefined) setControlEnabled(newConfig.controlEnabled)
           if (newConfig.controlPort !== undefined) setControlPort(newConfig.controlPort)
-          if (newConfig.controlPassword !== undefined) setControlPassword(newConfig.controlPassword)
+          if (newConfig.controlPassword !== undefined) setControlPassword(newConfig.controlPassword ? '***' : '')
           if (newConfig.inputFolder2 !== undefined) setInputFolder2(newConfig.inputFolder2)
           if (newConfig.autoCleanEnabled !== undefined) setAutoCleanEnabled(newConfig.autoCleanEnabled)
           if (newConfig.autoCleanDays !== undefined) setAutoCleanDays(newConfig.autoCleanDays)

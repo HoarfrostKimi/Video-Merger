@@ -12,6 +12,11 @@ import { mergeScanGroups } from './scanUtils'
 import { parseRange } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { isPathUnderBases } from './pathUtils'
+import {
+  SessionStore, verifyPassword, isPasswordHash,
+  parseCookies, buildSessionCookie, buildClearSessionCookie,
+  PASSWORD_MASK, SESSION_COOKIE_NAME
+} from './authUtils'
 
 // ============ 类型定义 ============
 
@@ -85,6 +90,25 @@ let getIsMergingFn: (() => boolean) | null = null
 let setIsMergingFn: ((value: boolean) => void) | null = null
 // 登录限频：记录每个 IP 的失败次数和时间
 const loginAttempts = new Map<string, { count: number; lastTime: number }>()
+// 会话令牌存储：随机 token 与密码本身完全分离（HttpOnly Cookie / X-Token 均可携带）
+const sessionStore = new SessionStore()
+
+/** 密码变更时调用，吊销全部已有会话 */
+export function clearControlSessions(): void {
+  sessionStore.clear()
+}
+
+function getCurrentControlPassword(): string {
+  const cfg = loadConfigFn ? loadConfigFn() : configRef
+  return cfg.controlPassword || ''
+}
+
+function getRequestSessionToken(req: IncomingMessage): string {
+  const headerToken = req.headers['x-token']
+  if (typeof headerToken === 'string' && headerToken) return headerToken
+  const cookies = parseCookies(req.headers.cookie)
+  return cookies[SESSION_COOKIE_NAME] || ''
+}
 // 扫描互斥标志
 let isScanning = false
 
@@ -275,30 +299,51 @@ async function doScan(folderPath: string, maxIntervalHours: number): Promise<Vid
 
 // ============ HTTP 请求处理 ============
 
-function sendJson(res: ServerResponse, status: number, data: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  data: unknown,
+  extraHeaders: Record<string, string> = {}
+): void {
   const body = JSON.stringify(data)
+  // 手机面板页面由本服务同源提供，不下发任何 Access-Control-Allow-* 头，拒绝跨源网页调用
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders
   })
   res.end(body)
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
-    let body = ''
-    const MAX_SIZE = 10 * 1024 * 1024 // 10MB 限制
-    req.on('data', (chunk) => {
-      body += chunk
-      if (body.length > MAX_SIZE) {
+    const chunks: Buffer[] = []
+    let receivedBytes = 0
+    let settled = false
+    const MAX_SIZE = 10 * 1024 * 1024 // 按真实字节数限制 10MB（UTF-8 中文不能绕过）
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      receivedBytes += buf.length
+      if (receivedBytes > MAX_SIZE) {
+        settled = true
         reject(new Error('请求体过大'))
         req.destroy()
+        return
       }
+      chunks.push(buf)
     })
-    req.on('end', () => resolve(body))
-    req.on('error', () => reject(new Error('读取请求体失败')))
+    req.on('end', () => {
+      if (settled) return
+      settled = true
+      // 全部收齐后一次性解码，避免多字节字符跨 chunk 被拆出 U+FFFD
+      resolve(Buffer.concat(chunks).toString('utf8'))
+    })
+    req.on('error', () => {
+      if (settled) return
+      settled = true
+      reject(new Error('读取请求体失败'))
+    })
   })
 }
 
@@ -352,6 +397,8 @@ async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; e
   }
 
   if (!registerFileForServeFn) {
+    appStatus = 'idle'; appStatusSince = Date.now()
+    uploadFileNames = []
     return { ok: false, error: '投稿服务未就绪' }
   }
 
@@ -384,40 +431,31 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const path = url.pathname
   const method = req.method || 'GET'
 
-  // CORS 预检
+  // 跨源预检：不下发 Access-Control-Allow-*，浏览器跨源调用会被预检拦截
   if (method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Token'
-    })
+    res.writeHead(204)
     res.end()
     return
   }
 
   // 首页：登录页或控制面板（禁止缓存，确保每次加载最新内容）
   if (path === '/' && method === 'GET') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Access-Control-Allow-Origin': '*' })
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff' })
     res.end(getMobileHtml())
     return
   }
 
-  // 认证状态探测（不需要认证，不计入登录失败次数）：
-  // 手机端用它判断「有没有设控制密码」，没设就直接进面板，不再弹登录框
+  // 认证状态探测（不需要认证，不计入登录失败次数，只校验随机会话令牌，绝不回显或比对密码）：
   if (path === '/api/auth-status' && method === 'GET') {
-    if (loadConfigFn) configRef = loadConfigFn()
-    const pwd = configRef.controlPassword || ''
-    const tk = String(req.headers['x-token'] || '')
+    const pwd = getCurrentControlPassword()
     sendJson(res, 200, {
       needPassword: !!pwd,
-      // 手里这个 token 是否仍然有效（用于「本机已记住密码」的判断）
-      valid: !pwd || tk === pwd,
-      token: !pwd ? 'none' : (tk === pwd ? pwd : '')
+      valid: !pwd || sessionStore.validate(getRequestSessionToken(req))
     })
     return
   }
 
-  // 登录接口（不需要认证，带限频保护）
+  // 登录接口（不需要认证，带限频保护；返回随机 Session Token 并种 HttpOnly Cookie）
   if (path === '/api/login' && method === 'POST') {
     try {
       const clientIp = req.socket.remoteAddress || 'unknown'
@@ -438,10 +476,26 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
       const body = JSON.parse(await readBody(req))
       if (loadConfigFn) configRef = loadConfigFn()
-      const password = configRef.controlPassword || ''
-      if (!password || body.password === password) {
-        loginAttempts.delete(clientIp) // 登录成功，清除记录
-        sendJson(res, 200, { success: true, token: password || 'none' })
+      const password = getCurrentControlPassword()
+      if (!password) {
+        loginAttempts.delete(clientIp)
+        sendJson(res, 200, { success: true, token: '' }, { 'Set-Cookie': buildClearSessionCookie() })
+        return
+      }
+      if (verifyPassword(body && body.password, password)) {
+        loginAttempts.delete(clientIp) // 登录成功，清除计数
+        // 旧版明文密码首次验证通过后立即迁移为 scrypt 哈希（saveConfig 内部统一哈希）
+        if (!isPasswordHash(password) && saveConfigFn) {
+          saveConfigFn({ controlPassword: body.password })
+          if (loadConfigFn) configRef = loadConfigFn()
+        }
+        const token = sessionStore.create()
+        sendJson(
+          res,
+          200,
+          { success: true, token },
+          { 'Set-Cookie': buildSessionCookie(token, sessionStore.maxAgeSeconds) }
+        )
       } else {
         // 登录失败，增加计数
         const prev = loginAttempts.get(clientIp) || { count: 0, lastTime: now }
@@ -454,12 +508,13 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return
   }
 
-  // GET /api/video-stream?index=N&token=T — 视频预览（在认证之前，video 标签用 query param 传 token）
+  // GET /api/video-stream?name=... — 视频预览（同源 <video> 自动携带 HttpOnly Cookie 或 X-Token，不用 URL 传 token）
   if (path === '/api/video-stream' && method === 'GET') {
     try {
-      const qToken = url.searchParams.get('token') || ''
-      const pwd = configRef.controlPassword || ''
-      if (pwd && qToken !== pwd) { res.writeHead(401); res.end('Unauthorized'); return }
+      const pwd = getCurrentControlPassword()
+      if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
+        res.writeHead(401); res.end('Unauthorized'); return
+      }
       const nameParam = url.searchParams.get('name') || url.searchParams.get('index') || ''
       if (!nameParam) { res.writeHead(400); res.end('Missing name'); return }
       // 缓存文件路径和大小，避免每次 Range 请求都 statSync
@@ -476,7 +531,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       // Range 解析：非法区间回 416，end 钳制到文件尾，支持 bytes=-N 后缀区间
       const parsed = parseRange(req.headers.range, fileSize)
       if (parsed === 'invalid') {
-        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}`, 'Access-Control-Allow-Origin': '*' })
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` })
         res.end('Range Not Satisfiable')
         return
       }
@@ -489,16 +544,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
           'Content-Range': `bytes ${s}-${e}/${fileSize}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': e - s + 1,
-          'Content-Type': 'video/mp4',
-          'Access-Control-Allow-Origin': '*'
+          'Content-Type': 'video/mp4'
         })
         stream = createReadStream(fp, { ...streamOpts, start: s, end: e })
       } else {
         res.writeHead(200, {
           'Content-Length': fileSize,
           'Content-Type': 'video/mp4',
-          'Accept-Ranges': 'bytes',
-          'Access-Control-Allow-Origin': '*'
+          'Accept-Ranges': 'bytes'
         })
         stream = createReadStream(fp, streamOpts)
       }
@@ -514,15 +567,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     return
   
-  }  // API 认证检查（登录接口除外，使用缓存的 configRef 避免每次请求都读文件）
+  }  // API 认证检查：只认 SessionStore 中的随机会话令牌（X-Token 或 HttpOnly Cookie）
   if (path.startsWith('/api/')) {
-    const password = configRef.controlPassword || ''
-    if (password) {
-      const token = req.headers['x-token'] as string
-      if (token !== password) {
-        sendJson(res, 401, { error: '未授权，请先登录' })
-        return
-      }
+    const password = getCurrentControlPassword()
+    if (password && !sessionStore.validate(getRequestSessionToken(req))) {
+      sendJson(res, 401, { error: '未授权，请先登录' })
+      return
     }
   }
 
@@ -755,14 +805,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return
   }
 
-  // GET /api/config（控制密码脱敏：手机端设置页不使用该字段，明文回传徒增泄露面）
+  // GET /api/config（控制密码脱敏：手机端设置页不使用该字段，只回传 *** 占位）
   if (path === '/api/config' && method === 'GET') {
     if (loadConfigFn) configRef = loadConfigFn()
-    sendJson(res, 200, { ...configRef, controlPassword: configRef.controlPassword ? '***' : '' })
+    sendJson(res, 200, { ...configRef, controlPassword: configRef.controlPassword ? PASSWORD_MASK : '' })
     return
   }
 
-  // POST /api/config（键白名单 + 类型校验 + 数值钳制；HTTP 端禁改控制密码与场次记录）
+  // POST /api/config（HTTP 严格 7 键正向白名单 + 类型校验 + 数值钳制；路径/密码/端口等均拒绝）
   if (path === '/api/config' && method === 'POST') {
     try {
       const body = JSON.parse(await readBody(req))
@@ -997,7 +1047,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
 // ============ 移动端 HTML 页面（含登录、分组管理、批量操作、设置） ============
 
-function getMobileHtml(): string {
+export function getMobileHtml(): string {
   if (mobileHtmlCache) return mobileHtmlCache
   mobileHtmlCache = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1185,7 +1235,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 let groups = [], selectedKeys = new Set();
 let serverMergedFiles = [], uploadFileNames = [];
 let uploadSelectedKeys = new Set();
-let pollTimer = null, authToken = '';
+let pollTimer = null, authToken = '', pollingActive = false;
 let prevStatus = '';
 let pollFailCount = 0;
 let uploadShowAll = false;  // 待投稿列表是否展开全部
@@ -1209,38 +1259,36 @@ async function api(method, path, body) {
   try {
     const res = await fetch(path, opts);
     const data = await res.json();
-    if (res.status === 401 || data.error === '未授权，请先登录') {
-      authToken = ''; saveToken(''); showLogin();
+    if (res.status === 401 || (data && data.error === '未授权，请先登录')) {
+      saveToken(''); showLogin();
       return null;
     }
     return data;
   } catch (e) { return null; }
 }
 
-// token 持久化：URL hash + localStorage + cookie 三重保存
+// token 只保存在内存 + sessionStorage（本会话标签页内）；跨刷新持久登录由 HttpOnly Cookie 承担。
+// 不在 URL hash / localStorage / 普通 Cookie 中保存任何凭据。
 function saveToken(token) {
-  if (token) {
-    location.hash = 'token=' + encodeURIComponent(token);
-    try { localStorage.setItem('vmToken', token); } catch(e) {}
-    // cookie 给 1 年，localStorage 不过期：一次登录后长期免输
-    document.cookie = 'vmToken=' + encodeURIComponent(token) + ';max-age=31536000;path=/;SameSite=Strict';
-  } else {
-    history.replaceState(null, '', location.pathname);
-    try { localStorage.removeItem('vmToken'); } catch(e) {}
-    document.cookie = 'vmToken=;max-age=0;path=/';
+  authToken = token || '';
+  try {
+    if (authToken) sessionStorage.setItem('vmSessionToken', authToken);
+    else sessionStorage.removeItem('vmSessionToken');
+  } catch(e) {}
+  // 清理旧版本遗留的明文 token 存储
+  try { localStorage.removeItem('vmToken'); } catch(e) {}
+  document.cookie = 'vmToken=;max-age=0;path=/';
+  if (location.hash && location.hash.indexOf('token=') !== -1) {
+    history.replaceState(null, '', location.pathname + location.search);
   }
 }
 function loadToken() {
-  const m = location.hash.match(/token=([^&]+)/);
-  if (m) return decodeURIComponent(m[1]);
-  try { const v = localStorage.getItem('vmToken'); if (v) return v; } catch(e) {}
-  const cm = document.cookie.match(/vmToken=([^;]+)/);
-  if (cm) return decodeURIComponent(cm[1]);
-  return '';
+  try { return sessionStorage.getItem('vmSessionToken') || ''; } catch(e) { return ''; }
 }
 
 // === 登录 ===
 function showLogin() {
+  stopPolling();
   document.getElementById('loginPage').classList.remove('hidden');
   document.getElementById('mainPage').classList.add('hidden');
   document.getElementById('bottomBar').classList.add('hidden');
@@ -1257,34 +1305,32 @@ async function doLogin() {
   try {
     const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pwd }) });
     const data = await res.json();
-    if (data.success) { authToken = data.token; saveToken(data.token); showMain(); updateStatus(); setTimeout(doScan, 300); }
-    else { toast(data.error || '登录失败'); alert(data.error || '登录失败'); }
-  } catch (e) { toast('连接失败'); alert('连接失败：' + e.message); }
+    if (data.success) { pwdEl.value = ''; saveToken(data.token || ''); showMain(); updateStatus(); startPolling(); setTimeout(doScan, 300); }
+    else { toast(data.error || '登录失败'); }
+  } catch (e) { toast('连接失败'); }
 }
 // 自动登录
 function enterPanel(token) {
-  authToken = token;
-  saveToken(token);
+  saveToken(token || '');
   showMain();
   updateStatus();
   startPolling();
   setTimeout(doScan, 300);
 }
 (function() {
+  try { localStorage.removeItem('vmToken'); } catch(e) {}
+  document.cookie = 'vmToken=;max-age=0;path=/';
   const saved = loadToken();
-  // 先向服务端确认「要不要密码 + 手里这个 token 还有效吗」，避免先进面板又被 401 打回
-  fetch('/api/auth-status', { headers: { 'X-Token': saved || '' } })
+  // 服务端通过 X-Token 或 HttpOnly Cookie 校验随机 Session Token
+  fetch('/api/auth-status', { headers: saved ? { 'X-Token': saved } : {} })
     .then(function(r) { return r.json(); })
     .then(function(d) {
-      if (!d) { saved ? enterPanel(saved) : showLogin(); return; }
-      // 没设控制密码：直接进
-      if (d.needPassword === false) { enterPanel(d.token || 'none'); return; }
-      // 设了密码，且本机存的 token 仍然有效：免输直接进
-      if (saved && d.valid) { enterPanel(saved); return; }
-      if (saved) saveToken('');  // 失效的旧 token 清掉，免得反复 401
+      if (!d) { showLogin(); return; }
+      if (d.needPassword === false || d.valid) { enterPanel(saved); return; }
+      if (saved) saveToken('');
       showLogin();
     })
-    .catch(function() { saved ? enterPanel(saved) : showLogin(); });
+    .catch(function() { showLogin(); });
 })();
 
 // === Tab 切换 ===
@@ -1407,11 +1453,13 @@ async function doScan() {
   toast('正在扫描...');
   try {
     const data = await api('POST', '/api/scan');
+    if (!data) { toast('连接中断或请求失败，请检查电脑端状态'); return; }
     if (data.error) { toast(data.error); return; }
     groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
     toast('扫描完成，共 ' + groups.length + ' 个分组');
-  } catch (e) { toast('扫描失败'); }
-  document.getElementById('scanBtn').disabled = false;
+  } catch (e) { toast('扫描失败'); } finally {
+    document.getElementById('scanBtn').disabled = false;
+  }
 }
 
 // === 分组渲染 ===
@@ -1466,11 +1514,15 @@ function renderDateFilter() {
   var exists = dates.some(function(d) { return d.date === groupDateFilter; });
   if (groupDateFilter !== 'all' && !exists) groupDateFilter = 'all';
 
-  var html = '<div class="date-chip' + (groupDateFilter === 'all' ? ' active' : '') + '" onclick="setDateFilter(\\'all\\')">全部<span class="cnt">' + groups.length + '</span></div>';
+  var html = '<div class="date-chip' + (groupDateFilter === 'all' ? ' active' : '') + '" data-date="all">全部<span class="cnt">' + groups.length + '</span></div>';
   html += dates.map(function(d) {
-    return '<div class="date-chip' + (groupDateFilter === d.date ? ' active' : '') + '" onclick="setDateFilter(\\'' + d.date + '\\')">' + escHtml(dateChipLabel(d.date)) + '<span class="cnt">' + d.count + '</span></div>';
+    return '<div class="date-chip' + (groupDateFilter === d.date ? ' active' : '') + '" data-date="' + escHtml(d.date) + '">' + escHtml(dateChipLabel(d.date)) + '<span class="cnt">' + d.count + '</span></div>';
   }).join('');
   el.innerHTML = html;
+  el.onclick = function(e) {
+    var chip = e.target && e.target.closest ? e.target.closest('.date-chip') : null;
+    if (chip && el.contains(chip)) setDateFilter(chip.getAttribute('data-date'));
+  };
 }
 // 已按日期筛选时，标题里的日期前缀就不重复显示了
 function displayGroupName(g) {
@@ -1505,13 +1557,24 @@ function renderGroups() {
     const sizeMB = (g.totalSize / 1024 / 1024).toFixed(0);
     const checked = selectedKeys.has(g.key) ? 'checked' : '';
     return '<div class="group-item">' +
-      '<input type="checkbox" class="group-check" ' + checked + ' onchange="toggleSelect(\\'' + g.key + '\\', this.checked)">' +
-      '<div class="group-info" onclick="doMergeByKey(\\'' + g.key + '\\')" style="cursor:pointer">' +
+      '<input type="checkbox" class="group-check" data-key="' + escHtml(g.key) + '" ' + checked + '>' +
+      '<div class="group-info" data-key="' + escHtml(g.key) + '" style="cursor:pointer">' +
         '<div class="group-name">' + escHtml(displayGroupName(g)) + '</div>' +
         '<div class="group-meta">' + g.fileCount + ' 个文件 | ' + sizeMB + ' MB</div>' +
       '</div>' +
     '</div>';
   }).join('');
+  // 事件委托：从 data-* 读取数据作为字符串参数，绝不拼进内联 JS
+  el.onchange = function(e) {
+    var cb = e.target;
+    if (cb && cb.classList && cb.classList.contains('group-check')) {
+      toggleSelect(cb.getAttribute('data-key'), cb.checked);
+    }
+  };
+  el.onclick = function(e) {
+    var info = e.target && e.target.closest ? e.target.closest('.group-info') : null;
+    if (info && el.contains(info)) doMergeByKey(info.getAttribute('data-key'));
+  };
 }
 
 function toggleSelect(key, checked) {
@@ -1540,6 +1603,7 @@ async function doMergeByKey(key) {
   toast('开始合并: ' + g.folderName);
   try {
     const data = await api('POST', '/api/merge', { groupKey: g.key });
+    if (!data) { toast('连接中断，请到状态区确认电脑端合并进度'); return; }
     if (data.error) { toast(data.error); return; }
     groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
     toast('合并完成！');
@@ -1552,6 +1616,7 @@ async function doBatchMerge() {
   toast('开始批量合并...');
   try {
     const data = await api('POST', '/api/merge/batch', { groupKeys: Array.from(selectedKeys) });
+    if (!data) { toast('连接中断，请到状态区确认电脑端合并进度'); return; }
     if (data.error) { toast(data.error); return; }
     groups = data.groups || []; selectedKeys.clear(); renderGroups(); updateBatchBtn();
     if (data.failedGroups && data.failedGroups.length > 0) {
@@ -1673,9 +1738,9 @@ function renderUploadList() {
   var html = visibleFiles.map(function(f, i) {
     var checked = uploadSelectedKeys.has(i) ? 'checked' : '';
     return '<div class="group-item">' +
-      '<input type="checkbox" class="group-check" ' + checked + ' onchange="toggleUploadSelect(' + i + ', this.checked)">' +
+      '<input type="checkbox" class="group-check" data-idx="' + i + '" ' + checked + '>' +
       '<div class="group-info"><div class="group-name">' + escHtml(formatUploadName(f.name)) + '</div><div class="group-meta">' + formatMtime(f.mtime) + '</div></div>' +
-      '<span onclick="openVideoPreview(\\\'' + escHtml(f.name) + '\\\')" style="font-size:18px;padding:8px;cursor:pointer;flex-shrink:0" title="预览">▶️</span>' +
+      '<span class="preview-btn" data-name="' + escHtml(f.name) + '" style="font-size:18px;padding:8px;cursor:pointer;flex-shrink:0" title="预览">▶️</span>' +
     '</div>';
   }).join('');
 
@@ -1690,6 +1755,16 @@ function renderUploadList() {
   }
 
   el.innerHTML = html;
+  el.onchange = function(e) {
+    var cb = e.target;
+    if (cb && cb.classList && cb.classList.contains('group-check')) {
+      toggleUploadSelect(Number(cb.getAttribute('data-idx')), cb.checked);
+    }
+  };
+  el.onclick = function(e) {
+    var btn = e.target && e.target.closest ? e.target.closest('.preview-btn') : null;
+    if (btn && el.contains(btn)) openVideoPreview(btn.getAttribute('data-name'));
+  };
   document.getElementById('uploadSelectedBtn').disabled = uploadSelectedKeys.size === 0;
 }
 
@@ -1699,8 +1774,8 @@ function toggleUploadExpand() {
 }
 
 function openVideoPreview(name) {
-  var token = authToken || '';
-  var url = '/api/video-stream?name=' + encodeURIComponent(name) + '&token=' + encodeURIComponent(token);
+  // 同源 video 标签自动携带 HttpOnly Cookie，不把 token 放进 URL
+  var url = '/api/video-stream?name=' + encodeURIComponent(name);
   var overlay = document.getElementById('videoPlayerOverlay');
   var video = document.getElementById('videoPlayer');
   video.src = url;
@@ -1747,9 +1822,10 @@ async function doUploadSelected() {
 
 // === 设置 ===
 async function loadSettings() {
+  const el = document.getElementById('settingsContent');
   try {
     const data = await api('GET', '/api/config');
-    const el = document.getElementById('settingsContent');
+    if (!data || data.error) { el.innerHTML = '<div class="empty">设置加载失败，请重新打开设置页重试</div>'; return; }
     el.innerHTML =
       '<div class="setting-row"><label>扫描间隔(小时)</label><input type="number" id="cfgInterval" value="' + (data.maxIntervalHours || 2.5) + '" step="0.5" min="0.5"></div>' +
       '<div class="setting-row"><label>并发数</label><input type="number" id="cfgConcurrency" value="' + (data.concurrency || 3) + '" min="1" max="8"></div>' +
@@ -1774,16 +1850,19 @@ async function saveSettings() {
       runInBackground: document.getElementById('cfgBackground').value === 'true'
     };
     const data = await api('POST', '/api/config', cfg);
-    if (data.success) toast('设置已保存'); else toast('保存失败');
+    if (data && data.success) toast('设置已保存'); else toast('保存失败');
   } catch (e) { toast('保存失败'); }
 }
 
-// === 轮询（智能节流：空闲时降频，忙碌时保持1秒/次） ===
+// === 轮询（只在登录后运行；401/登出立即彻底停止，杜绝登录页 401 死循环） ===
 var lastStatus = '';
 function startPolling() {
-  if (pollTimer) return;
+  if (pollingActive) return;
+  pollingActive = true;
   function poll() {
+    if (!pollingActive) return;
     updateStatus().then(function() {
+      if (!pollingActive) return;
       // 根据状态决定下次轮询间隔
       var interval = 1000; // 默认1秒
       if (lastStatus === 'idle') interval = 3000; // 空闲时3秒
@@ -1794,18 +1873,18 @@ function startPolling() {
   poll();
 }
 function stopPolling() {
+  pollingActive = false;
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;
   }
 }
-// 页面可见时恢复轮询（防止后台标签页被浏览器节流后彻底停止）
+// 页面可见且已登录进入主面板时才恢复轮询
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden && !pollTimer) startPolling();
-  else if (document.hidden && pollTimer) stopPolling();
+  var mainVisible = !document.getElementById('mainPage').classList.contains('hidden');
+  if (!document.hidden && mainVisible) startPolling();
+  else if (document.hidden) stopPolling();
 });
-
-updateStatus(); startPolling();
 </script>
 </body>
 </html>`
@@ -1835,6 +1914,8 @@ export async function startControlServer(port: number = 9820): Promise<string> {
     })
 
     server.listen(controlPort, '0.0.0.0', () => {
+      const addr = server.address()
+      if (addr && typeof addr === 'object') controlPort = addr.port
       controlServer = server
       const url = getControlUrl()
       console.log('[ControlServer] 已启动:', url)
@@ -1852,6 +1933,9 @@ export async function startControlServer(port: number = 9820): Promise<string> {
 export function stopControlServer(): void {
   if (controlServer) {
     controlServer.close()
+    // Node 18+：立即断开 keep-alive 空闲连接，避免重启端口或退出时被残留连接挂住
+    const s = controlServer as Server & { closeAllConnections?: () => void }
+    if (typeof s.closeAllConnections === 'function') s.closeAllConnections()
     controlServer = null
     console.log('[ControlServer] 已停止')
   }

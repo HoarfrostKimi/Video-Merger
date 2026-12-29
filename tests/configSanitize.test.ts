@@ -40,11 +40,27 @@ describe('sanitizeConfigPatch', () => {
     expect(sanitizeConfigPatch({ uploadEngine: 'hack' })).toEqual({})
   })
 
-  it('HTTP 模式禁改 controlPassword 与 mergedSessions', () => {
+  it('HTTP 模式严格白名单：只放行移动端 7 个设置键，路径/密码/引擎/端口等一律丢弃', () => {
+    const r = sanitizeConfigPatch(
+      {
+        maxIntervalHours: 3, concurrency: 2, pluginLinkage: true,
+        autoOpenFolder: true, autoOpenWebsite: false, autoCloseApp: false, runInBackground: true,
+        controlPassword: 'newpass', mergedSessions: [],
+        biliBrowserPath: 'C:/evil.exe', biliProfileDir: 'C:/p', outputFolder: 'D:/other',
+        inputFolder: 'D:/in', uploadEngine: 'cdp', controlPort: 9999, biliDebugPort: 1234,
+        hiddenFolderKeys: ['x'], autoCleanEnabled: false, darkMode: true
+      },
+      { http: true }
+    )
+    expect(r).toEqual({
+      maxIntervalHours: 3, concurrency: 2, pluginLinkage: true,
+      autoOpenFolder: true, autoOpenWebsite: false, autoCloseApp: false, runInBackground: true
+    })
+  })
+
+  it('controlPassword 的脱敏占位 *** 不覆盖旧密码；IPC 模式允许改密码与 mergedSessions', () => {
+    expect(sanitizeConfigPatch({ controlPassword: '***' })).toEqual({})
     const patch = { controlPassword: 'newpass', mergedSessions: [], runInBackground: true }
-    const r = sanitizeConfigPatch(patch, { http: true })
-    expect(r).toEqual({ runInBackground: true })
-    // IPC 模式允许（桌面设置页需要）
     const d = sanitizeConfigPatch(patch)
     expect(d.controlPassword).toBe('newpass')
     expect(d.mergedSessions).toEqual([])

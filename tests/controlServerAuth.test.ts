@@ -1,0 +1,199 @@
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
+import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs'
+import { join } from 'path'
+import { verifyPassword, isPasswordHash } from '../src/main/authUtils'
+
+const testEnv = vi.hoisted(() => ({
+  dir: `${process.env.TEMP || '/tmp'}/vm-control-auth-${process.pid}-${Math.random().toString(36).slice(2)}`
+}))
+
+vi.mock('electron', () => ({
+  app: { getPath: () => testEnv.dir }
+}))
+
+const { loadConfig, saveConfig, invalidateConfigCache, getConfigPath } = await import('../src/main/config')
+const {
+  startControlServer, stopControlServer, getControlPort,
+  setConfigCallbacks, clearControlSessions, getMobileHtml
+} = await import('../src/main/controlServer')
+
+setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
+
+let base = ''
+let serverStarted = false
+
+async function ensureServer(): Promise<void> {
+  if (serverStarted) return
+  await startControlServer(0)
+  serverStarted = true
+  base = `http://127.0.0.1:${getControlPort()}`
+}
+
+function writePlaintextConfig(password: string): void {
+  const path = getConfigPath()
+  writeFileSync(path, JSON.stringify({ controlPassword: password, inputFolder: 'D:/orig-in', outputFolder: 'D:/orig-out' }), 'utf-8')
+  invalidateConfigCache()
+}
+
+async function http(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { Connection: 'close', ...(opts.headers || {}) }
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  return fetch(base + path, {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+  })
+}
+
+async function login(password = 'mySecret123'): Promise<{ token: string; setCookie: string }> {
+  const res = await http('POST', '/api/login', { body: { password } })
+  expect(res.status).toBe(200)
+  const data = await res.json()
+  return { token: data.token, setCookie: res.headers.get('set-cookie') || '' }
+}
+
+beforeEach(async () => {
+  stopControlServer()
+  serverStarted = false
+  clearControlSessions()
+  mkdirSync(testEnv.dir, { recursive: true })
+  const p = getConfigPath()
+  if (existsSync(p)) rmSync(p, { force: true })
+  invalidateConfigCache()
+})
+
+afterAll(async () => {
+  stopControlServer()
+  clearControlSessions()
+  if (existsSync(testEnv.dir)) rmSync(testEnv.dir, { recursive: true, force: true })
+})
+
+describe('控制服务器认证、CORS 与白名单集成合同', () => {
+  it('未登录拒绝 API；所有响应无 ACAO:*；跨源预检不放行来源头', async () => {
+    writePlaintextConfig('mySecret123')
+    await ensureServer()
+
+    expect((await http('GET', '/api/status')).status).toBe(401)
+    expect((await http('POST', '/api/config', { body: { runInBackground: true } })).status).toBe(401)
+
+    const opt = await http('OPTIONS', '/api/config', { headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' } })
+    expect(opt.headers.get('access-control-allow-origin')).toBeNull()
+    expect(opt.headers.get('access-control-allow-headers')).toBeNull()
+
+    const home = await http('GET', '/')
+    expect(home.status).toBe(200)
+    expect(home.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
+  it('/api/auth-status 不能用密码本身当 token，也不回显 token，无法旁路猜密码', async () => {
+    writePlaintextConfig('mySecret123')
+    await ensureServer()
+
+    const r = await http('GET', '/api/auth-status', { headers: { 'X-Token': 'mySecret123' } })
+    expect(r.status).toBe(200)
+    const d = await r.json()
+    expect(d).toEqual({ needPassword: true, valid: false })
+
+    for (const guess of ['a', '123456', 'mySecret12', 'mySecret1234']) {
+      const res = await http('GET', '/api/auth-status', { headers: { 'X-Token': guess } })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ needPassword: true, valid: false })
+    }
+  })
+
+  it('登录返回随机 Session Token（不等于密码）与 HttpOnly Cookie，支持 Cookie 或 X-Token 鉴权', async () => {
+    writePlaintextConfig('mySecret123')
+    await ensureServer()
+
+    const bad = await http('POST', '/api/login', { body: { password: 'wrong-pass' } })
+    expect(bad.status).toBe(401)
+
+    const { token, setCookie } = await login('mySecret123')
+    expect(token).toMatch(/^[0-9a-f]{64}$/)
+    expect(token).not.toBe('mySecret123')
+    expect(setCookie).toContain('HttpOnly')
+    expect(setCookie).toContain('SameSite=Strict')
+    expect(setCookie).not.toContain('mySecret123')
+
+    // 会话 Cookie 值与 JSON token 一致（供 <video> 自动携带），且不是密码
+    expect(setCookie).toContain('vmSession=' + token)
+
+    expect((await http('GET', '/api/status', { headers: { 'X-Token': token } })).status).toBe(200)
+    const cookieOnly = await http('GET', '/api/status', { headers: { Cookie: 'vmSession=' + token } })
+    expect(cookieOnly.status).toBe(200)
+    expect(cookieOnly.headers.get('access-control-allow-origin')).toBeNull()
+
+    const st = await http('GET', '/api/auth-status', { headers: { Cookie: 'vmSession=' + token } })
+    expect(await st.json()).toEqual({ needPassword: true, valid: true })
+  })
+
+  it('旧版明文密码首次登录成功后自动迁移为 scrypt 哈希落盘', async () => {
+    writePlaintextConfig('legacyPlain456')
+    await ensureServer()
+
+    await login('legacyPlain456')
+    const saved = loadConfig().controlPassword || ''
+    expect(isPasswordHash(saved)).toBe(true)
+    expect(verifyPassword('legacyPlain456', saved)).toBe(true)
+    expect(verifyPassword('wrong', saved)).toBe(false)
+
+    // 迁移后旧明文密码仍可用于登录（哈希校验），但不能当 token 用
+    expect((await http('GET', '/api/status', { headers: { 'X-Token': 'legacyPlain456' } })).status).toBe(401)
+    await login('legacyPlain456')
+  })
+
+  it('视频流拒绝 URL query 里的密码，凭 Session Cookie 通过认证', async () => {
+    writePlaintextConfig('mySecret123')
+    await ensureServer()
+
+    const viaPasswordQuery = await http('GET', '/api/video-stream?name=x.mp4&token=mySecret123')
+    expect(viaPasswordQuery.status).toBe(401)
+
+    const { token } = await login('mySecret123')
+    // 通过认证后找不到文件应回 404 而非 401
+    const viaCookie = await http('GET', '/api/video-stream?name=missing.mp4', { headers: { Cookie: 'vmSession=' + token } })
+    expect(viaCookie.status).toBe(404)
+  })
+
+  it('POST /api/config 带有效会话也只能改 7 个白名单键，拒绝改可执行文件路径/输出目录/引擎', async () => {
+    writePlaintextConfig('mySecret123')
+    await ensureServer()
+    const { token } = await login('mySecret123')
+
+    const res = await http('POST', '/api/config', {
+      headers: { 'X-Token': token },
+      body: {
+        maxIntervalHours: 4, runInBackground: true,
+        biliBrowserPath: 'C:/evil.exe', uploadEngine: 'cdp',
+        outputFolder: 'D:/other-out', controlPassword: 'hacked'
+      }
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true })
+
+    const saved = loadConfig()
+    expect(saved.maxIntervalHours).toBe(4)
+    expect(saved.runInBackground).toBe(true)
+    expect(saved.biliBrowserPath).toBeUndefined()
+    expect(saved.uploadEngine).toBeUndefined()
+    expect(saved.outputFolder).toBe('D:/orig-out')
+    expect(verifyPassword('mySecret123', saved.controlPassword)).toBe(true)
+  })
+
+  it('移动端 HTML 不含内联拼接 key/name 的处理器与 URL token 存储', () => {
+    const html = getMobileHtml()
+    expect(html).not.toContain("onclick=\"doMergeByKey(")
+    expect(html).not.toContain("onchange=\"toggleSelect(")
+    expect(html).not.toContain("location.hash = 'token='")
+    expect(html).not.toContain('&token=')
+    expect(html).toContain('data-key=')
+    expect(html).toContain('el.onclick = function')
+  })
+
+  it('移动端内嵌 script 可通过 JS 语法编译（模板字符串内代码防改坏）', () => {
+    const html = getMobileHtml()
+    const m = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(m).not.toBeNull()
+    expect(() => new Function(m![1])).not.toThrow()
+  })
+})

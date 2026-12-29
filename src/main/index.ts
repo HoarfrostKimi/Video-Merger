@@ -36,7 +36,8 @@ import {
   setIsMainAppMergingCallback,
   setMergeLockCallbacks,
   applyExcludeFilter,
-  clearVideoFileCache
+  clearVideoFileCache,
+  clearControlSessions
 } from './controlServer'
 import * as cleanup from './cleanup'
 import { mergeScanGroups } from './scanUtils'
@@ -47,6 +48,7 @@ import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startCon
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
+import { PASSWORD_MASK } from './authUtils'
 import * as mergedFiles from './mergedFiles'
 import {
   type MergedSession,
@@ -261,14 +263,18 @@ function createWindow(): void {
 
 // ============ IPC 处理 ============
 
-// 加载配置（应用启动时调用）
+// 加载配置（应用启动时调用；控制密码只回传 *** 占位，不回传明文或哈希）
 ipcMain.handle('config:load', async () => {
-  return { success: true, data: loadConfig() }
+  const cfg = loadConfig()
+  return { success: true, data: { ...cfg, controlPassword: cfg.controlPassword ? PASSWORD_MASK : '' } }
 })
 
-// 保存配置（键白名单 + 类型校验 + 数值钳制，防非法值写入磁盘）
+// 保存配置（键白名单 + 类型校验 + 数值钳制，防非法值写入磁盘；密码在 saveConfig 内哈希）
 ipcMain.handle('config:save', async (_event, config: AppConfig) => {
-  saveConfig(sanitizeConfigPatch(config) as AppConfig)
+  const patch = sanitizeConfigPatch(config) as AppConfig
+  const passwordChanging = typeof patch.controlPassword === 'string' && patch.controlPassword !== PASSWORD_MASK
+  saveConfig(patch)
+  if (passwordChanging) clearControlSessions()
   // 同步到控制服务器（排除列表变更时手机端即时生效）
   refreshConfig()
   applyExcludeFilter()

@@ -5,6 +5,7 @@ import { app } from 'electron'
 import { join } from 'path'
 import { statSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, watch } from 'fs'
 import type { MergedSession } from './mergedFiles'
+import { hashPassword, isPasswordHash, PASSWORD_MASK } from './authUtils'
 
 export interface AppConfig {
   inputFolder?: string
@@ -85,7 +86,18 @@ export function loadConfig(): AppConfig {
 export function saveConfig(config: AppConfig): void {
   try {
     const current = configCache || loadConfig()
-    const merged = { ...current, ...config }
+    // 密码脱敏占位符不回写；非空明文统一在落盘前转成 scrypt 哈希
+    const patch: AppConfig = { ...config }
+    if (patch.controlPassword === PASSWORD_MASK) {
+      delete patch.controlPassword
+    } else if (
+      typeof patch.controlPassword === 'string' &&
+      patch.controlPassword !== '' &&
+      !isPasswordHash(patch.controlPassword)
+    ) {
+      patch.controlPassword = hashPassword(patch.controlPassword)
+    }
+    const merged = { ...current, ...patch }
     const path = getConfigPath()
     // 只打印非敏感信息（不打印控制密码）
     const safeMerged: Record<string, unknown> = { ...merged }

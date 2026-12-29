@@ -495,8 +495,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
 
         <div style={settingRowStyle}>
           <Text style={labelStyle}>控制密码</Text>
-          <Input
-            type="text"
+          <Input.Password
             value={draft.controlPassword}
             onChange={(e) => dispatchDraft({ type: 'update', key: 'controlPassword', value: e.target.value })}
             style={{ width: 160 }}
@@ -504,7 +503,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
             size="small"
           />
         </div>
-        <Text type="secondary" style={descStyle}>手机访问时需要输入此密码，留空则无需密码</Text>
+        <Text type="secondary" style={descStyle}>已设置密码时显示 ***（不回传明文）；输入新密码可修改，清空后保存则取消密码</Text>
       </Space>
     </Drawer>
   )
