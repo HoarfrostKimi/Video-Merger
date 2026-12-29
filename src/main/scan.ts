@@ -6,6 +6,8 @@ import { readdir, stat } from 'fs/promises'
 import { loadConfig } from './config'
 import { hasMergedSessionForGroup, isSessionMerged, hasLegacyMergedVideo } from './mergedFiles'
 import type { ScanGroup } from './scanUtils'
+import { isGroupRecording } from './scanUtils'
+export { isGroupRecording, RECORDING_IDLE_MS } from './scanUtils'
 
 // 扫描结果缓存（避免排除/恢复分组时重复遍历文件夹）
 const scanCache = new Map<string, { data: { rootPath: string; folders: ScanGroup[] }; timestamp: number }>()
@@ -266,20 +268,8 @@ export async function performScan(
 
   console.log(`[performScan] 共找到 ${files.length} 个文件，分成 ${groups.length} 组`)
 
-  // 过滤掉「还在录制中」的直播：
-  // 只有「含 PART 文件」且「组内最新文件在最近 RECORDING_IDLE_MS 内还在被写入」才算录制中；
-  // 录制已结束（文件不再变化）的 PART 分段正常显示并可合并。
-  const RECORDING_IDLE_MS = 10 * 60 * 1000 // 10 分钟无写入视为录制已结束
-  const isRecording = (group: { files: FlvFile[] }): boolean => {
-    const hasPartFile = group.files.some((f) => /_PART\d+/i.test(f.name))
-    if (!hasPartFile) return false
-    const now = Date.now()
-    return group.files.some((f) => {
-      const mtime = typeof f.mtimeMs === 'number' ? f.mtimeMs : Date.parse(f.modifiedAt)
-      return Number.isFinite(mtime) && now - mtime < RECORDING_IDLE_MS
-    })
-  }
-  const nonRecordingGroups = groups.filter((g) => !isRecording(g))
+  // 过滤掉「还在录制中」的直播：按最近写入时间判断（不要求 _PART 后缀），停止写入 10 分钟后正常显示
+  const nonRecordingGroups = groups.filter((g) => !isGroupRecording(g.files))
   if (nonRecordingGroups.length !== groups.length) {
     console.log(`[performScan] 隐藏 ${groups.length - nonRecordingGroups.length} 组仍在录制中的直播`)
   }

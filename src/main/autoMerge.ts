@@ -1,148 +1,187 @@
-// autoMerge.ts - 定时自动合并：扫描 → 合并昨天的待合并场次 → 按开关决定是否投稿
-// 从 index.ts 拆出；与主流程相关的动作（记录场次、投稿）通过依赖注入。
+// autoMerge.ts - 定时自动合并：扫描 → 合并昨天未完成的场次 → 按开关决定是否投稿
+// 补跑与重试策略：到达设定时间后，只要当天还未完整跑过一轮就执行（关机错过时间点启动后补跑一次；
+// 正被手动合并占用时下一 tick 自动重试，不提前消耗当天完成记录）。
 
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { loadConfig } from './config'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { performScan } from './scan'
-import { mergeScanGroups } from './scanUtils'
+import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { isSessionMerged } from './mergedFiles'
-import { mergeVideos } from './ffmpeg'
+import { mergeVideos, type MergeVideoOutcome } from './ffmpeg'
 import { genSessionBaseName } from '../shared/naming'
 
 export interface AutoMergeDeps {
-  /** 合并成功后记录场次到 mergedSessions（实现与主流程共用） */
+  /** 合并成功且未跳过文件时记录场次 */
   recordMergedSessionFromPaths: (paths: string[]) => void
   /** 投稿（CDP 或插件流程，由主进程统一分派） */
-  uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[] }>
+  uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[]; ok?: boolean; error?: string }>
+  /** 持久化当天定时合并已完成日期（未注入时退化为进程内记录，方便测试） */
+  saveLastRunDate?: (date: string) => void
 }
 
-/** 合并输出文件名（与桌面/手机端共享 genSessionBaseName） */
-function genAutoMergeFileName(folder: { title: string; date: string; startTimestamp: number }): string {
-  return genSessionBaseName(folder)
+let memoryLastRunDate = ''
+let autoMergeTimer: NodeJS.Timeout | null = null
+let autoMergeInFlight = false
+
+function localDateStr(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/**
- * 执行一次「定时自动合并」：扫描 → 合并所有待合并场次 → 按开关决定是否投稿。
- * 串行合并：定时任务多在夜间无人值守时跑，稳定优先。
- * 已合并过的场次（精确到时间区间）和用户排除的分组都会自动跳过。
- */
-export async function runAutoMerge(deps: AutoMergeDeps): Promise<void> {
+function normalizeOutcome(raw: unknown, filePaths: string[]): MergeVideoOutcome {
+  if (raw && typeof raw === 'object' && Array.isArray((raw as MergeVideoOutcome).usedFiles)) {
+    return raw as MergeVideoOutcome
+  }
+  // 兼容旧测试桩返回 undefined / string
+  return { warning: typeof raw === 'string' ? raw : undefined, usedFiles: filePaths, skippedFiles: [] }
+}
+
+export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
   const cfg = loadConfig()
-  if (!cfg.autoMergeEnabled) return
+  if (!cfg.autoMergeEnabled) return false
   if (!cfg.inputFolder || !cfg.outputFolder) {
     console.log('[autoMerge] 未配置输入/输出文件夹，跳过')
-    return
+    return false
   }
-  if (getIsMerging()) {
-    console.log('[autoMerge] 当前正在合并，跳过本次')
-    return
+  if (getIsMerging() || autoMergeInFlight) {
+    console.log('[autoMerge] 当前正在合并，稍后重试本次')
+    return false
   }
 
-  console.log('[autoMerge] ===== 开始定时合并 =====')
-  const maxIntervalHours = cfg.maxIntervalHours || 2.5
-  const scan = await performScan(cfg.inputFolder, maxIntervalHours, cfg.outputFolder, true)
-  let folders = scan.folders
-  // 第二目录（如 B 站录制）同样纳入自动合并，与手动扫描的 mergeScanGroups 规则一致
-  if (cfg.inputFolder2 && cfg.inputFolder2 !== cfg.inputFolder) {
-    const scan2 = await performScan(cfg.inputFolder2, maxIntervalHours, cfg.outputFolder, true)
-    folders = mergeScanGroups([folders, scan2.folders])
-  }
-  const hidden = new Set(cfg.hiddenFolderKeys || [])
-  const sessions = cfg.mergedSessions || []
-
-  // 只合并「昨天」的场次：定时任务多在凌晨跑，今天还在录的分组不能动，
-  // 更早的日期也不碰（可能是漏跑或用户特意保留的）
-  const pad2 = (n: number) => String(n).padStart(2, '0')
-  const nowD = new Date()
-  nowD.setDate(nowD.getDate() - 1)
-  const yesterday = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())}`
-
-  const pending = folders.filter((f) => {
-    if (f.date !== yesterday) return false
-    if (hidden.has(f.key) || hidden.has(`${f.date}_${f.title}`)) return false
-    return !isSessionMerged(sessions, f.date, f.title, f.startTimestamp, f.lastTimestamp)
-  })
-
-  if (!pending.length) {
-    console.log(`[autoMerge] 没有待合并的场次（仅处理昨天 ${yesterday}）`)
-    return
-  }
-  console.log(`[autoMerge] 发现 ${pending.length} 个待合并场次（昨天 ${yesterday}）`)
-
-  setIsMerging(true)
-  const mergedPaths: string[] = []
+  autoMergeInFlight = true
+  let mergeLockOwned = false
   try {
-    for (const f of pending) {
-      const name = genAutoMergeFileName(f)
-      const outPath = join(cfg.outputFolder, name + '.mp4')
-      if (existsSync(outPath)) {
-        console.log(`[autoMerge] 输出已存在，跳过: ${name}.mp4`)
-        continue
-      }
-      const filePaths = f.files.map((x) => x.path)
-      try {
-        console.log(`[autoMerge] 正在合并: ${name}`)
-        await mergeVideos(filePaths, outPath, () => { /* 定时任务不对外上报进度 */ })
-        deps.recordMergedSessionFromPaths(filePaths)
-        mergedPaths.push(outPath)
-        console.log(`[autoMerge] 合并完成: ${name}`)
-      } catch (e: any) {
-        console.error(`[autoMerge] 合并失败: ${name} -`, e?.message || e)
-      }
+    console.log('[autoMerge] ===== 开始定时合并 =====')
+    const maxIntervalHours = cfg.maxIntervalHours || 2.5
+    const scan = await performScan(cfg.inputFolder, maxIntervalHours, cfg.outputFolder, true)
+    let folders = scan.folders
+    if (cfg.inputFolder2 && cfg.inputFolder2 !== cfg.inputFolder) {
+      const scan2 = await performScan(cfg.inputFolder2, maxIntervalHours, cfg.outputFolder, true)
+      folders = mergeScanGroups([folders, scan2.folders])
     }
-  } finally {
-    setIsMerging(false)
-  }
+    const hidden = new Set(cfg.hiddenFolderKeys || [])
+    const sessions = cfg.mergedSessions || []
 
-  if (!mergedPaths.length) {
-    console.log('[autoMerge] 本次没有产出新文件')
-    return
-  }
-  console.log(`[autoMerge] 本次合并完成 ${mergedPaths.length} 个文件`)
+    // 保守策略保留「只合并昨天」（界面文案已说明），跨午夜以直播首日归昨天口径
+    const yesterdayD = new Date()
+    yesterdayD.setDate(yesterdayD.getDate() - 1)
+    const yesterday = localDateStr(yesterdayD)
 
-  if (cfg.autoMergeUpload) {
+    const pending = folders.filter((f) => {
+      if (f.date !== yesterday) return false
+      if (hidden.has(f.key) || hidden.has(`${f.date}_${f.title}`)) return false
+      return !isSessionMerged(sessions, f.date, f.title, f.startTimestamp, f.lastTimestamp)
+    })
+
+    if (!pending.length) {
+      console.log(`[autoMerge] 没有待合并的场次（仅处理昨天 ${yesterday}）`)
+      return true
+    }
+    console.log(`[autoMerge] 发现 ${pending.length} 个待合并场次（昨天 ${yesterday}）`)
+    if (getIsMerging()) return false
+
+    setIsMerging(true)
+    mergeLockOwned = true
+    const mergedPaths: string[] = []
     try {
-      await deps.uploadMergedFiles(mergedPaths)
-      console.log('[autoMerge] 已打开投稿页，等待插件自动上传')
-    } catch (e: any) {
-      console.error('[autoMerge] 打开投稿页失败:', e?.message || e)
+      for (const f of pending) {
+        const base = genSessionBaseName(f)
+        const outPath = join(cfg.outputFolder, base + '.mp4')
+        if (existsSync(outPath)) {
+          console.log(`[autoMerge] 输出已存在，跳过: ${base}.mp4`)
+          continue
+        }
+        const filePaths = f.files.map((x) => x.path)
+        try {
+          console.log(`[autoMerge] 正在合并: ${base}`)
+          const outcome = normalizeOutcome(
+            await mergeVideos(filePaths, outPath, () => { /* 定时任务不对外上报进度 */ }, `auto-${Date.now()}`),
+            filePaths
+          )
+          if (isFullMergeComplete(outcome, filePaths.length)) {
+            deps.recordMergedSessionFromPaths(filePaths)
+            mergedPaths.push(outPath)
+            console.log(`[autoMerge] 合并完成: ${base}`)
+          } else {
+            // 漏段半成品：不记整场、不自动投稿，留人工检查
+            console.warn(`[autoMerge] 合并有 ${outcome.skippedFiles.length} 个分段被跳过，记为部分完成且不自动投稿: ${base}`)
+          }
+        } catch (e: any) {
+          console.error(`[autoMerge] 合并失败: ${base} -`, e?.message || e)
+        }
+      }
+    } finally {
+      setIsMerging(false)
+      mergeLockOwned = false
     }
-  } else {
-    console.log('[autoMerge] 未开启自动投稿，仅完成合并')
+
+    if (!mergedPaths.length) {
+      console.log('[autoMerge] 本次没有产出可自动投稿的新文件')
+      return true
+    }
+    console.log(`[autoMerge] 本次合并完成 ${mergedPaths.length} 个文件`)
+
+    if (cfg.autoMergeUpload) {
+      try {
+        const res = await deps.uploadMergedFiles(mergedPaths)
+        if (res && res.ok === false) {
+          console.error(`[autoMerge] 自动投稿未完成：${res.error || '部分投稿失败'}`)
+        } else if (cfg.uploadEngine === 'cdp') {
+          console.log('[autoMerge] CDP 自动投稿流程已完成')
+        } else {
+          console.log('[autoMerge] 已打开投稿页，等待插件自动上传')
+        }
+      } catch (e: any) {
+        console.error('[autoMerge] 自动投稿失败:', e?.message || e)
+      }
+    } else {
+      console.log('[autoMerge] 未开启自动投稿，仅完成合并')
+    }
+    return true
+  } catch (e: any) {
+    console.error('[autoMerge] 定时合并流程异常:', e?.message || e)
+    return false
+  } finally {
+    if (mergeLockOwned) setIsMerging(false)
+    autoMergeInFlight = false
   }
 }
 
-/** 已执行过的定时槽位，防止同一时间点重复触发 */
-let lastAutoMergeSlot = ''
-let autoMergeTimer: NodeJS.Timeout | null = null
-
 /**
- * 启动定时合并调度：每 30 秒检查一次是否到达设定时间。
- * 30 秒而非 60 秒，避免整分钟边界抖动导致错过；用槽位去重保证同一分钟只跑一次。
- * 开关在每次 tick 时读取：设置里打开后无需重启即生效。
+ * 启动定时合并调度：每 30 秒检查一次。到达设定 HH:mm 且今天尚未完整跑过时执行；
+ * 忙碌/异常导致未跑成时不记完成日期，下一 tick 自动重试；支持关机错过时间后当天补跑。
  */
+export function shouldTriggerAutoMerge(now: Date, targetTime: string, lastRunDate: string | undefined): boolean {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  return hhmm >= targetTime && lastRunDate !== localDateStr(now)
+}
+
 export function startAutoMergeTimer(deps: AutoMergeDeps): void {
   if (autoMergeTimer) return
   const tick = async (): Promise<void> => {
+    if (autoMergeInFlight) return
     try {
       const cfg = loadConfig()
       if (!cfg.autoMergeEnabled) return
       const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
-      if ((cfg.autoMergeTime || '03:00') !== hhmm) return
-      const slot = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${hhmm}`
-      if (lastAutoMergeSlot === slot) return
-      lastAutoMergeSlot = slot
-      await runAutoMerge(deps)
+      const today = localDateStr(now)
+      const doneDate = cfg.autoMergeLastRunDate || memoryLastRunDate
+      if (!shouldTriggerAutoMerge(now, cfg.autoMergeTime || '03:00', doneDate)) return
+
+      const completed = await runAutoMerge(deps)
+      if (completed) {
+        memoryLastRunDate = today
+        deps.saveLastRunDate?.(today)
+      }
     } catch (e: any) {
       console.error('[autoMerge] 调度异常:', e?.message || e)
     }
   }
   autoMergeTimer = setInterval(() => { void tick() }, 30 * 1000)
-  console.log('[autoMerge] 定时合并调度已启动（每 30 秒检查一次）')
+  console.log('[autoMerge] 定时合并调度已启动（每 30 秒检查，支持漏跑补跑与忙碌重试）')
 }
 
 export function stopAutoMergeTimer(): void {

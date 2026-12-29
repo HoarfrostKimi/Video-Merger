@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen } from 'electron'
-import { join, basename } from 'path'
+import { join, basename, resolve } from 'path'
 import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
 import { execFile } from 'child_process'
@@ -15,7 +15,7 @@ import trayIconPath from '../../resources/tray.png?asset'
 import trayIconPath125 from '../../resources/tray@1.25x.png?asset'
 import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
 import trayIconPath2 from '../../resources/tray@2x.png?asset'
-import { getVideoInfo, convertToMp4, mergeVideos } from './ffmpeg'
+import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, isFfmpegAvailable, type MergeVideoOutcome } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import {
   startControlServer,
@@ -40,7 +40,7 @@ import {
   clearControlSessions
 } from './controlServer'
 import * as cleanup from './cleanup'
-import { mergeScanGroups } from './scanUtils'
+import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { isPathUnderBases, isSafeMp4FileName, isPathEqualOrUnderBases } from './pathUtils'
 import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
@@ -61,6 +61,43 @@ import {
 } from './mergedFiles'
 
 let mainWindow: BrowserWindow | null = null
+let confirmedTaskQuit = false // 已确认过“带任务退出”，before-quit / window-all-closed 不再二次询问
+
+function hasRunningTasks(): boolean {
+  return getIsMerging() || getActiveMergeCount() > 0 || cdpUploadRunning
+}
+
+/** 手动退出前询问如何处理正在跑的合并/投稿任务（自动 close 设置后的 forceQuit 直接退出） */
+function confirmQuitIfBusy(): boolean {
+  if (hasRunningTasks() && !confirmedTaskQuit) {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const opts = {
+      type: 'warning' as const,
+      title: '任务正在进行',
+      message: '当前有合并或投稿任务正在进行。',
+      detail: '退出将终止本进程内正在进行的 ffmpeg 任务；选择“后台继续”则最小化到托盘继续运行。',
+      buttons: ['后台继续运行', '退出并终止任务', '取消'],
+      defaultId: 0,
+      cancelId: 2
+    }
+    const choice = win ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts)
+    if (choice === 2) return false
+    if (choice === 0) {
+      forceQuit = false
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+      createTray()
+      return false
+    }
+  }
+  confirmedTaskQuit = true
+  forceQuit = true
+  return true
+}
+
+function normDirKey(p: string): string {
+  const r = resolve(p)
+  return process.platform === 'win32' ? r.toLowerCase() : r
+}
 
 // 进度存储（渲染进程通过轮询获取，不依赖 contextBridge 的监听器回调）
 let mergeProgress = 0
@@ -200,8 +237,7 @@ function updateTrayMenu(): void {
     {
       label: '退出',
       click: () => {
-        forceQuit = true
-        app.quit()
+        if (confirmQuitIfBusy()) app.quit()
       }
     }
   ])
@@ -236,15 +272,21 @@ function createWindow(): void {
     mainWindow!.show()
   })
 
-  // 拦截关闭窗口：后台运行模式下隐藏到托盘而不是退出
+  // 拦截关闭窗口：有任务先确认；后台运行模式下隐藏到托盘而不是退出（隐藏前确保托盘存在）
   mainWindow.on('close', (e) => {
-    if (!forceQuit) {
-      const config = loadConfig()
-      if (config.runInBackground) {
+    if (forceQuit) return
+    if (hasRunningTasks() && !confirmedTaskQuit) {
+      if (!confirmQuitIfBusy()) {
         e.preventDefault()
-        mainWindow!.hide()
-        console.log('[App] 窗口已隐藏到托盘')
       }
+      return
+    }
+    const config = loadConfig()
+    if (config.runInBackground) {
+      e.preventDefault()
+      createTray()
+      mainWindow!.hide()
+      console.log('[App] 窗口已隐藏到托盘')
     }
   })
 
@@ -274,20 +316,25 @@ ipcMain.handle('config:load', async () => {
   return { success: true, data: { ...cfg, controlPassword: cfg.controlPassword ? PASSWORD_MASK : '' } }
 })
 
-// 保存配置（键白名单 + 类型校验 + 数值钳制，防非法值写入磁盘；密码在 saveConfig 内哈希）
+// 保存配置（键白名单 + 类型校验 + 数值钳制；写盘失败真实返回失败；密码在 saveConfig 内哈希）
 ipcMain.handle('config:save', async (_event, config: AppConfig) => {
   const patch = sanitizeConfigPatch(config) as AppConfig
   const passwordChanging = typeof patch.controlPassword === 'string' && patch.controlPassword !== PASSWORD_MASK
-  saveConfig(patch)
+  const ok = saveConfig(patch)
+  if (!ok) return { success: false, message: '配置写入失败（配置损坏或磁盘异常），未保存' }
   if (passwordChanging) clearControlSessions()
+  if (patch.runInBackground !== undefined) {
+    if (patch.runInBackground) createTray()
+    else destroyTray()
+  }
   // 同步到控制服务器（排除列表变更时手机端即时生效）
   refreshConfig()
   applyExcludeFilter()
   return { success: true }
 })
 
-// 1. 选择文件夹
-ipcMain.handle('dialog:selectFolder', async () => {
+// 1. 选择文件夹（autoSave=false 供选择“额外扫描目录”等场景，不覆盖主输入目录）
+ipcMain.handle('dialog:selectFolder', async (_event, autoSave: boolean = true) => {
   const result = await dialog.showOpenDialog({
     properties: ['openDirectory']
   })
@@ -295,8 +342,7 @@ ipcMain.handle('dialog:selectFolder', async () => {
     return { success: false, message: '未选择文件夹' }
   }
   const folder = result.filePaths[0]
-  // 自动保存
-  saveConfig({ inputFolder: folder })
+  if (autoSave !== false) saveConfig({ inputFolder: folder })
   return { success: true, data: folder }
 })
 
@@ -310,7 +356,7 @@ ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHo
   try {
     const bypass = bypassCache !== false
     let result = await performScan(folderPath, maxIntervalHours, outputFolder, bypass)
-    if (folderPath2 && folderPath2 !== folderPath) {
+    if (folderPath2 && normDirKey(folderPath2) !== normDirKey(folderPath)) {
       const result2 = await performScan(folderPath2, maxIntervalHours, outputFolder, bypass)
       result = { rootPath: folderPath, folders: mergeScanGroups([result.folders, result2.folders]) }
     }
@@ -406,13 +452,20 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
 
   try {
     mergeProgress = 0
-    const warning = await mergeVideos(filePaths, outputPath, (percent) => {
+    const outcome: MergeVideoOutcome = await mergeVideos(filePaths, outputPath, (percent) => {
       mergeProgress = percent
-    })
+    }, `single-${Date.now()}`)
     mergeProgress = 100
-    // 合并成功，记录该场次（方案 A：区分同一天多场直播）
-    recordMergedSessionFromPaths(filePaths)
-    return { success: true, data: warning }
+    mergedFiles.invalidateCache()
+    clearVideoFileCache()
+    // 只有全部目标分段都参与合并时才写整场 mergedSessions
+    if (isFullMergeComplete(outcome, filePaths.length)) {
+      recordMergedSessionFromPaths(filePaths)
+    } else {
+      clearScanCache()
+      console.warn(`[video:merge] 有 ${outcome.skippedFiles.length} 个分段被跳过/剔除，不记整场已合并`)
+    }
+    return { success: true, data: outcome.warning }
   } catch (error: any) {
     mergeProgress = 0
     return { success: false, message: error.message }
@@ -435,6 +488,7 @@ interface BatchMergeResult {
   success: boolean
   warning?: string
   error?: string
+  skippedCount?: number
 }
 
 ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concurrency: number = 3) => {
@@ -514,15 +568,16 @@ ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concu
         }
 
         try {
-          const warning = await mergeVideos(task.filePaths, task.outputPath, (percent) => {
+          const outcome = await mergeVideos(task.filePaths, task.outputPath, (percent) => {
             batchMergeProgress.set(task.taskId, percent)
-          }, undefined, estimatedDurations[taskIndex])
+          }, task.taskId, estimatedDurations[taskIndex])
           batchMergeProgress.set(task.taskId, 100)
           results.push({
             taskId: task.taskId,
             folderName: task.folderName,
             success: true,
-            warning
+            warning: outcome.warning,
+            skippedCount: outcome.skippedFiles.length
           })
         } catch (error: any) {
           batchMergeProgress.set(task.taskId, -1) // -1 表示失败
@@ -545,13 +600,24 @@ ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concu
       batchMergeProgress.delete(task.taskId)
     }
 
-    // 合并成功，记录各场次（方案 A：精确匹配用，区分同一天多场直播）
+    // 仅对没有任何跳过分段的任务记录整场已合并；存在跳过分段只清理缓存不隐藏剩余源文件
     const taskByKey = new Map(tasks.map((t) => [t.taskId, t]))
+    let anyMerged = false
     for (const r of results) {
       if (r.success) {
-        const t = taskByKey.get(r.taskId)
-        if (t) recordMergedSessionFromPaths(t.filePaths)
+        anyMerged = true
+        if ((r.skippedCount ?? 0) === 0) {
+          const t = taskByKey.get(r.taskId)
+          if (t) recordMergedSessionFromPaths(t.filePaths)
+        } else {
+          console.warn(`[video:batchMerge] ${r.folderName} 有 ${r.skippedCount} 个分段跳过，不记整场`)
+        }
       }
+    }
+    if (anyMerged) {
+      mergedFiles.invalidateCache()
+      clearVideoFileCache()
+      clearScanCache()
     }
 
     return { success: true, data: [...results, ...rejectedTasks] }
@@ -577,17 +643,42 @@ ipcMain.handle('video:convert', async (event, filePath: string, outputPath: stri
       !isPathUnderBases(filePath, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder])) {
     return { success: false, message: '路径不合法（必须位于设置的输入/输出目录内）' }
   }
+  if (getIsMerging()) {
+    return { success: false, message: '当前有合并任务在进行，请完成后再转换（避免输出/磁盘并发冲突）' }
+  }
+  setIsMerging(true)
   try {
     convertProgress = 0
     await convertToMp4(filePath, outputPath, (percent) => {
       convertProgress = percent
-    })
+    }, `convert-${Date.now()}`)
     convertProgress = 100
+    mergedFiles.invalidateCache()
+    clearVideoFileCache()
     return { success: true }
   } catch (error: any) {
     convertProgress = 0
     return { success: false, message: error.message }
+  } finally {
+    setIsMerging(false)
   }
+})
+
+// 取消合并/转换任务（接通 ffmpeg.cancelMerge）
+ipcMain.handle('merge:cancel', (_event, taskId: unknown) => {
+  if (typeof taskId !== 'string' || !taskId) return { success: false, message: '缺少任务 ID' }
+  return { success: true, data: { cancelled: cancelMerge(taskId) } }
+})
+
+ipcMain.handle('merge:cancelAll', () => {
+  const cancelled = cancelAllMerges()
+  return { success: true, data: { cancelled } }
+})
+
+// FFmpeg 可执行文件健康检查（替代假“FFmpeg 就绪”静态标签）
+ipcMain.handle('app:checkFfmpeg', async () => {
+  const ok = await isFfmpegAvailable()
+  return { success: true, data: { ok } }
 })
 
 // 8. 获取当前进度（渲染进程轮询调用）
@@ -674,7 +765,8 @@ ipcMain.handle('control:toggle', async (_event, enabled: boolean, port?: number)
 
 // 18b. 获取局域网 IP 和端口（供桌面端显示）
 ipcMain.handle('network:getInfo', () => {
-  return { success: true, data: { ip: getLocalIP(), port: getControlPort() } }
+  const listening = !!getControlUrl()
+  return { success: true, data: { ip: getLocalIP(), port: getControlPort(), listening } }
 })
 
 // 19. 最小化到托盘（后台运行）
@@ -698,6 +790,7 @@ ipcMain.handle('window:restoreFromTray', () => {
 
 // 21. 真正退出应用
 ipcMain.handle('app:forceQuit', () => {
+  confirmedTaskQuit = true
   forceQuit = true
   app.quit()
   return { success: true }
@@ -849,7 +942,14 @@ interface CleanupFileItem {
 
 ipcMain.handle('files:listAll', async () => {
   const config = loadConfig()
-  const inputFolders = [config.inputFolder, config.inputFolder2].filter(Boolean) as string[]
+  const rawInputFolders = [config.inputFolder, config.inputFolder2].filter(Boolean) as string[]
+  const seenDirs = new Set<string>()
+  const inputFolders = rawInputFolders.filter((dir) => {
+    const k = normDirKey(dir)
+    if (seenDirs.has(k)) return false
+    seenDirs.add(k)
+    return true
+  })
   const outputFolder = config.outputFolder || ''
   const segments: CleanupFileItem[] = []
   const merged: CleanupFileItem[] = []
@@ -907,21 +1007,25 @@ ipcMain.handle('files:listAll', async () => {
 
   if (outputFolder && existsSync(outputFolder)) {
     try {
-      const entries = await readdir(outputFolder)
-      for (const name of entries) {
-        // 跳过隐藏文件（合并中的 .merge-tmp-*.mp4 临时产物）
-        if (name.startsWith('.') || !name.toLowerCase().endsWith('.mp4')) continue
-        const full = join(outputFolder, name)
-        try {
-          const s = await stat(full)
-          const { date, title } = parseMergedFileName(name)
-          merged.push({ path: full, name, size: s.size, mtime: s.mtimeMs, date, title })
-        } catch {
-          // 忽略单个文件读取失败
+      // 递归收集（与 performScan 查找已合并 MP4 及清理递归口径一致）
+      const walkMerged = async (dir: string): Promise<void> => {
+        const entries = await readdir(dir, { withFileTypes: true })
+        for (const entry of entries) {
+          if (entry.name.startsWith('.')) continue
+          const full = join(dir, entry.name)
+          if (entry.isDirectory()) await walkMerged(full)
+          else if (entry.isFile() && entry.name.toLowerCase().endsWith('.mp4')) {
+            try {
+              const s = await stat(full)
+              const { date, title } = parseMergedFileName(entry.name)
+              merged.push({ path: full, name: entry.name, size: s.size, mtime: s.mtimeMs, date, title })
+            } catch { /* 忽略单个文件读取失败 */ }
+          }
         }
       }
+      await walkMerged(outputFolder)
     } catch {
-      // 输出目录不存在
+      // 输出目录不可读
     }
   }
 
@@ -1044,7 +1148,7 @@ const cleanupDeps: cleanup.CleanupDeps = {
     ...getServedFilePaths(),
     ...cdpUploadPaths
   ],
-  scanMergedFolder: (folder) => mergedFiles.scanFolderAsync(folder),
+  scanMergedFolder: (folder) => mergedFiles.scanFolderAsync(folder, { recursive: true }),
   trashFile: (p) => shell.trashItem(p),
   onFilesChanged: () => {
     clearScanCache()
@@ -1069,29 +1173,29 @@ const cleanupDeps: cleanup.CleanupDeps = {
  *
  * @returns 注册后的本地文件 URL 列表（CDP 方案下为空数组）
  */
-async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: string[] }> {
+async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: string[]; ok: boolean; error?: string }> {
   // 重置投稿完成状态
   resetUploadDone()
 
   const cfg = loadConfig()
   if (isCdpEngine(cfg)) {
-    // CDP 方案：不等插件，直接在这里跑完并置完成信号
-    const { ok } = await runCdpUpload(filePaths)
+    const { ok, error } = await runCdpUpload(filePaths)
     if (ok) {
       markUploadDone()
       console.log('[uploadMergedFiles] CDP 投稿完成')
-    } else {
-      console.error('[uploadMergedFiles] CDP 投稿未全部成功，详见日志')
+      return { fileUrls: [], ok: true }
     }
-    return { fileUrls: [] }
+    const msg = error || 'CDP 投稿未全部成功'
+    console.error('[uploadMergedFiles] CDP 投稿未全部成功：', msg)
+    return { fileUrls: [], ok: false, error: msg }
   }
 
   const fileUrls = await registerFilesForServe(filePaths)
   // 打开B站投稿页
   let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
   bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
-  shell.openExternal(bilibiliUrl)
-  return { fileUrls }
+  await shell.openExternal(bilibiliUrl)
+  return { fileUrls, ok: true }
 }
 
 /**
@@ -1105,6 +1209,7 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
   const logFile = join(app.getPath('userData'), 'bili-cdp.log')
   try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿（v${app.getVersion()}）=====\n`, { flag: 'w' }) } catch { /* ignore */ }
   const logToRenderer = (msg: string) => {
+    cdpStatusText = msg.slice(0, 140)
     console.log('[BiliCDP]', msg)
     // 落盘：弹窗遮挡或窗口关闭后仍能拿到完整报错，不必靠截图
     try {
@@ -1125,8 +1230,12 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
       profileDirectory: opts.profileDirectory,
       debugPort: opts.debugPort,
       appUserDataRoot: app.getPath('userData'),
+      screenshotDir: join(app.getPath('userData'), 'bili-cdp-logs'),
     }, logToRenderer)
-    return { ok: result.ok, result }
+    const errorSummary = result.ok
+      ? undefined
+      : (result.results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.error || '失败'}`).join('；') || '部分视频投稿失败')
+    return { ok: result.ok, result, error: errorSummary }
   } catch (err) {
     const message = (err as Error).message
     logToRenderer(`✗ 投稿失败: ${message}`)
@@ -1144,6 +1253,8 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
  * 同一时间只允许一轮投稿，后来的请求直接拒绝并说明原因（不静默吞掉）。
  */
 let cdpUploadRunning = false
+let cdpStatusText = ''
+let cdpStartedAt = 0
 
 async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?: BatchResult; error?: string }> {
   // 路径校验：投稿文件必须位于输出目录内（IPC / 手机端 / 定时任务三条入口共用）
@@ -1168,6 +1279,8 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
   }
 
   cdpUploadRunning = true
+  cdpStartedAt = Date.now()
+  cdpStatusText = '正在启动 CDP 投稿...'
   cdpUploadPaths = filePaths.slice()
   try {
     return await runCdpUploadInner(filePaths)
@@ -1189,18 +1302,42 @@ ipcMain.handle('bili:uploadByCdp', async (_event, filePaths: string[]) => {
   return { success: ok, data: result, message: error }
 })
 
-ipcMain.handle('mergedFiles:upload', async (_event, filePaths: string[]) => {
-  if (!filePaths || filePaths.length === 0) {
+ipcMain.handle('mergedFiles:upload', async (_event, filePaths: unknown) => {
+  if (!Array.isArray(filePaths) || filePaths.length === 0 || !filePaths.every((p) => typeof p === 'string')) {
     return { success: false, message: '未指定文件' }
   }
-  const { fileUrls } = await uploadMergedFiles(filePaths)
-  return { success: true, data: { fileUrls } }
+  try {
+    const { fileUrls, ok, error } = await uploadMergedFiles(filePaths as string[])
+    return { success: ok, data: { fileUrls }, message: error || (ok ? undefined : '投稿未全部成功') }
+  } catch (e: any) {
+    return { success: false, message: e?.message || '投稿失败' }
+  }
+})
+
+ipcMain.handle('bili:getStatus', () => {
+  return {
+    success: true,
+    data: { running: cdpUploadRunning, message: cdpStatusText, startedAt: cdpStartedAt }
+  }
 })
 
 // 设置用户数据目录（开发模式用项目内目录，打包后用系统默认目录）
 if (is.dev) {
   app.setPath('userData', join(__dirname, '../../user-data'))
 }
+
+// 单实例锁：拿不到锁立即退出，防止双开抢端口/覆盖 config.json/并发重复合并投稿
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+  process.exit(0)
+}
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+})
 
 // 全局未捕获异常处理
 process.on('uncaughtException', (error) => {
@@ -1271,18 +1408,22 @@ app.whenReady().then(() => {
     refreshConfig()
     applyExcludeFilter()
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('config-changed')
+      mainWindow.webContents.send('config:updated')
     }
   })
 
   // 清理上次崩溃残留的合并临时文件（不受自动清理开关影响，属于垃圾回收）
   void cleanup.cleanupStaleMergeTemps(config.outputFolder)
 
-  // 自动清理：以场次为单位删除 N 天前的录制片段与合并产物（永久删除，默认开启）
+  // 自动清理：显式开启后按保留天数移至回收站（默认关闭）
   cleanup.startAutoCleanup(cleanupDeps)
 
-  // 定时自动合并：到点扫描并合并待处理场次（默认关闭）
-  startAutoMergeTimer({ recordMergedSessionFromPaths, uploadMergedFiles })
+  // 定时自动合并：到点扫描并合并昨天场次（支持关机漏跑当天补跑与忙碌重试）
+  startAutoMergeTimer({
+    recordMergedSessionFromPaths,
+    uploadMergedFiles,
+    saveLastRunDate: (date) => { saveConfig({ autoMergeLastRunDate: date }) }
+  })
 
   // 后台运行模式：创建托盘图标
   if (config.runInBackground) {
@@ -1313,6 +1454,8 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   forceQuit = true
+  // 退出前终止仍在跑的 ffmpeg 子进程，避免残留进程继续写临时文件
+  try { cancelAllMerges() } catch { /* ignore */ }
   stopControlServer()
   destroyTray()
   // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O

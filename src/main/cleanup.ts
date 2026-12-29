@@ -211,7 +211,7 @@ export async function listVideoFiles(
   const exclude = opts.exclude ?? []
   const candidates: string[] = []
   const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > 4) return
+    if (depth > (opts.depth ?? 32)) return
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -279,7 +279,11 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
 
   // 1) 收集分段（inputFolder / inputFolder2，递归含主播子目录；排除输出目录）
   const segments: CleanupSegmentInput[] = []
+  const seenInputDirs = new Set<string>()
   for (const folder of [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[]) {
+    const key = normPath(folder)
+    if (seenInputDirs.has(key)) continue
+    seenInputDirs.add(key)
     segments.push(...await listVideoFiles(folder, /\.(flv|m4s|blv)$/i, { exclude: [cfg.outputFolder || ''] }))
   }
 
@@ -304,16 +308,26 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
   let nMp4 = 0
   const deletedSegPaths: string[] = []
   const deletedMp4Names: string[] = []
+  // TOCTOU 收敛：删除循环期间每次复查是否开始合并、文件 mtime 是否最近有变化（仍在写入/新被替换）
+  const selectionNow = Date.now()
   for (const p of selection.segments) {
+    if (deps.isMerging()) { console.warn('[autoCleanup] 检测到开始合并，中止剩余清理'); break }
     try {
-      if (existsSync(p)) { await deps.trashFile(p); nSeg++; deletedSegPaths.push(p) }
+      if (!existsSync(p)) continue
+      const st = await stat(p)
+      if (!st.isFile() || selectionNow - st.mtimeMs < RECORDING_IDLE_MS) continue
+      await deps.trashFile(p); nSeg++; deletedSegPaths.push(p)
     } catch (e) {
       console.warn('[autoCleanup] 片段移至回收站失败:', p, e)
     }
   }
   for (const p of selection.mp4s) {
+    if (deps.isMerging()) { console.warn('[autoCleanup] 检测到开始合并，中止剩余清理'); break }
     try {
-      if (existsSync(p)) { await deps.trashFile(p); nMp4++; deletedMp4Names.push(basename(p)) }
+      if (!existsSync(p)) continue
+      const st = await stat(p)
+      if (!st.isFile()) continue
+      await deps.trashFile(p); nMp4++; deletedMp4Names.push(basename(p))
     } catch (e) {
       console.warn('[autoCleanup] 合并视频移至回收站失败:', p, e)
     }
@@ -345,8 +359,8 @@ function isInsideDir(root: string, dir: string): boolean {
 async function pruneEmptyStreamerDirs(deletedPaths: string[], inputRoots: string[]): Promise<void> {
   const dirs = new Set(deletedPaths.map((p) => dirname(p)))
   for (let dir of dirs) {
-    // 逐级向上，最多 4 层（与 listVideoFiles 的递归深度一致），且绝不越过输入根
-    for (let i = 0; i < 4; i++) {
+    // 逐级向上（与 listVideoFiles 默认递归深度一致），且绝不越过输入根
+    for (let i = 0; i < 32; i++) {
       if (!inputRoots.some((r) => isInsideDir(r, dir))) break
       try {
         const entries = await readdir(dir)

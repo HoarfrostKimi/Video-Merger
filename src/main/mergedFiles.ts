@@ -10,6 +10,8 @@ export interface MergedFile {
   name: string
   path: string
   mtime: number
+  /** 文件字节数（可选，供上传弹窗大小列/统计使用） */
+  size?: number
 }
 
 /**
@@ -202,12 +204,9 @@ interface CacheEntry {
 /** scanFolder 结果缓存，按 folderPath 索引 */
 const scanCache = new Map<string, CacheEntry>()
 
-/** 标记缓存是否需要强制刷新 */
-let cacheInvalidated = false
-
-/** 主动使缓存失效，下次 scanFolder 调用将强制重新扫描 */
+/** 主动使全部目录缓存失效（清空 Map，避免全局布尔被第一个访问的目录消费掉） */
 export function invalidateCache(): void {
-  cacheInvalidated = true
+  scanCache.clear()
 }
 
 /** 从合并文件名提取直播日期和时间（兼容新旧格式） */
@@ -233,53 +232,68 @@ function extractLiveTimestamp(fileName: string): number {
 }
 
 /** 由文件名 + mtime 构建排序后的合并文件列表（同步/异步扫描共用） */
-function buildEntries(folderPath: string, items: Array<{ name: string; mtimeMs: number }>): MergedFile[] {
+function buildEntries(items: Array<{ name: string; path: string; mtimeMs: number; size?: number }>): MergedFile[] {
   return items
     .filter((it) => !it.name.startsWith('.') && it.name.toLowerCase().endsWith('.mp4'))
     .map((it) => ({
       name: it.name,
-      path: join(folderPath, it.name),
-      // 使用直播时间戳（从文件名解析）而非文件修改时间
+      path: it.path,
+      size: it.size,
+      // 使用直播时间戳（从文件名解析），解析不到退回文件修改时间
       mtime: extractLiveTimestamp(it.name) || it.mtimeMs
     }))
     .sort((a, b) => b.mtime - a.mtime)
     .map((e, i) => ({ index: i, ...e }))
 }
 
-/** 读取缓存；未命中返回 null。命中/未命中都会消费失效标记。 */
+/** 读取缓存；未命中返回 null */
 function readCache(folderPath: string): MergedFile[] | null {
-  if (!cacheInvalidated) {
-    const cached = scanCache.get(folderPath)
-    if (cached && Date.now() - cached.timestamp < MERGED_FILES_CACHE_TTL) {
-      return cached.data
-    }
+  const cached = scanCache.get(folderPath)
+  if (cached && Date.now() - cached.timestamp < MERGED_FILES_CACHE_TTL) {
+    return cached.data
   }
-  cacheInvalidated = false
   return null
 }
 
-/** 扫描文件夹中所有 MP4 文件，按直播时间倒序（异步 I/O + 并发池 stat，不阻塞主进程） */
-export async function scanFolderAsync(folderPath: string): Promise<MergedFile[]> {
-  const cached = readCache(folderPath)
+/** 扫描文件夹中的 MP4 文件，按直播时间倒序；opts.recursive=true 时递归子目录（自动清理用） */
+export async function scanFolderAsync(folderPath: string, opts?: { recursive?: boolean }): Promise<MergedFile[]> {
+  const cached = opts?.recursive ? null : readCache(folderPath)
   if (cached) return cached
   if (!folderPath || !existsSync(folderPath)) return []
   try {
-    const allFiles = await readdir(folderPath)
-    const mp4Names = allFiles.filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.mp4'))
-    const items: Array<{ name: string; mtimeMs: number }> = []
+    const paths: string[] = []
+    const collect = async (dir: string): Promise<void> => {
+      const entries: Array<string | { name: string; isDirectory(): boolean; isFile(): boolean }> = opts?.recursive
+        ? await readdir(dir, { withFileTypes: true }) as any
+        : (await readdir(dir) as unknown as string[]).map((name) => ({ name, isDirectory: () => false, isFile: () => true }))
+      for (const entry of entries) {
+        const entryName = typeof entry === 'string' ? entry : entry.name
+        if (entryName.startsWith('.')) continue
+        const full = join(dir, entryName)
+        const isDir = typeof entry !== 'string' && entry.isDirectory()
+        const isFile = typeof entry === 'string' || entry.isFile()
+        if (isDir && opts?.recursive) await collect(full)
+        else if (isFile && entryName.toLowerCase().endsWith('.mp4')) paths.push(full)
+      }
+    }
+    await collect(folderPath)
+
+    const items: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
     let idx = 0
     const worker = async (): Promise<void> => {
-      while (idx < mp4Names.length) {
-        const name = mp4Names[idx++]
+      while (idx < paths.length) {
+        const full = paths[idx++]
         try {
-          const st = await stat(join(folderPath, name))
-          items.push({ name, mtimeMs: st.mtimeMs })
+          const st = await stat(full)
+          if (typeof st.isFile !== 'function' || st.isFile()) {
+            items.push({ name: basename(full), path: full, mtimeMs: st.mtimeMs, size: st.size })
+          }
         } catch { /* 单个文件读不到，跳过 */ }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(16, mp4Names.length) }, () => worker()))
-    const result = buildEntries(folderPath, items)
-    scanCache.set(folderPath, { data: result, timestamp: Date.now() })
+    await Promise.all(Array.from({ length: Math.min(16, paths.length) }, () => worker()))
+    const result = buildEntries(items)
+    if (!opts?.recursive) scanCache.set(folderPath, { data: result, timestamp: Date.now() })
     return result
   } catch (err) {
     console.error('[scanFolder] 异常:', err)
@@ -296,8 +310,12 @@ export function scanFolder(folderPath: string): MergedFile[] {
     const allFiles = readdirSync(folderPath)
     const items = allFiles
       .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.mp4'))
-      .map((f) => ({ name: f, mtimeMs: statSync(join(folderPath, f)).mtimeMs }))
-    const result = buildEntries(folderPath, items)
+      .map((f) => {
+        const full = join(folderPath, f)
+        const st = statSync(full)
+        return { name: f, path: full, mtimeMs: st.mtimeMs, size: st.size }
+      })
+    const result = buildEntries(items)
     scanCache.set(folderPath, { data: result, timestamp: Date.now() })
     return result
   } catch (err) {

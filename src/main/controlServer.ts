@@ -8,7 +8,7 @@ import { createReadStream, statSync } from 'fs'
 import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
-import { mergeScanGroups } from './scanUtils'
+import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { genSessionBaseName } from '../shared/naming'
 import { CONFIG_LIMITS } from '../shared/configRules'
 import { parseRange } from './httpUtils'
@@ -69,7 +69,7 @@ let mergeActiveTasks = 0
 let mergeConcurrencyUsed = 1
 let lastGroups: VideoGroup[] = []
 let configRef: AppConfig = {}
-let saveConfigFn: ((config: AppConfig) => void) | null = null
+let saveConfigFn: ((config: AppConfig) => void | boolean) | null = null
 let loadConfigFn: (() => AppConfig) | null = null
 /** 强制失效主 App 配置缓存（确保手机端读取到磁盘最新配置） */
 let invalidateConfigCacheFn: (() => void) | null = null
@@ -126,7 +126,7 @@ const MERGED_FILES_CACHE_TTL = 5000 // 5秒缓存
 let mobileHtmlCache = ''
 
 // 视频文件信息缓存（避免每次 Range 请求都 statSync）
-const videoFileCache = new Map<string, { path: string; size: number }>()
+const videoFileCache = new Map<string, { path: string; size: number; cachedAt: number }>()
 
 /** 清空视频文件信息缓存与合并列表缓存。
  *  桌面端删除文件 / 自动清理后必须调用，否则手机端预览会拿着已删除文件的旧路径/旧大小继续服务。 */
@@ -154,7 +154,7 @@ export function getLocalIP(): string {
 /** 设置配置回调 */
 export function setConfigCallbacks(
   loadConfig: () => AppConfig,
-  saveConfig: (config: AppConfig) => void,
+  saveConfig: (config: AppConfig) => void | boolean,
   invalidateConfigCache?: () => void
 ): void {
   loadConfigFn = loadConfig
@@ -525,12 +525,13 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!nameParam) { res.writeHead(400); res.end('Missing name'); return }
       // 缓存文件路径和大小，避免每次 Range 请求都 statSync
       let cached = videoFileCache.get(nameParam)
-      if (!cached) {
-        const files = cachedMergedFiles.length > 0 ? cachedMergedFiles : await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
-        const found = files.find((f: any) => f.name === nameParam || String(f.index) === nameParam)
+      // 缓存 5 秒 TTL：同名文件被覆盖/替换后重新 stat，避免拿旧 size 计算 Content-Length/Range 错配
+      if (!cached || Date.now() - cached.cachedAt > 5000) {
+        const files = await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
+        const found = files.find((f: any) => f.name === nameParam) || files.find((f: any) => String(f.index) === nameParam)
         if (!found) { res.writeHead(404); res.end('Not found'); return }
         const fp = found.path
-        try { cached = { path: fp, size: statSync(fp).size }; videoFileCache.set(nameParam, cached) }
+        try { cached = { path: fp, size: statSync(fp).size, cachedAt: Date.now() }; videoFileCache.set(nameParam, cached) }
         catch { res.writeHead(404); res.end('Not found'); return }
       }
       const { path: fp, size: fileSize } = cached
@@ -712,13 +713,17 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const outputPath = join(outputFolder, outputName)
 
       const filePaths = group.files.map((f) => f.path)
-      await mergeVideos(filePaths, outputPath, (percent) => {
+      const outcome = await mergeVideos(filePaths, outputPath, (percent) => {
         mergePercent = percent
-      })
+      }, `http-single-${Date.now()}`)
       mergePercent = 100
 
-      // 合并成功，记录该场次（方案 A：区分同一天多场直播）
-      recordMergedSessionFromGroup(group)
+      // 只有没有跳过/剔除任何分段时才把整场记为已合并，避免漏段后剩余源文件被永久隐藏
+      if (isFullMergeComplete(outcome, filePaths.length)) {
+        recordMergedSessionFromGroup(group)
+      } else {
+        console.warn(`[ControlServer] 合并有 ${outcome.skippedFiles.length} 个分段未参与，不记整场已合并: ${group.folderName}`)
+      }
 
       appStatus = 'idle'; appStatusSince = Date.now()
       if (setIsMergingFn) setIsMergingFn(false)
@@ -822,7 +827,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         if (loadConfigFn) configRef = loadConfigFn()
         const patch = sanitizeConfigPatch(body, { http: true })
         const newConfig = { ...configRef, ...patch }
-        saveConfigFn(newConfig)
+        const savedOk = saveConfigFn(newConfig)
+        if (savedOk === false) {
+          sendJson(res, 500, { error: '配置写入失败（配置损坏或磁盘写入异常），未保存' })
+          return
+        }
         configRef = newConfig
       }
       sendJson(res, 200, { success: true })
@@ -941,14 +950,17 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
           try {
             const filePaths = group.files.map((f) => f.path)
-            await mergeVideos(filePaths, outputPath, (percent) => {
+            const outcome = await mergeVideos(filePaths, outputPath, (percent) => {
               percents[idx] = percent
               updateOverallProgress()
-            }, undefined, estimatedDurations[idx])
+            }, `http-batch-${Date.now()}-${idx}`, estimatedDurations[idx])
             percents[idx] = 100
             results.push(outputPath)
-            // 合并成功，记录该场次（方案 A：区分同一天多场直播）
-            recordMergedSessionFromGroup(group)
+            if (isFullMergeComplete(outcome, filePaths.length)) {
+              recordMergedSessionFromGroup(group)
+            } else {
+              console.warn(`[ControlServer] 分组存在跳过分段，不记整场已合并: ${group.folderName}`)
+            }
           } catch (e: unknown) {
             percents[idx] = 100
             const msg = e instanceof Error ? e.message : String(e)

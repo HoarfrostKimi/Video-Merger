@@ -23,7 +23,7 @@ const api = {
   saveConfig: (config: Record<string, unknown>) => invokeApi('config:save', config),
 
   // 文件夹操作
-  selectFolder: () => invokeApi('dialog:selectFolder'),
+  selectFolder: (autoSave?: boolean) => invokeApi('dialog:selectFolder', autoSave),
   selectOutputFolder: () => invokeApi('dialog:selectOutputFolder'),
   openDirectory: (path: string) => invokeApi('dialog:openDirectory', path),
   openExternal: (url: string) => invokeApi('dialog:openExternal', url),
@@ -37,6 +37,10 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
     invokeApi('video:merge', filePaths, outputPath),
   convertVideo: (filePath: string, outputPath: string) =>
     invokeApi('video:convert', filePath, outputPath),
+  cancelMergeTask: (taskId: string) => invokeApi('merge:cancel', taskId),
+  cancelAllMerges: () => invokeApi('merge:cancelAll'),
+  checkFfmpeg: () => invokeApi('app:checkFfmpeg'),
+  getBiliStatus: () => invokeApi('bili:getStatus'),
 
   // 批量并行合并
   batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) =>

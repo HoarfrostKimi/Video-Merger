@@ -6,7 +6,7 @@ interface Window {
     loadConfig: () => Promise<AppConfig>
     saveConfig: (config: Record<string, unknown>) => Promise<void>
     // 文件夹
-    selectFolder: () => Promise<string>
+    selectFolder: (autoSave?: boolean) => Promise<string>
     selectOutputFolder: () => Promise<string>
     openDirectory: (path: string) => Promise<void>
     openExternal: (url: string) => Promise<void>
@@ -16,6 +16,10 @@ interface Window {
     getVideoInfo: (filePath: string) => Promise<VideoInfo>
     mergeVideos: (filePaths: string[], outputPath: string) => Promise<string | undefined>
     convertVideo: (filePath: string, outputPath: string) => Promise<void>
+    cancelMergeTask: (taskId: string) => Promise<{ cancelled: boolean }>
+    cancelAllMerges: () => Promise<{ cancelled: number }>
+    checkFfmpeg: () => Promise<{ ok: boolean }>
+    getBiliStatus: () => Promise<{ running: boolean; message: string; startedAt: number }>
     // 批量并行合并
     batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) => Promise<Array<{ taskId: string; folderName: string; success: boolean; warning?: string; error?: string }>>
     // 进度（轮询获取）
@@ -32,7 +36,7 @@ interface Window {
     getControlUrl: () => Promise<string>
     getLocalIP: () => Promise<string>
     toggleControlServer: (enabled: boolean, port?: number) => Promise<string>
-    getNetworkInfo: () => Promise<{ ip: string; port: number }>
+    getNetworkInfo: () => Promise<{ ip: string; port: number; listening?: boolean }>
     // 已合并文件（投稿页）
     getMergedFiles: () => Promise<Array<{ index: number; name: string; path: string; mtime: number }>>
     uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[] }>

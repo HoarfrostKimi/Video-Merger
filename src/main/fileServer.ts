@@ -36,7 +36,7 @@ const ALLOWED_EXTENSION_ORIGIN = 'https://member.bilibili.com'
 
 let uploadDone = false
 let uploadDoneTimer: NodeJS.Timeout | null = null
-const UPLOAD_DONE_TIMEOUT = 15 * 60 * 1000 // 15分钟超时自动重置
+const UPLOAD_DONE_TIMEOUT = 10 * 60 * 1000 // 与桌面/手机端轮询超时统一为 10 分钟，自动重置
 
 export function getUploadDone(): boolean {
   return uploadDone

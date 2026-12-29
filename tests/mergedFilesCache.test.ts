@@ -161,6 +161,18 @@ describe('scanFolderAsync（异步扫描，与同步版共享缓存语义）', (
     expect(await scanFolderAsync('/nonexistent')).toEqual([])
   })
 
+  it('invalidateCache 清空全部目录缓存（修 B12：失效后先访问另一目录不消费掉失效标记）', async () => {
+    await scanFolderAsync('/output1')
+    await scanFolderAsync('/output2')
+    expect(mockReaddir).toHaveBeenCalledTimes(2)
+
+    invalidateCache()
+    // 先访问 output2（已缓存目录）再访问 output1，两者都必须重新扫描
+    await scanFolderAsync('/output2')
+    await scanFolderAsync('/output1')
+    expect(mockReaddir).toHaveBeenCalledTimes(4)
+  })
+
   it('与同步版共享缓存：异步扫描后同步调用命中，不再触发 readdirSync', async () => {
     await scanFolderAsync('/output')
     scanFolder('/output')

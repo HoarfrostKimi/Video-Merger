@@ -7,11 +7,65 @@ import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 
 // 打包后路径在 app.asar 内，spawn 无法从 asar 虚拟文件系统启动 exe，需重定向到 unpacked 目录
-const FFMPEG_PATH = ffmpegInstaller.path.replace('app.asar', 'app.asar.unpacked')
+const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
 ffmpeg.setFfmpegPath(FFMPEG_PATH)
 
-// 活跃的合并任务映射
+// 活跃的 ffmpeg 子进程（合并与转换共用，所有任务都登记，支持退出时统一清理）
 const activeMerges = new Map<string, ChildProcess>()
+// 并行任务磁盘空间预留（防止多路并发各自看到同一可用空间后一起超卖写满磁盘）
+const diskReservations = new Map<string, number>()
+
+export interface MergeVideoOutcome {
+  warning?: string
+  usedFiles: string[]
+  skippedFiles: string[]
+}
+
+/** 纯函数：磁盘可用空间扣除其他并行任务预留后是否仍满足本任务 */
+export function evaluateDiskReservation(
+  availableBytes: number,
+  reservedByOthers: number,
+  requiredBytes: number
+): { ok: boolean; shortageBytes: number } {
+  const shortageBytes = requiredBytes - (availableBytes - reservedByOthers)
+  return { ok: shortageBytes <= 0, shortageBytes: Math.max(0, shortageBytes) }
+}
+
+export function getActiveMergeCount(): number {
+  return activeMerges.size
+}
+
+export function cancelAllMerges(): number {
+  const keys = Array.from(activeMerges.keys())
+  let n = 0
+  for (const k of keys) if (cancelMerge(k)) n++
+  return n
+}
+
+/** 探测 ffmpeg 可执行文件是否可用（设置页健康检查用） */
+export function isFfmpegAvailable(): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    let child: ChildProcess | null = null
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const timer = setTimeout(() => {
+      try { child?.kill() } catch { /* ignore */ }
+      finish(false)
+    }, 8000)
+    try {
+      child = spawn(FFMPEG_PATH, ['-version'], { windowsHide: true })
+      child.on('error', () => finish(false))
+      child.on('close', (code) => finish(code === 0))
+    } catch {
+      finish(false)
+    }
+  })
+}
 
 /**
  * 格式化 FFmpeg 错误信息为友好的中文提示
@@ -87,6 +141,7 @@ function ffmpegProbe(filePath: string): Promise<{
 
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString()
+      if (stderr.length > 32768) stderr = stderr.slice(-16384) // 环形截断，防损坏文件狂刷警告撑大内存
       // 一旦获取到 Duration 信息就立即终止，不需要读整个文件
       if (stderr.includes('Duration:')) {
         child.kill()
@@ -154,9 +209,56 @@ async function safeMoveFile(src: string, dest: string): Promise<void> {
   try {
     await rename(src, dest)
   } catch {
-    // rename 不支持跨盘等场景，fallback 到异步 copy + unlink
-    await copyFile(src, dest)
-    await unlink(src)
+    // rename 不支持跨盘等场景，fallback 到异步 copy + unlink（copy 到中间文件再 rename 减少半截目标文件）
+    const mid = `${dest}.copying-${Date.now()}`
+    try {
+      await copyFile(src, mid)
+      await rename(mid, dest)
+    } finally {
+      try { await unlink(mid) } catch { /* ignore */ }
+    }
+    try { await unlink(src) } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 安全替换最终输出文件：绝不先 unlink 原文件。
+ * 先尝试同盘原子 rename 直接替换；失败时把旧文件改名到唯一备份再移入新文件，失败自动恢复备份。
+ */
+async function replaceOutputSafely(tempOutput: string, outputPath: string): Promise<void> {
+  try {
+    await rename(tempOutput, outputPath)
+    return
+  } catch {
+    // 目标被占用/不允许直接覆盖时走备份路径
+  }
+  let backupPath: string | null = null
+  if (existsSync(outputPath)) {
+    backupPath = `${outputPath}.bak-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.mp4`
+    try {
+      await rename(outputPath, backupPath)
+    } catch (e: any) {
+      throw new Error(`无法替换已有文件（可能被占用）: ${e.message}`)
+    }
+  }
+  try {
+    await safeMoveFile(tempOutput, outputPath)
+    if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
+      throw new Error('输出文件验证失败（不存在或大小为 0）')
+    }
+  } catch (err: any) {
+    if (backupPath && existsSync(backupPath)) {
+      try {
+        if (existsSync(outputPath)) unlinkSync(outputPath)
+        await rename(backupPath, outputPath)
+      } catch (restoreErr) {
+        console.error('[ffmpeg] 原文件备份恢复失败，备份保留在:', backupPath, restoreErr)
+      }
+    }
+    throw err
+  }
+  if (backupPath && existsSync(backupPath)) {
+    try { unlinkSync(backupPath) } catch { /* ignore */ }
   }
 }
 
@@ -173,7 +275,7 @@ async function safeMoveFile(src: string, dest: string): Promise<void> {
  * @param onProgress - 进度回调函数，参数为 0-100 的百分比
  * @param taskId - 可选的任务 ID，用于取消操作
  * @param estimatedDuration - 可选的外部预探测时长（秒），为 0 或不传时内部自动探测
- * @returns 如果有文件被跳过，返回警告信息；否则返回 undefined
+ * @returns 合并结果（含 warning、实际参与合并 usedFiles 与被跳过/剔除 skippedFiles，供调用方判断是否记整场）
  */
 export async function mergeVideos(
   filePaths: string[],
@@ -181,7 +283,7 @@ export async function mergeVideos(
   onProgress?: (percent: number) => void,
   taskId?: string,
   estimatedDuration?: number
-): Promise<string | undefined> {
+): Promise<MergeVideoOutcome> {
   if (filePaths.length === 0) {
     throw new Error('没有选择任何文件')
   }
@@ -220,6 +322,7 @@ export async function mergeVideos(
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, accessibleFiles.length) }, () => probeWorker()))
+  const noVideoFiles = accessibleFiles.filter((_, i) => !hasVideoFlags[i])
   const withVideo = accessibleFiles.filter((_, i) => hasVideoFlags[i])
   accessibleFiles.forEach((p, i) => {
     if (!hasVideoFlags[i]) console.log(`[mergeVideos] 跳过无视频流的分段（可能是开播残片）: ${basename(p)}`)
@@ -231,6 +334,7 @@ export async function mergeVideos(
     console.log(`[mergeVideos] ${accessibleFiles.length} 个文件中有 ${accessibleFiles.length - withVideo.length} 个无视频流，已剔除`)
     accessibleFiles.splice(0, accessibleFiles.length, ...withVideo)
   }
+  const skippedFilesList = [...lockedFiles, ...noVideoFiles]
 
   const outDir = dirname(outputPath)
   try {
@@ -285,30 +389,43 @@ export async function mergeVideos(
     }
   }
 
-  // 磁盘空间预检：临时文件与最终输出都在 outDir（同盘），检查 outDir 即覆盖了全部占用
+  // 磁盘空间预检 + 并行预留登记：扣除其他已登记任务的预留，防止多路并发各自过检后把磁盘写满
+  const uniqueSuffix = `${Date.now()}-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const reservationKey = `merge-disk-${uniqueSuffix}`
+  let reservationBytes = 0
+  const releaseReservation = (): void => { if (reservationBytes) diskReservations.delete(reservationKey) }
+
   try {
     if (typeof statfsSync === 'function') {
       const stats = statfsSync(outDir)
       const availableSpace = stats.bavail * stats.bsize
       const requiredSpace = totalSourceSize * 1.1
-      if (availableSpace < requiredSpace) {
+      let reservedByOthers = 0
+      for (const v of diskReservations.values()) reservedByOthers += v
+      const evalRes = evaluateDiskReservation(availableSpace, reservedByOthers, requiredSpace)
+      if (!evalRes.ok) {
         const requiredMB = Math.ceil(requiredSpace / (1024 * 1024))
-        const availableMB = Math.ceil(availableSpace / (1024 * 1024))
-        throw new Error(`磁盘空间不足，需要 ${requiredMB} MB，剩余 ${availableMB} MB`)
+        const effectiveAvailMB = Math.ceil((availableSpace - reservedByOthers) / (1024 * 1024))
+        throw new Error(`磁盘空间不足（已扣并行任务预留），需要 ${requiredMB} MB，可用余量 ${Math.max(0, effectiveAvailMB)} MB`)
       }
+      reservationBytes = requiredSpace
+      diskReservations.set(reservationKey, reservationBytes)
     }
   } catch (err: any) {
+    releaseReservation()
     if (err?.message?.startsWith('磁盘空间不足')) throw err
     console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
   }
-
-  // 临时文件名必须全局唯一：并行合并时多个任务可能在同一毫秒启动，仅用 Date.now() 会撞名互相覆盖
-  const uniqueSuffix = `${Date.now()}-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   const listFile = join(tmpdir(), `merge-list-${uniqueSuffix}.txt`)
   const listContent = accessibleFiles
     .map((f) => `file '${f.replace(/'/g, "'\\''")}'`)
     .join('\n')
-  writeFileSync(listFile, listContent, 'utf-8')
+  try {
+    writeFileSync(listFile, listContent, 'utf-8')
+  } catch (err) {
+    releaseReservation()
+    throw err
+  }
 
   // 临时输出直接放在输出目录内（隐藏文件，扫描器会跳过 . 开头文件）：
   // 之前写 os.tmpdir()（C: 盘），输出在 D: 盘时 rename 跨盘必失败，
@@ -330,9 +447,12 @@ export async function mergeVideos(
 
   console.log('FFmpeg 合并命令: ffmpeg', args.join(' '))
 
-  return await new Promise<string | undefined>((resolve, reject) => {
+  try {
+  return await new Promise<MergeVideoOutcome>((resolve, reject) => {
     const child = spawn(FFMPEG_PATH, args)
-    if (taskId) activeMerges.set(taskId, child)
+    // 无外部 taskId 也生成内部键登记：退出前 cancelAllMerges 一定能找到并杀掉它
+    const activeKey = taskId || `merge-${uniqueSuffix}`
+    activeMerges.set(activeKey, child)
 
     // settled 收口：超时 / 出错 / 成功只结算一次，晚到的事件不再重复 reject/resolve
     let settled = false
@@ -344,7 +464,8 @@ export async function mergeVideos(
       if (settled) return
       settled = true
       clearTimeout(timeoutHandle)
-      if (taskId) activeMerges.delete(taskId)
+      activeMerges.delete(activeKey)
+      releaseReservation()
       fn()
     }
 
@@ -359,26 +480,38 @@ export async function mergeVideos(
     }, 30 * 60 * 1000)
 
     let stderrBuf = ''
+    let lineCarry = ''
+    let lastProgress = 0
     child.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString()
       stderrBuf += text
+      if (stderrBuf.length > 65536) stderrBuf = stderrBuf.slice(-32768) // stderr 环形上限 64KB
       if (!onProgress || totalDuration <= 0) return
 
-      // 优先解析 -progress 格式的 out_time_ms（微秒）
-      const progressMatch = text.match(/out_time_ms=(\d+)/)
-      if (progressMatch) {
-        const currentSeconds = parseInt(progressMatch[1]) / 1_000_000
-        onProgress(Math.min((currentSeconds / totalDuration) * 100, 99.9))
-        return
-      }
-      // fallback: 解析传统 time= 格式
-      const timeMatch = text.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d{2})/)
-      if (timeMatch) {
-        const currentSeconds =
-          parseFloat(timeMatch[1]) * 3600 +
-          parseFloat(timeMatch[2]) * 60 +
-          parseFloat(timeMatch[3])
-        onProgress(Math.min((currentSeconds / totalDuration) * 100, 99.9))
+      // 行缓冲：只解析以换行结束的完整行，防止 out_time_ms 跨 chunk 截断漏配或读到半截数字
+      lineCarry += text
+      if (lineCarry.length > 32768) lineCarry = lineCarry.slice(-4096)
+      const lines = lineCarry.split(/\r?\n/)
+      lineCarry = lines.pop() || ''
+      for (const line of lines) {
+        let currentSeconds: number | null = null
+        const progressMatch = line.match(/out_time_ms=(\d+)/)
+        if (progressMatch) {
+          currentSeconds = parseInt(progressMatch[1], 10) / 1_000_000
+        } else {
+          const timeMatch = line.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d{2})/)
+          if (timeMatch) {
+            currentSeconds =
+              parseFloat(timeMatch[1]) * 3600 + parseFloat(timeMatch[2]) * 60 + parseFloat(timeMatch[3])
+          }
+        }
+        if (currentSeconds !== null) {
+          const pct = Math.min((currentSeconds / totalDuration) * 100, 99.9)
+          if (pct > lastProgress) {
+            lastProgress = pct
+            onProgress(pct)
+          }
+        }
       }
     })
 
@@ -404,33 +537,16 @@ export async function mergeVideos(
             return
           }
 
-          if (existsSync(outputPath)) {
-            try {
-              unlinkSync(outputPath)
-            } catch {
-              const backupPath = outputPath.replace(/\.mp4$/i, '_backup.mp4')
-              try {
-                if (existsSync(backupPath)) unlinkSync(backupPath)
-                renameSync(outputPath, backupPath)
-              } catch (e: any) {
-                try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-                finish(() => reject(new Error(`无法覆盖已有文件: ${outputPath}, ${e.message}`)))
-                return
-              }
-            }
-          }
+          await replaceOutputSafely(tempOutput, outputPath)
 
-          await safeMoveFile(tempOutput, outputPath)
-
-          if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
-            finish(() => reject(new Error('输出文件验证失败：文件不存在或大小为 0')))
-            return
-          }
-
-          const msg = lockedFiles.length > 0
-            ? `合并完成！但跳过了${lockedFiles.length}个正在录制中的片段`
-            : undefined
-          finish(() => resolve(msg))
+          const msgs: string[] = []
+          if (lockedFiles.length > 0) msgs.push(`跳过了${lockedFiles.length}个正在录制/被占用的片段`)
+          if (noVideoFiles.length > 0) msgs.push(`剔除了${noVideoFiles.length}个无视频流残片`)
+          finish(() => resolve({
+            warning: msgs.length ? `合并完成，但${msgs.join('、')}（未写入已合并场次记录）` : undefined,
+            usedFiles: accessibleFiles.slice(),
+            skippedFiles: skippedFilesList.slice()
+          }))
         } catch (err: any) {
           try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
           finish(() => reject(new Error(`移动输出文件失败: ${err.message}`)))
@@ -443,6 +559,12 @@ export async function mergeVideos(
       finish(() => reject(new Error(`启动 FFmpeg 失败: ${err.message}`)))
     })
   })
+  } catch (err) {
+    releaseReservation()
+    try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
+    try { if (existsSync(listFile)) unlinkSync(listFile) } catch { /* ignore */ }
+    throw err
+  }
 }
 
 /**
@@ -455,8 +577,10 @@ export async function mergeVideos(
 export function convertToMp4(
   filePath: string,
   outputPath: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  taskId?: string
 ): Promise<void> {
+  const convertKey = taskId || `convert-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   return new Promise((resolve, reject) => {
     const outDir = dirname(outputPath)
     try {
@@ -472,7 +596,9 @@ export function convertToMp4(
         const stats = statfsSync(outDir)
         const availableSpace = stats.bavail * stats.bsize
         const requiredSpace = statSync(filePath).size * 1.5
-        if (availableSpace < requiredSpace) {
+        let reservedByOthers = 0
+        for (const v of diskReservations.values()) reservedByOthers += v
+        if (!evaluateDiskReservation(availableSpace, reservedByOthers, requiredSpace).ok) {
           const requiredMB = Math.ceil(requiredSpace / (1024 * 1024))
           const availableMB = Math.ceil(availableSpace / (1024 * 1024))
           reject(new Error(`磁盘空间不足，需要 ${requiredMB} MB，剩余 ${availableMB} MB`))
@@ -487,12 +613,23 @@ export function convertToMp4(
     // 与 mergeVideos 同理：临时文件放输出目录内，同盘 rename 零拷贝；随机后缀防并行撞名
     const tempOutput = join(outDir, `.convert-temp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.mp4`)
 
+    // 登记转换磁盘预留并在 finish 释放
+    let convertReservation = 0
+    try {
+      if (typeof statfsSync === 'function') {
+        convertReservation = statSync(filePath).size * 1.5
+        diskReservations.set(convertKey, convertReservation)
+      }
+    } catch { convertReservation = 0 }
+
     // settled 收口：end / error / 超时只结算一次，晚到事件不再重复 resolve/reject
     let settled = false
     const finish = (fn: () => void): void => {
       if (settled) return
       settled = true
       clearTimeout(timeoutHandle)
+      if (convertReservation) diskReservations.delete(convertKey)
+      activeMerges.delete(convertKey)
       fn()
     }
 
@@ -503,6 +640,8 @@ export function convertToMp4(
       .outputOptions(['-movflags', '+faststart'])
       .on('start', (cmd) => {
         console.log('FFmpeg 转换命令:', cmd)
+        const proc = (command as any).ffmpegProc as ChildProcess | undefined
+        if (proc) activeMerges.set(convertKey, proc)
       })
       .on('progress', (info) => {
         if (onProgress && info.percent) {
@@ -514,12 +653,7 @@ export function convertToMp4(
         clearTimeout(timeoutHandle) // 先停超时，避免收尾阶段误删临时文件
         void (async () => {
           try {
-            if (existsSync(outputPath)) {
-              try { unlinkSync(outputPath) } catch {
-                try { renameSync(outputPath, outputPath.replace(/\.mp4$/i, '_backup.mp4')) } catch { /* ignore */ }
-              }
-            }
-            await safeMoveFile(tempOutput, outputPath)
+            await replaceOutputSafely(tempOutput, outputPath)
             finish(() => resolve())
           } catch (err: any) {
             try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }

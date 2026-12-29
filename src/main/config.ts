@@ -1,9 +1,10 @@
 // config.ts - 配置管理：读写（脱敏日志 + 原子写入）、缓存、文件监听
 // 从 index.ts 拆出；渲染进程 / 手机端 HTTP 的写入校验在各自入口用 sanitizeConfigPatch 完成。
+// 安全规则：配置损坏时备份原文件并标记损坏，拒绝拿空对象覆盖全部旧配置；写盘失败返回 false。
 
 import { app } from 'electron'
-import { join } from 'path'
-import { statSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, watch } from 'fs'
+import { join, dirname, basename } from 'path'
+import { statSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, watch, copyFileSync } from 'fs'
 import type { MergedSession } from './mergedFiles'
 import { hashPassword, isPasswordHash, PASSWORD_MASK } from './authUtils'
 
@@ -34,30 +35,30 @@ export interface AppConfig {
   autoMergeEnabled?: boolean
   /** 定时自动合并时间，格式 HH:mm（24 小时制） */
   autoMergeTime?: string
-  /** 定时合并完成后自动打开 B站投稿页（配合插件自动上传） */
+  /** 定时合并完成后自动打开 B站投稿页 */
   autoMergeUpload?: boolean
-  /**
-   * 投稿引擎：
-   *   'extension' = 旧方案（打开浏览器 + autoFiles 参数 + Chrome 扩展 content script）
-   *   'cdp'       = 新方案（主进程经 CDP 接管已登录浏览器，抗节流、无静默跳过）
-   * 默认 extension —— 旧流程完全保留，出问题切回去即可。
-   */
+  /** 投稿引擎：extension（兼容扩展方案）| cdp（主进程接管浏览器） */
   uploadEngine?: 'extension' | 'cdp'
   /** 投稿可见范围（CDP 方案用），默认「仅自己可见」（隐私优先） */
   uploadVisibility?: string
   /** CDP 方案：浏览器可执行文件（不填自动探测 Chrome → Edge） */
   biliBrowserPath?: string
-  /**
-   * CDP 方案：浏览器用户数据目录。
-   * 留空 = 用独立目录（<userData>/bili-profile），不与日常浏览器冲突，首次需登录一次 B站。
-   * 填 Chrome/Edge 的真实 User Data 路径可复用现有登录态，但要求该浏览器未在运行。
-   */
+  /** CDP 方案：浏览器用户数据目录（留空用独立 bili-profile） */
   biliProfileDir?: string
   /** CDP 方案：远程调试端口，默认 9333 */
   biliDebugPort?: number
+  /** 内部记录：定时自动合并最近一次成功执行的本地日期（YYYY-MM-DD，防漏跑/重复跑） */
+  autoMergeLastRunDate?: string
 }
 
 let configCache: AppConfig | null = null
+let configLoadError: string | null = null
+let configCorruptBackupDone = false
+let lastConfigMtime = 0
+
+export function isConfigLoadFailed(): boolean {
+  return configLoadError !== null
+}
 
 export function getConfigPath(): string {
   const dir = join(app.getPath('userData'))
@@ -69,22 +70,48 @@ export function getConfigPath(): string {
 
 export function loadConfig(): AppConfig {
   if (configCache) return configCache
-  try {
-    const path = getConfigPath()
-    if (existsSync(path)) {
-      const data = JSON.parse(readFileSync(path, 'utf-8'))
-      configCache = data
-      return data
-    }
-  } catch (e) {
-    console.error('[loadConfig] 失败:', e)
+  const path = getConfigPath()
+  if (!existsSync(path)) {
+    configLoadError = null
+    configCorruptBackupDone = false
+    return {}
   }
-  return {}
+  try {
+    const data: unknown = JSON.parse(readFileSync(path, 'utf-8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('配置文件根节点不是普通对象')
+    }
+    configCache = data as AppConfig
+    configLoadError = null
+    configCorruptBackupDone = false
+    return configCache
+  } catch (e) {
+    configLoadError = (e as Error)?.message || String(e)
+    console.error('[loadConfig] 配置读取/解析失败，已拒绝后续覆盖写入:', configLoadError)
+    // 只做一次备份，保留现场供人工恢复；不返回可被误合并写回的有效配置缓存
+    if (!configCorruptBackupDone) {
+      configCorruptBackupDone = true
+      try {
+        const bak = path + '.corrupt-' + Date.now() + '.bak'
+        copyFileSync(path, bak)
+        console.error('[loadConfig] 已备份损坏配置到:', bak)
+      } catch (backupErr) {
+        console.error('[loadConfig] 备份损坏配置失败:', backupErr)
+      }
+    }
+    return {}
+  }
 }
 
-export function saveConfig(config: AppConfig): void {
+export function saveConfig(config: AppConfig): boolean {
   try {
+    // 配置处于损坏状态时拒绝用残缺 {} 覆盖磁盘，避免全量配置/场次记录丢失
+    if (configLoadError) {
+      console.error('[saveConfig] 当前配置已损坏且未恢复，拒绝覆盖写入（请恢复备份或删除损坏文件后重启）')
+      return false
+    }
     const current = configCache || loadConfig()
+    if (configLoadError) return false
     // 密码脱敏占位符不回写；非空明文统一在落盘前转成 scrypt 哈希
     const patch: AppConfig = { ...config }
     if (patch.controlPassword === PASSWORD_MASK) {
@@ -98,17 +125,20 @@ export function saveConfig(config: AppConfig): void {
     }
     const merged = { ...current, ...patch }
     const path = getConfigPath()
-    // 只打印非敏感信息（不打印控制密码）
     const safeMerged: Record<string, unknown> = { ...merged }
     if (safeMerged.controlPassword) safeMerged.controlPassword = '***'
     console.log('[saveConfig] 写入:', JSON.stringify(safeMerged))
-    // 原子写入：先写临时文件再重命名，防止写入中断导致配置损坏
+    // 原子写入：先写临时文件再重命名
     const tmpPath = path + '.tmp'
     writeFileSync(tmpPath, JSON.stringify(merged, null, 2), 'utf-8')
     renameSync(tmpPath, path)
     configCache = merged
+    try { lastConfigMtime = statSync(path).mtimeMs } catch { /* ignore */ }
+    return true
   } catch (e) {
     console.error('[saveConfig] 写入失败:', e)
+    try { const tmp = getConfigPath() + '.tmp'; if (existsSync(tmp)) unlinkSync(tmp) } catch { /* ignore */ }
+    return false
   }
 }
 
@@ -116,20 +146,20 @@ export function invalidateConfigCache(): void {
   configCache = null
 }
 
-// ============ 配置文件监听（手机端修改配置时同步到电脑端） ============
+// ============ 配置文件监听（外部/手机端写入 config.json 后同步到电脑端） ============
 
 let configWatcher: ReturnType<typeof watch> | null = null
-let lastConfigMtime = 0
-let configDebounceTimer: NodeJS.Timeout | null = null // 防抖计时器
+let configDebounceTimer: NodeJS.Timeout | null = null
 
 /**
- * 启动配置文件监听。检测到外部变更（防抖 500ms）后失效缓存并调用 onChanged
- * （由 index 注入：刷新控制服务器配置、同步排除列表、通知渲染进程）。
+ * 监听所在目录（原子替换 rename 会替换文件句柄，直接 watch 文件本身会丢后续事件）。
+ * 同时处理 change / rename；自身 saveConfig 已同步 lastConfigMtime，防抖后 mtime 不变则不重复通知。
  */
 export function startConfigWatcher(onChanged: () => void): void {
   if (configWatcher) return
   const configPath = getConfigPath()
-  if (!existsSync(configPath)) return
+  const configDir = dirname(configPath)
+  const configBase = basename(configPath)
 
   // 启动时清理可能残留的 .tmp 文件（上次原子写入中断导致）
   const tmpPath = configPath + '.tmp'
@@ -143,30 +173,30 @@ export function startConfigWatcher(onChanged: () => void): void {
   }
 
   try {
-    const stat = statSync(configPath)
-    lastConfigMtime = stat.mtimeMs
+    if (existsSync(configPath)) lastConfigMtime = statSync(configPath).mtimeMs
 
-    configWatcher = watch(configPath, (eventType) => {
-      if (eventType === 'change') {
-        // 防抖：500ms 内的多次变更只触发一次
-        if (configDebounceTimer) clearTimeout(configDebounceTimer)
-        configDebounceTimer = setTimeout(() => {
-          configDebounceTimer = null
-          try {
-            const stat = statSync(configPath)
-            if (stat.mtimeMs !== lastConfigMtime) {
-              lastConfigMtime = stat.mtimeMs
-              invalidateConfigCache()
-              onChanged()
-              console.log('[configWatcher] 配置文件变更，已通知')
-            }
-          } catch {
-            // 文件可能正在写入，忽略错误
+    configWatcher = watch(configDir, (eventType, filename) => {
+      if (eventType !== 'change' && eventType !== 'rename') return
+      if (filename && String(filename) !== configBase) return
+      if (configDebounceTimer) clearTimeout(configDebounceTimer)
+      configDebounceTimer = setTimeout(() => {
+        configDebounceTimer = null
+        try {
+          if (!existsSync(configPath)) return
+          const stat = statSync(configPath)
+          if (stat.mtimeMs !== lastConfigMtime) {
+            lastConfigMtime = stat.mtimeMs
+            invalidateConfigCache()
+            configLoadError = null
+            onChanged()
+            console.log('[configWatcher] 配置文件外部变更，已通知')
           }
-        }, 500)
-      }
+        } catch {
+          // 文件可能正在写入，下一轮事件再处理
+        }
+      }, 500)
     })
-    console.log('[configWatcher] 已开始监听配置文件')
+    console.log('[configWatcher] 已开始监听配置目录')
   } catch (e) {
     console.error('[configWatcher] 启动监听失败:', e)
   }
