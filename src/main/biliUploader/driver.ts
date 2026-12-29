@@ -308,19 +308,21 @@ export class Driver {
     const target2 = clickTarget
 
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
-    let chooser: { backendNodeId?: number; frameId?: string } | null = null
+    const chooserRef: { value: { backendNodeId?: number; frameId?: string } | null } = { value: null }
     const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-      if (!sid || sid === this.sessionId) chooser = p
+      if (!sid || sid === this.sessionId) chooserRef.value = p
     })
     try {
       await this.clickRect(target2)
-      for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
+      for (let i = 0; i < 16 && !chooserRef.value; i++) await this.sleep(150)
+      const chooser = chooserRef.value
       if (!chooser?.backendNodeId) return false
+      const backendNodeId = chooser.backendNodeId
       // file chooser 拿到的临时 input 会被 Vue 很快换掉，backendNodeId 偶发失效 —— 重试几次
       let lastErr: Error | null = null
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
+          await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId }, this.sessionId)
           return true
         } catch (err) {
           lastErr = err as Error
@@ -388,18 +390,20 @@ export class Driver {
     }
 
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
-    let chooser: { backendNodeId?: number } | null = null
+    const chooserRef: { value: { backendNodeId?: number } | null } = { value: null }
     const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-      if (!sid || sid === this.sessionId) chooser = p
+      if (!sid || sid === this.sessionId) chooserRef.value = p
     })
     try {
       await this.clickRect(entry.c)
-      for (let i = 0; i < 16 && !chooser; i++) await this.sleep(150)
+      for (let i = 0; i < 16 && !chooserRef.value; i++) await this.sleep(150)
+      const chooser = chooserRef.value
       if (!chooser?.backendNodeId) return false
+      const backendNodeId = chooser.backendNodeId
       let lastErr: Error | null = null
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          await this.conn.send('DOM.setFileInputFiles', { files: [file], backendNodeId: chooser.backendNodeId }, this.sessionId)
+          await this.conn.send('DOM.setFileInputFiles', { files: [file], backendNodeId }, this.sessionId)
           return true
         } catch (err) {
           lastErr = err as Error
@@ -437,19 +441,21 @@ export class Driver {
       if (!btn.c) throw new Error('「添加视频」按钮没有可点坐标')
 
       await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
-      let chooser: { backendNodeId?: number } | null = null
+      const chooserRef: { value: { backendNodeId?: number } | null } = { value: null }
       const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-        if (!sid || sid === this.sessionId) chooser = p
+        if (!sid || sid === this.sessionId) chooserRef.value = p
       })
       try {
         await this.clickRect(btn.c)
-        for (let i = 0; i < 20 && !chooser; i++) await this.sleep(150)
+        for (let i = 0; i < 20 && !chooserRef.value; i++) await this.sleep(150)
+        const chooser = chooserRef.value
         if (!chooser?.backendNodeId) throw new Error('点「添加视频」后没有弹出文件选择框')
+        const backendNodeId = chooser.backendNodeId
         // 节点可能在几十毫秒内被替换：多试几次，每次稍等再写
         let nodeErr: Error | null = null
         for (let k = 1; k <= 5; k++) {
           try {
-            await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, this.sessionId)
+            await this.conn.send('DOM.setFileInputFiles', { files, backendNodeId }, this.sessionId)
             return
           } catch (err) {
             nodeErr = err as Error

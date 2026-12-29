@@ -9,11 +9,13 @@
     "outDir": "./out",
     "resolveJsonModule": true,
     "skipLibCheck": true,
+    "strict": true,
     "types": ["electron-vite/node"]
   },
   "include": [
     "src/main/**/*",
     "src/preload/**/*",
+    "src/shared/**/*",
     "electron.vite.config.*"
   ]
 }

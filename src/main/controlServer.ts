@@ -9,6 +9,8 @@ import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
 import { mergeScanGroups } from './scanUtils'
+import { genSessionBaseName } from '../shared/naming'
+import { CONFIG_LIMITS } from '../shared/configRules'
 import { parseRange } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { isPathUnderBases } from './pathUtils'
@@ -255,6 +257,14 @@ export function updateScanResults(groups: VideoGroup[]): void {
 }
 
 /** 判断分组是否在排除列表（兼容旧 key 格式「日期_标题」，等于排除当天该主播全部场次） */
+function existsOnDisk(dir: string, name: string): boolean {
+  try {
+    return statSync(join(dir, name)).isFile()
+  } catch {
+    return false
+  }
+}
+
 function isGroupHidden(g: { key: string; date: string; title: string }, hiddenKeys: Set<string>): boolean {
   return hiddenKeys.has(g.key) || hiddenKeys.has(`${g.date}_${g.title}`)
 }
@@ -698,11 +708,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       mergeTotalTasks = 1
       mergeCurrentIndex = 0
       currentMergeTask = group.folderName
-      const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-      const timeStr = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-      const outputName = `${group.date}_${group.title}_${dateStr}_${timeStr}_合并版.mp4`
+      const outputName = genSessionBaseName(group) + '.mp4'
       const outputPath = join(outputFolder, outputName)
 
       const filePaths = group.files.map((f) => f.path)
@@ -920,24 +926,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
             }
           }
 
-          const now = new Date()
-          const pad = (n: number) => String(n).padStart(2, '0')
-          const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-          const timeStr = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-          // 保持原有旧格式命名（parseMergedFileName 依赖它）；并行时若同名则降级为桌面端新格式，避免互相覆盖
-          let outputName = `${group.date}_${group.title}_${dateStr}_${timeStr}_合并版.mp4`
-          if (claimedNames.has(outputName)) {
-            const start = new Date(group.startTimestamp || 0)
-            const startStr = Number.isNaN(start.getTime())
-              ? ''
-              : `_${pad(start.getHours())}${pad(start.getMinutes())}${pad(start.getSeconds())}`
-            let altTitle = group.title
-            let altName = `${altTitle}_${group.date}${startStr}.mp4`
+          // 与桌面/定时任务统一新格式（parseMergedFileName 原生兼容新格式）；并行同名时加 -2/-3 防覆盖
+          let outputName = genSessionBaseName(group) + '.mp4'
+          if (claimedNames.has(outputName) || existsOnDisk(outputFolder, outputName)) {
             let n = 2
-            while (claimedNames.has(altName)) {
-              altTitle = `${group.title}-${n++}`
-              altName = `${altTitle}_${group.date}${startStr}.mp4`
-            }
+            let altName = ''
+            do {
+              altName = `${genSessionBaseName({ ...group, title: `${group.title}-${n++}` })}.mp4`
+            } while (claimedNames.has(altName) || existsOnDisk(outputFolder, altName))
             outputName = altName
           }
           claimedNames.add(outputName)
@@ -1823,8 +1819,8 @@ async function loadSettings() {
     const data = await api('GET', '/api/config');
     if (!data || data.error) { el.innerHTML = '<div class="empty">设置加载失败，请重新打开设置页重试</div>'; return; }
     el.innerHTML =
-      '<div class="setting-row"><label>扫描间隔(小时)</label><input type="number" id="cfgInterval" value="' + (data.maxIntervalHours || 2.5) + '" step="0.5" min="0.5"></div>' +
-      '<div class="setting-row"><label>并发数</label><input type="number" id="cfgConcurrency" value="' + (data.concurrency || 3) + '" min="1" max="8"></div>' +
+      '<div class="setting-row"><label>扫描间隔(小时)</label><input type="number" id="cfgInterval" value="' + (data.maxIntervalHours || 2.5) + '" step="0.5" min="${CONFIG_LIMITS.maxIntervalHours.min}" max="${CONFIG_LIMITS.maxIntervalHours.max}"></div>' +
+      '<div class="setting-row"><label>并发数</label><input type="number" id="cfgConcurrency" value="' + (data.concurrency || 3) + '" min="${CONFIG_LIMITS.concurrency.min}" max="${CONFIG_LIMITS.concurrency.max}"></div>' +
       '<div class="setting-row"><label>插件联动</label><select id="cfgPlugin"><option value="true" ' + (data.pluginLinkage ? 'selected' : '') + '>开</option><option value="false" ' + (!data.pluginLinkage ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>自动打开文件夹</label><select id="cfgOpenFolder"><option value="true" ' + (data.autoOpenFolder ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoOpenFolder ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>自动打开网站</label><select id="cfgOpenWeb"><option value="true" ' + (data.autoOpenWebsite ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoOpenWebsite ? 'selected' : '') + '>关</option></select></div>' +
@@ -1837,8 +1833,8 @@ async function loadSettings() {
 async function saveSettings() {
   try {
     const cfg = {
-      maxIntervalHours: parseFloat(document.getElementById('cfgInterval').value) || 2.5,
-      concurrency: parseInt(document.getElementById('cfgConcurrency').value) || 3,
+      maxIntervalHours: Math.min(${CONFIG_LIMITS.maxIntervalHours.max}, Math.max(${CONFIG_LIMITS.maxIntervalHours.min}, parseFloat(document.getElementById('cfgInterval').value) || 2.5)),
+      concurrency: Math.min(${CONFIG_LIMITS.concurrency.max}, Math.max(${CONFIG_LIMITS.concurrency.min}, parseInt(document.getElementById('cfgConcurrency').value) || 3)),
       pluginLinkage: document.getElementById('cfgPlugin').value === 'true',
       autoOpenFolder: document.getElementById('cfgOpenFolder').value === 'true',
       autoOpenWebsite: document.getElementById('cfgOpenWeb').value === 'true',

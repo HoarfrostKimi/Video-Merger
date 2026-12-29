@@ -9,6 +9,7 @@ import { performScan } from './scan'
 import { mergeScanGroups } from './scanUtils'
 import { isSessionMerged } from './mergedFiles'
 import { mergeVideos } from './ffmpeg'
+import { genSessionBaseName } from '../shared/naming'
 
 export interface AutoMergeDeps {
   /** 合并成功后记录场次到 mergedSessions（实现与主流程共用） */
@@ -17,14 +18,9 @@ export interface AutoMergeDeps {
   uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[] }>
 }
 
-/** 合并输出文件名（与渲染层 genMergeFileName 一致：标题_日期_时分秒） */
+/** 合并输出文件名（与桌面/手机端共享 genSessionBaseName） */
 function genAutoMergeFileName(folder: { title: string; date: string; startTimestamp: number }): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const d = new Date(folder.startTimestamp || 0)
-  const hhmmss = Number.isNaN(d.getTime())
-    ? ''
-    : `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-  return `${folder.title}_${folder.date}${hhmmss ? '_' + hhmmss : ''}`
+  return genSessionBaseName(folder)
 }
 
 /**

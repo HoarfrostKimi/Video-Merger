@@ -18,10 +18,10 @@ describe('配置合并逻辑', () => {
   })
 
   it('部分更新 - 应保留旧配置中未更新的字段', () => {
-    const current = { inputFolder: '/old', outputFolder: '/output', outputFileName: 'merged' }
+    const current = { inputFolder: '/old', outputFolder: '/output', concurrency: 3 }
     const incoming = { inputFolder: '/new' }
     const result = mergeConfig(current, incoming)
-    expect(result).toEqual({ inputFolder: '/new', outputFolder: '/output', outputFileName: 'merged' })
+    expect(result).toEqual({ inputFolder: '/new', outputFolder: '/output', concurrency: 3 })
   })
 
   it('完全覆盖 - 新值应替换旧值', () => {

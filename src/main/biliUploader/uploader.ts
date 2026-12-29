@@ -315,40 +315,36 @@ export class BiliUploader {
       await this.setVisibilityStrict()
     })
 
-    let frames: FrameResult | null = null
-    await this.step('设置封面', res, async () => {
-      frames = await this.setCoverStrict(task.path, res.name)
-    })
+    const framesRef: { value: FrameResult | null } = { value: null }
+    try {
+      await this.step('设置封面', res, async () => {
+        framesRef.value = await this.setCoverStrict(task.path, res.name)
+      })
 
-    // Step 4: 表单复核 + 补填（填表期间页面可能重渲染，缺哪项补哪项）
-    await this.step('表单复核', res, async () => {
-      frames = await this.ensureFormFilled(res.title, task.path, res.name, frames)
-    })
+      // Step 4: 表单复核 + 补填（填表期间页面可能重渲染，缺哪项补哪项）
+      await this.step('表单复核', res, async () => {
+        framesRef.value = await this.ensureFormFilled(res.title, task.path, res.name, framesRef.value)
+      })
 
-    // Step 5: 终检 —— 第 1 个视频硬断言卡片数；第 2 个起只核对表单四项
-    await this.step('终检', res, async () => {
-      if (index === 0) {
-        // 投稿前最后再检查一次草稿恢复提示（替代原先 origin 级清存储对本页的兜底），再硬断言卡片数
-        await this.dismissDraftRecovery()
-        await this.assertCardCount(expectedCards, '投稿前')
-        await this.verifyBeforeSubmit(res.title, expectedCards)
-      } else {
-        const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-        if (cards.count !== expectedCards) {
-          this.onLog(`⚠ 终检：页面有 ${cards.count} 张卡片（${cards.texts.join(' / ')}），期望 ${expectedCards} 张 —— 继续`)
+      // Step 5: 终检 —— 第 1 个视频硬断言卡片数；第 2 个起核对表单四项（不伪做恒真的卡片数核对）
+      await this.step('终检', res, async () => {
+        if (index === 0) {
+          await this.dismissDraftRecovery()
+          await this.assertCardCount(expectedCards, '投稿前')
+          await this.verifyBeforeSubmit(res.title, expectedCards)
+        } else {
+          await this.verifyBeforeSubmit(res.title, undefined)
         }
-        // 传当前实际卡片数进去：卡片数那项不误杀，标题/声明/可见范围/报错照常严查
-        await this.verifyBeforeSubmit(res.title, cards.count)
-      }
-    })
+      })
 
-    // Step 6: 投稿 —— **不等上传完成**，表单填完就点「立即投稿」，
-    // 点完直接回去填下一个视频的表单；B站 会按顺序自动提交
-    await this.step('投稿', res, async () => {
-      await this.submitStrict()
-    })
-
-    cleanupFrames(frames?.ratio43, frames?.ratio169)
+      // Step 6: 投稿 —— **不等上传完成**，表单填完就点「立即投稿」，
+      // 点完直接回去填下一个视频的表单；B站 会按顺序自动提交
+      await this.step('投稿', res, async () => {
+        await this.submitStrict()
+      })
+    } finally {
+      cleanupFrames(framesRef.value?.ratio43, framesRef.value?.ratio169)
+    }
   }
 
   /**
@@ -1058,7 +1054,7 @@ export class BiliUploader {
    * 终检：投稿前把四项设置读回来核对。
    * 这是旧方案最大的缺口 —— 现在任何一项不符都不会投稿。
    */
-  private async verifyBeforeSubmit(expectedTitle: string, expectedCards: number): Promise<void> {
+  private async verifyBeforeSubmit(expectedTitle: string, expectedCards?: number): Promise<void> {
     if (!this.opts.strictVerify) {
       this.onLog('终检已关闭（strictVerify=false），跳过')
       return
@@ -1066,11 +1062,12 @@ export class BiliUploader {
     this.onLog('投稿前终检...')
     const problems: string[] = []
 
-    // 卡片数必须等于期望值（一个视频一个稿件，期望恒为 1）。多了少了都不能投：
-    // 多了会把同一视频投成多个，少了说明上传没生效。
-    const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-    if (cards.count !== expectedCards) {
-      problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），期望 ${expectedCards} 个`)
+    // 第 1 个视频传明确期望卡片数做硬断言；第 2 个起不伪做恒真核对，只严查四项表单与报错
+    if (expectedCards !== undefined) {
+      const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
+      if (cards.count !== expectedCards) {
+        problems.push(`页面有 ${cards.count} 个视频卡片（${cards.texts.join(' / ')}），期望 ${expectedCards} 个`)
+      }
     }
 
     const t = await this.d.call<{ ok: boolean; value: string }>('readTitle')

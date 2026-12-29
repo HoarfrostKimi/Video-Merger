@@ -60,7 +60,6 @@ interface AppConfig {
   inputFolder?: string
   inputFolder2?: string
   outputFolder?: string
-  outputFileName?: string
   darkMode?: boolean
   concurrency?: number
   maxIntervalHours?: number

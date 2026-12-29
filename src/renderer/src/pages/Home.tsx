@@ -10,6 +10,7 @@ import MergeActionBar from '../components/MergeActionBar'
 import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
 import { formatPercent, formatTime } from '../utils/format'
+import { genSessionBaseName } from '../../../shared/naming'
 
 const { Header, Content } = Layout
 const { Title, Text } = Typography
@@ -220,13 +221,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   // CDP 投稿日志不再在界面上展示（用户要求去掉日志面板），主进程仍会落盘到 bili-cdp.log
 
   const genMergeFileName = useCallback((folder: FolderGroup) => {
-    // 输出文件名带上该场开始时间，避免同一天多场直播合并时同名覆盖
-    const pad = (n: number) => String(n).padStart(2, '0')
-    const d = new Date(folder.startTimestamp || 0)
-    const hhmmss = Number.isNaN(d.getTime())
-      ? ''
-      : `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    return `${folder.title}_${folder.date}${hhmmss ? '_' + hhmmss : ''}`
+    return genSessionBaseName(folder)
   }, [])
 
   const handleSelectInputFolder = useCallback(async () => {

@@ -3,6 +3,7 @@
 // HTTP 模式采用严格正向白名单：只放行移动端设置页实际使用的 7 个键，其余一律丢弃。
 
 import { PASSWORD_MASK } from './authUtils'
+import { CONFIG_LIMITS } from '../shared/configRules'
 
 export interface SanitizeOptions {
   /** true = 来自手机端 HTTP：仅放行 HTTP_ALLOWED_KEYS 中的键 */
@@ -16,17 +17,17 @@ const BOOL_KEYS = new Set([
 ])
 
 const STRING_KEYS = new Set([
-  'inputFolder', 'inputFolder2', 'outputFolder', 'outputFileName',
+  'inputFolder', 'inputFolder2', 'outputFolder',
   'uploadVisibility', 'biliBrowserPath', 'biliProfileDir', 'controlPassword'
 ])
 
-/** 数值键：[min, max, 是否取整] */
+/** 数值键：[min, max, 是否取整]（与桌面/手机设置页共享 CONFIG_LIMITS） */
 const NUMBER_RULES: Record<string, [number, number, boolean]> = {
-  concurrency: [1, 4, true],
-  maxIntervalHours: [0.1, 24, false],
-  controlPort: [1024, 65535, true],
-  autoCleanDays: [1, 365, true],
-  biliDebugPort: [1024, 65535, true]
+  concurrency: [CONFIG_LIMITS.concurrency.min, CONFIG_LIMITS.concurrency.max, true],
+  maxIntervalHours: [CONFIG_LIMITS.maxIntervalHours.min, CONFIG_LIMITS.maxIntervalHours.max, false],
+  controlPort: [CONFIG_LIMITS.controlPort.min, CONFIG_LIMITS.controlPort.max, true],
+  autoCleanDays: [CONFIG_LIMITS.autoCleanDays.min, CONFIG_LIMITS.autoCleanDays.max, true],
+  biliDebugPort: [CONFIG_LIMITS.biliDebugPort.min, CONFIG_LIMITS.biliDebugPort.max, true]
 }
 
 /** 手机端设置页（controlServer getMobileHtml saveSettings）实际发送的 7 个键 */
