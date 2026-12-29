@@ -98,6 +98,7 @@
 
 ## 4. 环境、排障与实用命令速记
 
+- **支持 MCP 的 AI 可直接接本仓库工具**：仓库自带 MCP 配置（见根目录 `.mcp.json` 文件，启动命令 `npm run mcp:server`），接入后有 5 个只读/安全工具可用：代码地图查询、指定单测执行、白名单文档读取、CDP 日志与失败截图读取、只读 Chrome 实时 DOM 探针（只发 `Runtime.evaluate` 读取结构，绝不点击或导航）。B站 改版时优先用该只读 DOM 工具看现场，不要盲猜选择器。
 - **一键自检**：`npm run check:all`（18 秒左右出 6 项结果，失败项自动打印关键错误行；`--json` 输出结构化 JSON；`--pack` 加打包与安装包校验）。
 - **单跑某组测试**：`npm run test:unit -- tests/ffmpegSafety.test.ts`（内部已走 `scripts/run-vitest.mjs` 包装，盘符大小写不会崩）。
 - **发版与日志**：用 `npm run change -- 修复 "..."` 写更新日志；`npm run release` 全自动发版归档；`npm run update:local` 本机静默覆盖升级。

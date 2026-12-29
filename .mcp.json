@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "video-merger-maintainer": {
+      "command": "node",
+      "args": ["scripts/mcp-server.mjs"]
+    }
+  }
+}

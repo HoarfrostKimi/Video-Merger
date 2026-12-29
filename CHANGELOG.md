@@ -31,6 +31,7 @@
 - 新增 `configVersion` 配置迁移机制（当前 v1）：自动清理死字段 `outputFileName`、收敛数值与枚举范围、非法可见范围回退私密，保留用户显式开关，迁移后原子写回配置（`0d7f165`）。
 - 合并后自动动作收敛为纯函数 `computePostMergePlan` 接入桌面手动合并与定时合并，矩阵写入 `AGENTS.md` 并覆盖 128 种组合不变量测试（`0d7f165`）。
 - 将手机控制面板 843 行内嵌 HTML/JS 模板拆为独立 mobilePanel.html 与 mobilePanel.client.js（输出逐字节一致）；index.ts 系统/文件服务 IPC 拆入 src/main/ipc/；Home 合并任务构建与汇总抽纯函数 mergeTasks.ts
+- 新增项目专属维护 MCP Server（scripts/mcp-server.mjs，零新增依赖 stdio 实现，附根目录 MCP 配置文件）：提供代码地图查询、限定 tests 目录的定向测试、白名单文档读取、CDP 日志与失败截图读取、只读 Chrome DOM 探针（只发 Runtime.evaluate），并配 stdio 与模拟 CDP 集成测试
 
 ## 2026-12-29（安全/稳定性大修与仓库整理 · 已推送 master 至 `0e3e227`）
 

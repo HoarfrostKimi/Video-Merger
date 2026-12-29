@@ -20,6 +20,17 @@
    - 本地静默升级安装版并重启：`npm run update:local`（注意会关闭正在运行的 `video-merger.exe`，用户明确要求升级时执行）。
    - 发新版本并推 GitHub（含 tag 与 CHANGELOG 归档）：`npm run release`（GitHub Actions CI 会再独立验一遍）。
 6. **给外部任意 AI 发交接包（当前环境看不到文件时）**：运行 `npm run ai:context -- --out <输出文件路径>`（例如输出到桌面 `.md` 文件），它会把 `AGENTS.md`、`docs/AI-ONBOARDING.md`、`CODEMAP.md`、Git 状态和**核心模块全文**打成一个自包含文件（默认 full 模式；`--lite` 为速览节选模式；可在末尾追加指定白名单内文件全文）。直接把这一个文件发给任何 AI 即可让它快速了解整个项目并修改核心代码。
+7. **让支持 MCP 的 AI 直接“接实时手柄”（比静态交接包更进一步）**：
+   仓库根目录自带 `.mcp.json`（服务器入口 `scripts/mcp-server.mjs`，`npm run mcp:server` 启动，零新增运行时依赖）。支持 MCP 的客户端（Claude Code / Cursor 等）打开本仓库可自动识别；其他客户端手动添加 MCP 配置（把 `<项目绝对路径>` 换成绝对路径，避免客户端 cwd 不同找不到脚本）：
+   ```json
+   { "mcpServers": { "video-merger-maintainer": { "command": "node", "args": ["<项目绝对路径>/scripts/mcp-server.mjs"] } } }
+   ```
+   提供 5 个工具（**全部只读或仅跑单测，绝不点 B站 按钮、不修改 B站 页面、不发稿**）：
+   - `query_codemap`：按关键词查代码地图定位文件与导出函数；
+   - `run_targeted_tests`：只跑 `tests/` 下指定的 `.test.ts/.test.tsx` 文件并返回结果（参数严格限制在 `tests/` 目录内）；
+   - `read_project_docs`：按枚举读指定权威文档（`agents` / `onboarding` / `codemap` / `changelog` / `readme`）；
+   - `read_cdp_logs`：读本机 `bili-cdp.log` 尾部与失败截图列表，`withLatestImage=true` 直接回传最新失败截图供视觉分析；
+   - `inspect_bili_page_dom`：只读连接 `127.0.0.1:<调试端口>`（默认 9333）Chrome，执行**只读** `Runtime.evaluate` 抓取真实页面 DOM 结构与文本片段（B站 改版时 AI 自己看现场，不用人工截 DOM）。
 
 本仓库对多种 AI 客户端的入口做了统一：`CLAUDE.md`、`GEMINI.md`、`.cursorrules`、`.github/copilot-instructions.md` 都只是指向本文件的指针（由 `check:docs` 保证不漂移）。
 
@@ -90,7 +101,8 @@ npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 che
 npm run check:all      # AI 一站式 6 道门禁自检（--json 输出 JSON；--pack 加打包与 verify:pack）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
-npm run ai:context     # 给云端网页 AI 生成脱敏上下文包（可选传要全文包含的文件路径）
+npm run ai:context     # 给外部任意 AI 生成自包含交接包（默认核心全文，--lite 速览，--out 指定输出路径）
+npm run mcp:server     # 启动本项目的 MCP 维护服务器（stdio，供 AI 客户端接入只读探针/定向测试等工具）
 npm run test:unit      # 只跑 Vitest（vitest run）
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
