@@ -2,38 +2,18 @@ appId: com.videomerger.app
 productName: 视频合并工具
 directories:
   buildResources: build
+# 正向白名单：只收运行时必需目录（node_modules 生产依赖与 package.json 由 electron-builder 自动带入）。
+# 以后项目里新建任何临时目录/测试截图/缓存，都不会被误打进安装包。
 files:
-  - '!**/.vscode/*'
-  - '!src/*'
-  - '!electron.vite.config.{js,ts,mjs,cjs}'
-  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
-  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
-  # 仓库里的大体积开发产物，绝不能进安装包（2026-12-07：漏了这些规则，
-  # electron-cache 383MB + user-data 67MB 被打进 app.asar，安装包从 209MB 涨到 257MB）
-  - '!dist/**'
-  - '!electron-cache/**'
-  - '!.git/**'
-  - '!.uploads/**'
-  - '!user-data/**'
-  - '!tests/**'
-  - '!scripts/**'
-  - '!.qoder/**'
-  - '!.quality/**'
-  - '!.reasonix/**'
-  - '!.workbuddy/**'
-  - '!bilibili-extension/**'
-  - '!*.crx'
-  - '!*.pem'
-  # 运行时只需要 out/main、out/preload、out/renderer；防止 tsc -b 残留或杂项进安装包
-  - '!out/src/**'
-  - '!out/tsc-web/**'
-  - '!out/*.js'
-  - '!out/*.d.ts'
-  - '!out/*.png'
-  - '!out/*.tsbuildinfo'
-  - '!docs/**'
-  - '!build.bat'
-  - '!build.sh'
+  - 'out/main/**'
+  - 'out/preload/**'
+  - 'out/renderer/**'
+  - 'resources/**'
+  - 'package.json'
+  # 双保险：即便未来白名单放宽，私钥/证书包也绝不进包
+  - '!**/*.pem'
+  - '!**/*.crx'
+  - '!**/*.key'
 asarUnpack:
   - resources/**
   - node_modules/@ffmpeg-installer/**

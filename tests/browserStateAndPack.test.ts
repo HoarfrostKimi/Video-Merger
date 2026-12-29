@@ -75,12 +75,14 @@ describe('enableBackgroundMode Local State 安全写入', () => {
   })
 })
 
-describe('electron-builder 配置私钥与非运行时排除合同', () => {
-  it('唯一打包配置 electron-builder.yml 排除私钥、扩展源码与 out/ 非运行时杂项；冗余 pack.yml 已移除', () => {
+describe('electron-builder 配置私钥与白名单打包合同', () => {
+  it('唯一打包配置 electron-builder.yml 使用正向白名单（仅 out/main|preload|renderer、resources、package.json）并显式排除私钥/CRX', () => {
     expect(existsSync(join(process.cwd(), 'electron-builder.pack.yml'))).toBe(false)
     const text = readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf-8')
-    for (const rule of ["'!bilibili-extension/**'", "'!*.crx'", "'!*.pem'", "'!out/src/**'", "'!out/*.tsbuildinfo'", "'!tests/**'"]) {
+    for (const rule of ["'out/main/**'", "'out/preload/**'", "'out/renderer/**'", "'resources/**'", "'package.json'", "'!**/*.pem'", "'!**/*.crx'"]) {
       expect(text).toContain(rule)
     }
+    // 不能再出现无差别全收或宽泛目录排除名单回潮
+    expect(text).not.toMatch(/^\s*-\s*['"]?\*\*\/\*\*?['"]?\s*$/m)
   })
 })

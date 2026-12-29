@@ -41,6 +41,7 @@ scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: str
   cancelAllMerges: () => invokeApi('merge:cancelAll'),
   checkFfmpeg: () => invokeApi('app:checkFfmpeg'),
   getBiliStatus: () => invokeApi('bili:getStatus'),
+  getBuildInfo: () => invokeApi('app:getBuildInfo'),
 
   // 批量并行合并
   batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) =>

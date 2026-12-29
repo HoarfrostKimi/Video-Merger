@@ -20,6 +20,7 @@ interface Window {
     cancelAllMerges: () => Promise<{ cancelled: number }>
     checkFfmpeg: () => Promise<{ ok: boolean }>
     getBiliStatus: () => Promise<{ running: boolean; message: string; startedAt: number }>
+    getBuildInfo: () => Promise<{ version: string; commit: string; branch: string; builtAt: string; appVersion: string; electron: string; chrome: string; node: string; packaged: boolean }>
     // 批量并行合并
     batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) => Promise<Array<{ taskId: string; folderName: string; success: boolean; warning?: string; error?: string; skippedCount?: number }>>
     // 进度（轮询获取）

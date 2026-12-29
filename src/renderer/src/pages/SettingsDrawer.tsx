@@ -99,6 +99,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
   const [networkPort, setNetworkPort] = useState(0)
   const [networkListening, setNetworkListening] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [buildInfoText, setBuildInfoText] = useState('版本信息读取中...')
   const baselineRef = useRef<string>(JSON.stringify(initialDraft))
 
   const configRef = useRef(config)
@@ -110,6 +111,12 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
     dispatchDraft({ type: 'init', payload: init })
     baselineRef.current = JSON.stringify(init)
     void fetchNetworkInfo()
+    if (window.api?.getBuildInfo) {
+      window.api.getBuildInfo().then((b) => {
+        const t = b.builtAt && !Number.isNaN(Date.parse(b.builtAt)) ? new Date(b.builtAt).toLocaleString() : b.builtAt
+        setBuildInfoText(`当前版本：v${b.version}+${b.commit}（${b.branch}）· 构建时间 ${t} · Electron ${b.electron}`)
+      }).catch(() => { setBuildInfoText('版本信息读取失败') })
+    }
     const timer = setInterval(() => { void fetchNetworkInfo() }, 3000)
     return () => clearInterval(timer)
   }, [visible])
@@ -434,6 +441,11 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
           />
         </div>
         <Text type="secondary" style={descStyle}>已设置密码时显示 ***（不回传明文/哈希）；输入新密码可修改，清空后保存则取消密码</Text>
+
+        <Divider style={{ margin: '8px 0' }} />
+        <Text type="secondary" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+          {buildInfoText}
+        </Text>
       </Space>
     </Drawer>
   )

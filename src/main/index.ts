@@ -681,6 +681,19 @@ ipcMain.handle('app:checkFfmpeg', async () => {
   return { success: true, data: { ok } }
 })
 
+// 构建版本信息（版本号 + git commit + 构建时间），排障/界面展示用，杜绝同名 v1.0.0 分不清装的是哪版
+ipcMain.handle('app:getBuildInfo', async () => ({
+  success: true,
+  data: {
+    ...__APP_BUILD_INFO__,
+    appVersion: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+    packaged: app.isPackaged
+  }
+}))
+
 // 8. 获取当前进度（渲染进程轮询调用）
 ipcMain.handle('progress:get', () => {
   return { mergeProgress, convertProgress }
@@ -1209,7 +1222,7 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
   const opts = resolveCdpOptions(cfg, app.getPath('userData'))
 
   const logFile = join(app.getPath('userData'), 'bili-cdp.log')
-  try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿（v${app.getVersion()}）=====\n`, { flag: 'w' }) } catch { /* ignore */ }
+  try { writeFileSync(logFile, `===== ${new Date().toLocaleString()} 开始投稿（v${__APP_BUILD_INFO__.version}+${__APP_BUILD_INFO__.commit} · 构建 ${__APP_BUILD_INFO__.builtAt}）=====\n`, { flag: 'w' }) } catch { /* ignore */ }
   const logToRenderer = (msg: string) => {
     cdpStatusText = msg.slice(0, 140)
     console.log('[BiliCDP]', msg)
