@@ -11,6 +11,7 @@ import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { isSessionMerged } from './mergedFiles'
 import { mergeVideos, type MergeVideoOutcome } from './ffmpeg'
 import { genSessionBaseName } from '../shared/naming'
+import { computePostMergePlan } from '../shared/postMergePlan'
 
 export interface AutoMergeDeps {
   /** 合并成功且未跳过文件时记录场次 */
@@ -123,7 +124,12 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
     }
     console.log(`[autoMerge] 本次合并完成 ${mergedPaths.length} 个文件`)
 
-    if (cfg.autoMergeUpload) {
+    const plan = computePostMergePlan({
+      context: 'autoMerge',
+      uploadEngine: cfg.uploadEngine === 'cdp' ? 'cdp' : 'extension',
+      autoMergeUpload: cfg.autoMergeUpload,
+    })
+    if (plan.mode !== 'none') {
       try {
         const res = await deps.uploadMergedFiles(mergedPaths)
         if (res && res.ok === false) {

@@ -11,6 +11,7 @@ import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
 import { formatPercent, formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
+import { computePostMergePlan } from '../../../shared/postMergePlan'
 
 const { Header, Content } = Layout
 const { Title, Text } = Typography
@@ -510,16 +511,27 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         message.warning(`合并完成：成功 ${successCount} 组，失败 ${failures.length} 组（下方结果区可查看原因/重试）`)
       }
 
-      // 合并完成后自动动作（按会话首次或换目录后一次）
+      // 合并完成后自动动作（统一由 computePostMergePlan 决策；会话首次触发仍由 ref 控制）
       if (successCount > 0) {
         try {
-          if (autoOpenFolder && !folderOpenedRef.current && outputFolder) {
+          const plan = computePostMergePlan({
+            context: 'manual',
+            uploadEngine,
+            autoOpenFolder,
+            outputFolder,
+            autoOpenWebsite,
+            pluginLinkage,
+            autoCloseBrowser,
+            autoCloseApp,
+            successCount,
+          })
+          if (plan.openFolder && !folderOpenedRef.current && outputFolder) {
             await window.api.openDirectory(outputFolder)
             folderOpenedRef.current = true
           }
-          if (autoOpenWebsite && !websiteOpenedRef.current) {
+          if (plan.mode !== 'none' && !websiteOpenedRef.current) {
             const successTasks = tasks.filter((t) => successKeys.includes(t.taskId))
-            if (uploadEngine === 'cdp') {
+            if (plan.mode === 'cdpUpload') {
               const paths = successTasks.map((t) => t.outputPath)
               // 立即结束“合并中”展示，切换为独立 CDP 投稿状态条
               clearMergeTimer()
@@ -530,32 +542,33 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
               if (cdpRes.ok) {
                 websiteOpenedRef.current = true
                 message.success(`CDP 投稿完成（${paths.length} 个文件已提交）`)
-                if (autoCloseApp) await window.api.forceQuit()
+                if (plan.closeAppOnDone) await window.api.forceQuit()
               } else {
                 message.error(`CDP 投稿失败：${cdpRes.error || '未知错误'}（不会自动关闭 App）`)
               }
-            } else {
+            } else if (plan.openWebsite) {
               let fileUrls: string[] = []
-              if (pluginLinkage) {
+              if (plan.passFilesToExtension) {
                 fileUrls = await window.api.registerFilesForServe(successTasks.map((t) => t.outputPath))
               }
+              const linked = plan.passFilesToExtension && fileUrls.length > 0
               let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
               if (fileUrls.length > 0) {
                 bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
               }
 
               let prevHwnd = 0
-              if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
+              if (linked && plan.minimizeBrowser) {
                 prevHwnd = await window.api.getForegroundWindow()
               }
 
               await window.api.openExternal(bilibiliUrl)
               websiteOpenedRef.current = true
-              if (pluginLinkage && fileUrls.length > 0 && autoCloseBrowser) {
+              if (linked && plan.minimizeBrowser) {
                 window.api.minimizeBrowser(prevHwnd)
               }
 
-              if (pluginLinkage && fileUrls.length > 0) {
+              if (linked && plan.pollPluginDone) {
                 let pollCount = 0
                 const maxPoll = 600 // 10 分钟（与 fileServer 10 分钟超时对齐）
                 if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
@@ -566,7 +579,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                     if (done) {
                       if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
                       pluginPollTimerRef.current = null
-                      if (autoCloseApp) {
+                      if (plan.closeAppOnDone) {
                         await window.api!.forceQuit()
                       }
                     }

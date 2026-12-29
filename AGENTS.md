@@ -70,12 +70,17 @@ npm run build          # electron-vite build（产物 out/main、out/preload、o
 npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
 npm run check:extension # 只检查扩展 dist/content.js 是否与源码构建一致
 npm run dist           # 打 NSIS 安装包 dist/video-merger-<version>-setup.exe
+npm run verify:pack    # 校验已打好的安装包：白名单无杂质、真实外部 require 依赖与 unpacked 资源齐全、commit 已注入
+npm run update:local   # 本地一键构建打包 → 关闭运行中的旧 App → 静默安装(/S) → 重启新版（支持 -- --dry-run 预览）
+npm run release        # 发布新版本：前置检查干净 master → 门禁与白名单包校验 → 递增版本+同步扩展 manifest → commit+tag → 推 master 与 tag（支持 -- dry-run / -- --no-push）
 ```
 
 提交前必须全部通过：`npm test`、`npm run typecheck`、`npm run build`（改动扩展时扩展 `dist` 检查已含在 `npm test`）。
 
 ### 测试写作原则（重要）
 - **直接测真实导出的模块、实例方法或真实加载的 preload/探针代码**，禁止写「自己抄一遍函数再测自己」或「`readFileSync` 源码后断言包含某句代码/顺序」的字符串假门禁。
+- **探针 / 页面选择器测试优先用真实 DOM 快照回放**：样本放在 `tests/fixtures/dom/*.html`（必须是**脱敏真实 B站 DOM**——去掉个人标题、blob URL 与内部追踪属性，用 `data-rect="x,y,w,h"` 标注测试坐标），用 `jsdom` 标准 DOM 跑 `PAGE_AGENT_SOURCE`（见 `tests/domSnapshotReplay.test.ts`）。不要只靠手写的 `El` 假桩“自证出图”。B站 改版后把出错现场的脱敏 outerHTML 存成新快照加用例。
+- **版本与发布**：`package.json` version 不要长期停在同一个号。本地构建通过 `electron.vite.config.ts` 注入 `__APP_BUILD_INFO__`（version/commit/branch/builtAt），日志第一行与设置页底部均可见。发新版走 `npm run release`。
 - 少数例外属于架构硬约束断言（例如 `pageAgentSource.js` 必须不含 `setTimeout`/`await`/`new Promise`，`electron-builder.yml` 必须排除 `*.pem`），改这些约束本身时才同步改测试。
 
 ## 4. 本机（用户 Windows 环境）已验证的坑
@@ -114,3 +119,23 @@ npm run dist           # 打 NSIS 安装包 dist/video-merger-<version>-setup.ex
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。
   - 视频上传在 CDP 下只走真 file chooser（`isTrusted`），严禁对主视频 input 补发 `input/change`（实测会重复入队多张同名卡片）。
   - 提交代码：一次提交一个主题，**绝不 `--no-verify`**，未经用户明确要求不 push。
+
+## 6. 配置迁移与合并后动作行为矩阵
+
+### 配置版本迁移（`src/shared/configMigrations.ts`）
+- `config.json` 含 `configVersion`（当前 `CURRENT_CONFIG_VERSION = 1`）。`loadConfig()` 读到低版本时执行 `migrateConfigData()` 迁移并原子回写（自动同步 `lastConfigMtime` 防 watcher 自触发）。
+- 以后做删字段/改含义类结构变更时：**递增 `CURRENT_CONFIG_VERSION` 并在 `migrateConfigData` 里加对应 `fromVersion < N` 分支**。不要删用户显式设置的开关；遇到高于当前版本的 `configVersion` 原样保留不降级。
+
+### 合并后动作决策（`src/shared/postMergePlan.ts` → `computePostMergePlan`）
+`Home.tsx`（手动合并后）与 `autoMerge.ts`（定时合并后）都通过它决策。矩阵如下：
+
+| 场景 | 引擎 | 前置开关条件 | 结果动作 |
+|---|---|---|---|
+| 任意 | 任意 | `successCount <= 0`（无成功产出） | 不打开目录、不投稿、不关 App |
+| 手动合并 | 任意 | `autoOpenFolder` 且有输出目录（与是否投稿无关） | 打开输出目录（会话内首次） |
+| 手动合并 | 任意 | `autoOpenWebsite=false` | 仅保留上面的打开目录动作，模式为 `none` |
+| 手动合并 | `cdp` | `autoOpenWebsite=true` | 执行 `cdpUpload`（不重复 `openExternal`），**仅投稿成功且 `autoCloseApp=true`** 才 `forceQuit`；CDP 失败绝不关 App；永不最小化浏览器 |
+| 手动合并 | `extension` | `autoOpenWebsite=true` 且 `pluginLinkage=false` | 只 `openExternal` 打开投稿页（不带 `autoFiles`）；不最小化、不轮询、**不关 App** |
+| 手动合并 | `extension` | `autoOpenWebsite=true` 且 `pluginLinkage=true` | 注册 fileServer 带 `autoFiles` 打开投稿页；若拿到 URL 列表：`autoCloseBrowser=true` 时**最小化浏览器**（该开关实际动作是最小化而非关闭）、轮询完成信号最多 10 分钟；**收到完成信号且 `autoCloseApp=true`** 才 `forceQuit` |
+| 定时自动合并 | `cdp` / `extension` | `autoMergeUpload=true` | 走 `uploadMergedFiles`（按引擎自动分派投稿）；**定时任务永不自动退出 App**（`closeAppOnDone=false`） |
+| 定时自动合并 | 任意 | `autoMergeUpload=false` | 只合并，不投稿 |

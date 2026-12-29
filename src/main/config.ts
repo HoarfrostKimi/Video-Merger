@@ -7,6 +7,7 @@ import { join, dirname, basename } from 'path'
 import { statSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, watch, copyFileSync } from 'fs'
 import type { MergedSession } from './mergedFiles'
 import { hashPassword, isPasswordHash, PASSWORD_MASK } from './authUtils'
+import { migrateConfigData, CURRENT_CONFIG_VERSION } from '../shared/configMigrations'
 
 export interface AppConfig {
   inputFolder?: string
@@ -49,6 +50,8 @@ export interface AppConfig {
   biliDebugPort?: number
   /** 内部记录：定时自动合并最近一次成功执行的本地日期（YYYY-MM-DD，防漏跑/重复跑） */
   autoMergeLastRunDate?: string
+  /** 配置结构版本号（迁移用，见 src/shared/configMigrations.ts） */
+  configVersion?: number
 }
 
 let configCache: AppConfig | null = null
@@ -81,9 +84,12 @@ export function loadConfig(): AppConfig {
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error('配置文件根节点不是普通对象')
     }
-    configCache = data as AppConfig
+    const { config: migrated, changed } = migrateConfigData(data as Record<string, unknown>)
+    configCache = migrated as AppConfig
     configLoadError = null
     configCorruptBackupDone = false
+    // 迁移后原子落盘回写（saveConfig 内部同步 lastConfigMtime 防止 watcher 自触发循环）
+    if (changed) saveConfig(configCache)
     return configCache
   } catch (e) {
     configLoadError = (e as Error)?.message || String(e)
@@ -123,7 +129,8 @@ export function saveConfig(config: AppConfig): boolean {
     ) {
       patch.controlPassword = hashPassword(patch.controlPassword)
     }
-    const merged = { ...current, ...patch }
+    const merged: AppConfig = { ...current, ...patch }
+    if (merged.configVersion === undefined) merged.configVersion = CURRENT_CONFIG_VERSION
     const path = getConfigPath()
     const safeMerged: Record<string, unknown> = { ...merged }
     if (safeMerged.controlPassword) safeMerged.controlPassword = '***'
