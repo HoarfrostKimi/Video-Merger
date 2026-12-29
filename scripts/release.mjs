@@ -44,6 +44,8 @@ function main() {
   // 1. 先发前门禁（确保提交的版本代码本身通过测试与类型检查）
   runCommand('npm', ['test'], { cwd: ROOT })
   runCommand('npm', ['run', 'typecheck'], { cwd: ROOT })
+  runCommand('npm', ['run', 'dist'], { cwd: ROOT, cleanCi: true })
+  runCommand('npm', ['run', 'verify:pack'], { cwd: ROOT })
 
   // 2. 更新版本号（package.json + package-lock.json）
   runCommand('npm', ['version', plan.nextVersion, '--no-git-tag-version'], { cwd: ROOT })

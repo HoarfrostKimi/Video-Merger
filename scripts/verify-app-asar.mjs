@@ -46,14 +46,19 @@ function main() {
   const missingUnpacked = unpackedRequired.filter((rel) => !existsSync(join(unpackedRoot, rel)))
   if (missingUnpacked.length) throw new Error(`app.asar.unpacked 缺少文件: ${missingUnpacked.join(', ')}`)
 
-  // 白名单防杂质回归：不应出现 tests/、docs/、src/、bilibili-extension、.tsbuildinfo、批处理脚本
-  const forbidden = files.filter((f) => /(^|\/)(tests|docs|src|deliverables)\//.test(f) || /\.tsbuildinfo$/.test(f) || /build\.(bat|sh)$/.test(f) || f.includes('bilibili-extension/'))
+  // 白名单防杂质回归：项目顶层不应混入 tests/、docs/、src/、bilibili-extension、批处理脚本（不干预 node_modules 包自身的目录结构）
+  const forbidden = files.filter((f) => {
+    const norm = f.replace(/^\//, '')
+    if (/\.pem$|\.crx$/.test(norm)) return true
+    if (norm.startsWith('node_modules/')) return false
+    return /^(tests|docs|src|deliverables|scripts)\//.test(norm) || /\.tsbuildinfo$/.test(norm) || /^(build\.(bat|sh)|electron-builder\.yml)$/.test(norm) || norm.includes('bilibili-extension/')
+  })
   if (forbidden.length) throw new Error(`app.asar 混入了非运行时文件（白名单未生效？）: ${forbidden.slice(0, 10).join(', ')}`)
 
   // 构建信息已内联进主进程 bundle（不应残留未替换的 __APP_BUILD_INFO__ 裸标识符）
   const mainBundle = readFileSync(join(ROOT, 'out/main/index.js'), 'utf-8')
   if (mainBundle.includes('__APP_BUILD_INFO__')) throw new Error('out/main/index.js 仍残留未替换的 __APP_BUILD_INFO__ 标识符')
-  const builtCommit = /"commit":"([0-9a-z]{4,16})"/.exec(mainBundle.replace(/\s+/g, ''))?.[1]
+  const builtCommit = /\bcommit:\s*"([0-9a-z]{4,16})"/.exec(mainBundle)?.[1]
   if (!builtCommit) throw new Error('out/main/index.js 中未找到注入的 commit 字段')
 
   const installer = join(ROOT, 'dist', `video-merger-${JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8')).version}-setup.exe`)

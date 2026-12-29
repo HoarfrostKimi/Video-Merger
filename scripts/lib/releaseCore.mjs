@@ -37,6 +37,7 @@ export function buildReleasePlan({ currentVersion, bump = 'patch', branch, clean
     tag: `v${nextVersion}`,
     steps: [
       '运行质量门禁：npm test、npm run typecheck',
+    '预打安装包并做白名单内容校验：npm run dist 与 npm run verify:pack（通过后才打版本 tag）',
       `更新 package.json 与 package-lock.json 版本号为 ${nextVersion}（npm version --no-git-tag-version）`,
       '同步 bilibili-extension/manifest.json 的 version 并校验扩展 dist 一致性',
       `git commit -m "chore(release): v${nextVersion}"（保留默认 git 钩子）`,
