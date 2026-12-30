@@ -1,6 +1,6 @@
 {
   "name": "video-merger",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "视频合并APP - FLV分段文件合并转MP4工具",
   "main": "./out/main/index.js",
   "author": "",
