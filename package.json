@@ -11,7 +11,7 @@
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
     "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder",
+    "dist": "node scripts/build-dist.mjs",
     "test:unit": "node scripts/run-vitest.mjs",
     "test": "npm run test:unit && node scripts/check-extension-dist.mjs && node scripts/check-docs.mjs && node scripts/check-boundaries.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",

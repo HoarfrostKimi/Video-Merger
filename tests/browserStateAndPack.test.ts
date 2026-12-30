@@ -85,4 +85,13 @@ describe('electron-builder 配置私钥与白名单打包合同', () => {
     // 不能再出现无差别全收或宽泛目录排除名单回潮
     expect(text).not.toMatch(/^\s*-\s*['"]?\*\*\/\*\*?['"]?\s*$/m)
   })
+
+  it('纯本地打包与本地优先工作流：禁用 publish 上传、npm run dist 走本地脚本、不保留 GitHub Actions 云端 CI', () => {
+    const yml = readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf-8')
+    expect(yml).toContain('publish: null')
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8'))
+    expect(pkg.scripts.dist).toBe('node scripts/build-dist.mjs')
+    expect(pkg.scripts.test).not.toContain('--ci')
+    expect(existsSync(join(process.cwd(), '.github/workflows/ci.yml'))).toBe(false)
+  })
 })

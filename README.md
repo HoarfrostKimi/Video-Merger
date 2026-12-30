@@ -38,7 +38,7 @@ npm run dist
 
 双击安装（可选安装目录），从开始菜单或桌面图标启动。也可以用根目录的 `build.bat`（Windows，UTF-8 BOM + 动态版本）或 `./build.sh`（Git Bash / Linux / macOS）一键打包。
 
-> **本地打包注意**：不要给打包命令设 `CI=true`（会触发 electron-builder 尝试发布 GitHub Release 并报缺 `GH_TOKEN`）。无签名证书时设 `CSC_IDENTITY_AUTO_DISCOVERY=false` 并保持 `CI` 未定义即可正常打包。
+> **纯本地打包与维护**：`npm run dist` 走纯本地打包脚本 `scripts/build-dist.mjs`，`electron-builder.yml` 已设 `publish: null` 禁用一切自动发布——无论外部环境变量如何，打包都只在本地生成文件，**不会向 GitHub 上传 Release 或索要 token**。日常开发发版也默认只本地提交（`npm run release`），不推远端。
 
 ### 从源码开发
 

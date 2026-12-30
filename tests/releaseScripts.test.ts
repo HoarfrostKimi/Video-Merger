@@ -27,6 +27,9 @@ describe('版本递增与 release 前置校验纯函数', () => {
     expect(ok.nextVersion).toBe('1.1.0')
     expect(ok.tag).toBe('v1.1.0')
     expect(ok.steps.join('\n')).not.toMatch(/git commit[^\n]*--no-verify/)
+    // 默认纯本地发布：步骤说明中不得包含执行 git push 的指令（只有显式 --push 才上传）
+    expect(ok.steps.join('\n')).not.toContain('并推送 origin')
+    expect(ok.steps.join('\n')).toContain('默认只在本地提交与打 tag，不上传')
   })
 })
 

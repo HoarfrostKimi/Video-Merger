@@ -1,9 +1,9 @@
-// scripts/release.mjs - 发布新版本：门禁 → 递增版本 → 提交 → 打 tag → 推 master 与 tag
+// scripts/release.mjs - 纯本地发布新版本：门禁 → 递增版本 → 本地提交 → 本地打 tag（默认绝不推送远端）
 // 用法：
-//   npm run release                 # patch 递增并推送到 GitHub（正常走 git 钩子，绝不 --no-verify）
-//   npm run release -- minor        # minor 递增
+//   npm run release                 # patch 递增，只本地提交与打 tag，不上传 GitHub
+//   npm run release -- minor        # minor 递增（仍只本地）
 //   npm run release -- 1.2.3        # 指定版本号
-//   npm run release -- --no-push    # 只本地提交与打 tag，不推送远端
+//   npm run release -- --push       # 显式要求时才推送 origin master 与 tag（上传慢，默认关闭）
 //   npm run release -- --dry-run    # 只打印计划，不改文件/不碰 git
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
@@ -22,7 +22,7 @@ function gitStdout(args) {
 function main() {
   const args = process.argv.slice(2)
   const dryRun = args.includes('--dry-run')
-  const noPush = args.includes('--no-push')
+  const doPush = args.includes('--push') && !args.includes('--no-push')
   const bumpArg = args.find((a) => !a.startsWith('--')) || 'patch'
 
   const pkgPath = join(ROOT, 'package.json')
@@ -33,9 +33,9 @@ function main() {
   const plan = buildReleasePlan({ currentVersion, bump: bumpArg, branch, clean })
   if (!plan.ok) throw new Error(plan.error)
 
-  console.log(`===== Release 计划（${plan.currentVersion} → ${plan.nextVersion}，标签 ${plan.tag}）=====`)
+  console.log(`===== Release 计划（${plan.currentVersion} → ${plan.nextVersion}，标签 ${plan.tag}，纯本地）=====`)
   for (const s of plan.steps) console.log(' - ' + s)
-  if (noPush) console.log(' - 注意：已指定 --no-push，本次不推送 GitHub')
+  if (doPush) console.log(' - 注意：显式传入了 --push，完成后将上传 master 与标签到 GitHub')
   if (dryRun) {
     console.log('[release] dry-run 结束，未修改文件或 git 状态。')
     return
@@ -72,13 +72,13 @@ function main() {
   runCommand('git', ['commit', '-m', `chore(release): ${plan.tag}`], { cwd: ROOT })
   runCommand('git', ['tag', '-a', plan.tag, '-m', `Release ${plan.tag}`], { cwd: ROOT })
 
-  // 5. 推送
-  if (!noPush) {
+  // 5. 推送（默认完全不上传，只有显式 --push 才执行）
+  if (doPush) {
     runCommand('git', ['push', 'origin', 'master'], { cwd: ROOT })
     runCommand('git', ['push', 'origin', plan.tag], { cwd: ROOT })
   }
 
-  console.log(`[release] 完成 ${plan.tag}！${noPush ? '（本地已提交+打 tag，未推送）' : '（已推送 GitHub master 与标签）'}`)
+  console.log(`[release] 完成 ${plan.tag}！${doPush ? '（已按 --push 要求推送 GitHub master 与标签）' : '（纯本地完成：已提交 commit + 打本地 tag，未做任何网络上传）'}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

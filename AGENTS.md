@@ -3,7 +3,9 @@
 本文档是本仓库**维护规则的权威说明**（与代码同步维护）。改代码前先看这里的「质量门禁」「本机环境坑」和「安全红线」。
 
 > **每次改代码必须同步维护文档（硬规则，防“文档过时误导后人”）：**
-> 1. **必须**在根目录 `CHANGELOG.md` 的 `## [Unreleased]` 下补 1–3 行本次改动记录——用 `npm run change -- 修复 "说明"` 自动写入（不要手改格式）。`npm test` 会跑 `npm run check:docs` 校验 CHANGELOG 结构、代码地图新鲜度与配置版本同步；CI 还会拦截改了代码却没更新 CHANGELOG 的提交。发版用 `npm run release` 自动归档 `[Unreleased]`，不手写版本小节。
+> 1. **必须**在根目录 `CHANGELOG.md` 的 `## [Unreleased]` 下补 1–3 行本次改动记录——用 `npm run change -- 修复 "说明"` 自动写入（不要手改格式）。`npm test` 会跑纯本地的 `npm run check:docs` 校验 CHANGELOG 结构、代码地图新鲜度与配置版本同步（项目已不设云端 CI，质量把关全靠本地门禁 + 自觉同提交更新日志）。发版用 `npm run release` 自动归档 `[Unreleased]`（默认只本地提交与打 tag），不手写版本小节。
+>
+> **⚠️ 纯本地优先铁律（用户明确要求，最高优先级之一）**：**所有修改、测试、打包、发版都只在本地完成。默认绝不执行 `git push`、绝不推送 tag、绝不上传 GitHub Release 或任何远端产物，也不跑任何依赖远端上传/云端 CI 的检查。** 只有用户在对话里**明确说出「推 GitHub / 推送到远端 / push」**时才允许执行那一次 `git push`。本地提交可以放心累积在本地分支，不需要同步远端。
 > 2. 改了目录结构、命令、配置版本号（`CURRENT_CONFIG_VERSION`）、行为开关组合时，**同一个提交里**更新本文件的对应段落。改完任何文件的首行注释或导出后顺手跑 `npm run map` 刷新 `CODEMAP.md`。改完文档 ≠ 额外开新任务，它是本次代码提交的一部分。
 
 ## 0. AI 全程自助工作流（不需要人手工操作）
@@ -18,7 +20,7 @@
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
 5. **不需要人操作的下游动作**：
    - 本地静默升级安装版并重启：`npm run update:local`（注意会关闭正在运行的 `video-merger.exe`，用户明确要求升级时执行）。
-   - 发新版本并推 GitHub（含 tag 与 CHANGELOG 归档）：`npm run release`（GitHub Actions CI 会再独立验一遍）。
+   - 纯本地发新版本（递增版本 + 门禁 + 白名单包校验 + CHANGELOG 归档 + 本地 commit 与本地 tag）：`npm run release`（默认**不推送**；仅当用户明确要求上传时才加 `-- --push`）。
 6. **给外部任意 AI 发交接包（当前环境看不到文件时）**：运行 `npm run ai:context -- --out <输出文件路径>`（例如输出到桌面 `.md` 文件），它会把 `AGENTS.md`、`docs/AI-ONBOARDING.md`、`CODEMAP.md`、Git 状态和**核心模块全文**打成一个自包含文件（默认 full 模式；`--lite` 为速览节选模式；可在末尾追加指定白名单内文件全文）。直接把这一个文件发给任何 AI 即可让它快速了解整个项目并修改核心代码。
 7. **让支持 MCP 的 AI 直接“接实时手柄”（比静态交接包更进一步）**：
    仓库根目录自带 `.mcp.json`（服务器入口 `scripts/mcp-server.mjs`，`npm run mcp:server` 启动，零新增运行时依赖）。支持 MCP 的客户端（Claude Code / Cursor 等）打开本仓库可自动识别；其他客户端手动添加 MCP 配置（把 `<项目绝对路径>` 换成绝对路径，避免客户端 cwd 不同找不到脚本）：
@@ -96,9 +98,9 @@ build.bat / build.sh             # 一键打包脚本（动态读 package.json v
 ```bash
 npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
-npm run check:docs     # 单独跑文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针；CI 加 -- --ci 查代码改动是否写日志）
+npm run check:docs     # 纯本地文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针 + 路径有效性，不碰 git 远端）
 npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
-npm run check:all      # AI 一站式 6 道门禁自检（--json 输出 JSON；--pack 加打包与 verify:pack）
+npm run check:all      # AI 一站式 7 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
 npm run ai:context     # 给外部任意 AI 生成自包含交接包（默认核心全文，--lite 速览，--out 指定输出路径）
@@ -108,10 +110,10 @@ npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tscon
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
 npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
 npm run check:extension # 只检查扩展 dist/content.js 是否与源码构建一致
-npm run dist           # 打 NSIS 安装包 dist/video-merger-<version>-setup.exe
+npm run dist           # 纯本地打 NSIS 安装包 dist/video-merger-<version>-setup.exe（scripts/build-dist.mjs，publish 已禁用，绝不上传）
 npm run verify:pack    # 校验已打好的安装包：白名单无杂质、真实外部 require 依赖与 unpacked 资源齐全、commit 已注入
 npm run update:local   # 本地一键构建打包 → 关闭运行中的旧 App → 静默安装(/S) → 重启新版（支持 -- --dry-run 预览）
-npm run release        # 发布新版本：前置检查干净 master → 门禁与白名单包校验 → 递增版本+同步扩展 manifest → commit+tag → 推 master 与 tag（支持 -- dry-run / -- --no-push）
+npm run release        # 纯本地发版：干净 master 检查 → 门禁与白名单包校验 → 递增版本+同步扩展 manifest → 本地 commit+tag（默认不 push；显式 -- --push 才上传，支持 -- --dry-run）
 ```
 
 提交前必须全部通过：`npm test`、`npm run typecheck`、`npm run build`（改动扩展时扩展 `dist` 检查已含在 `npm test`）。
@@ -135,8 +137,8 @@ npm run release        # 发布新版本：前置检查干净 master → 门禁�
    - PowerShell 工具禁止 `Add-Type` / `Reflection.Assembly.Load` / `New-Object -ComObject`；它的 `Remove-Item` 已被 WorkBuddy 包装成安全删除（进回收站）。
    - Bash 沙箱跨目录写工作区外部可能 `EPERM`；PowerShell 工具的 `Move-Item` 可以移到 `D:\qoder\_vm_cleanup_backup_20261229\` 这类外部备份目录。
    - 不要从工具里代启动 WebView2/Tauri GUI 程序（会白屏/丢托盘）。
-5. **打包别传 `CI=true`**：
-   传 `CI=true` 会让 electron-builder 尝试自动发布 GitHub Release 并报缺 `GH_TOKEN`（此时 exe 其实已生成，但退出码 1）。本地打包保持 `CI` 未定义并设 `CSC_IDENTITY_AUTO_DISCOVERY=false`（无代码签名证书，跳过签名）。
+5. **打包已彻底禁用联网上传（保持现状，勿改回）**：
+   `electron-builder.yml` 已设 `publish: null`，且 `npm run dist` 走 `scripts/build-dist.mjs`（直接用 node 跑本地 electron-vite / electron-builder CLI，自动清除环境变量 `CI` 并设 `CSC_IDENTITY_AUTO_DISCOVERY=false`）。即使外部环境设了 `CI=true`，本地打包也不会去发布 GitHub Release 或索要 `GH_TOKEN`，也不会因无证书签名失败。
 6. **tsc 编译输出目录**：
    `tsconfig.node.json` 与 `tsconfig.web.json` 的 `outDir` 都指向 `node_modules/.cache/ts-build/...`（否则 `composite: true` 下跑 `tsc -b` 会把 `.js`/`.d.ts` 写进 `out/` 或源码旁边），不要让 `tsc -b` 污染 `out/`（`out/` 只由 electron-vite 生成 main/preload/renderer）。
 
@@ -161,7 +163,7 @@ npm run release        # 发布新版本：前置检查干净 master → 门禁�
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。
   - 视频上传在 CDP 下只走真 file chooser（`isTrusted`），严禁对主视频 input 补发 `input/change`（实测会重复入队多张同名卡片）。
-  - 提交代码：一次提交一个主题，**绝不 `--no-verify`**，未经用户明确要求不 push。
+  - 提交代码：一次提交一个主题，**绝不 `--no-verify`**；**默认只在本地 commit，未经用户明确要求绝不 `git push` 或推送 tag**（云端 CI 已移除，不要把代码推上去"跑测试"）。
 
 ## 6. 配置迁移与合并后动作行为矩阵
 

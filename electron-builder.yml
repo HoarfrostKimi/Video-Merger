@@ -1,5 +1,7 @@
 appId: com.videomerger.app
 productName: 视频合并工具
+# 纯本地打包：彻底禁用 electron-builder 发布器（不自动探测 GitHub Release、绝不上传安装包）
+publish: null
 directories:
   buildResources: build
 # 正向白名单：只收运行时必需目录（node_modules 生产依赖与 package.json 由 electron-builder 自动带入）。

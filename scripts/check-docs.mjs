@@ -1,16 +1,10 @@
-// scripts/check-docs.mjs - 防“文档过时误导后来的 AI”自动检查（本地 npm test 跑静态部分；CI 加跑 --ci 检查更新日志同步）
+// scripts/check-docs.mjs - 纯本地文档一致性检查（不联网、不读远端 git 引用，毫秒级完成）
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
 import { validateChangelogStructure } from './lib/changelogCore.mjs'
 import { renderCodeMap } from './lib/codemapCore.mjs'
-import { validateWorkflowDoc, findInvalidDocPaths } from './lib/checkCore.mjs'
-import { createRequire } from 'node:module'
-import { readdirSync } from 'node:fs'
-
-const require = createRequire(import.meta.url)
-const yaml = require('js-yaml')
+import { findInvalidDocPaths } from './lib/checkCore.mjs'
 
 const AI_POINTER_FILES = ['CLAUDE.md', 'GEMINI.md', '.cursorrules', '.github/copilot-instructions.md']
 const AI_WORKFLOW_SCRIPTS = ['check:all', 'change', 'map', 'ai:context', 'verify:pack', 'update:local', 'release', 'check:boundaries', 'mcp:server']
@@ -77,19 +71,6 @@ function checkStatic() {
     errors.push(`AGENTS.md 引用了不存在的路径: ${bad}（请同步更新 AGENTS.md）`)
   }
 
-  // 6. GitHub Actions workflow 语法与键名 schema 检查（确保推上云端后不会因为 YAML 结构问题 0 jobs 启动失败）
-  const wfDir = join(ROOT, '.github', 'workflows')
-  if (existsSync(wfDir)) {
-    for (const f of readdirSync(wfDir).filter((x) => /\.(yml|yaml)$/.test(x))) {
-      try {
-        const doc = yaml.load(readFileSync(join(wfDir, f), 'utf-8'))
-        for (const err of validateWorkflowDoc(doc)) errors.push(`workflow ${f}: ${err}`)
-      } catch (e) {
-        errors.push(`workflow ${f} YAML 解析失败: ${e.message}`)
-      }
-    }
-  }
-
   // 7. 防已知过时误导文案回潮（与当前代码行为直接冲突的旧说法）
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8')
   const staleClaims = [
@@ -103,39 +84,11 @@ function checkStatic() {
   }
 }
 
-function checkCiChangelogSync() {
-  // 直接 push 到 master 时 origin/master 已等于新 HEAD，必须用 github.event.before 精确比对本次推送的文件
-  const envBase = String(process.env.CI_DIFF_BASE || '').trim()
-  const zeroSha = /^0{40}$/.test(envBase)
-  const base = envBase && !zeroSha ? envBase : (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'HEAD~1')
-  const r = spawnSync('git', ['diff', '--name-only', base, 'HEAD'], { cwd: ROOT, encoding: 'utf-8' })
-  if (r.status !== 0) {
-    console.warn('[check:docs] 无法获取本次提交差异，退化为最近一次提交检查:', (r.stderr || '').trim())
-    const r2 = spawnSync('git', ['diff', '--name-only', 'HEAD~1', 'HEAD'], { cwd: ROOT, encoding: 'utf-8' })
-    if (r2.status !== 0) return
-    checkChangedList(r2.stdout.split(/\r?\n/).filter(Boolean))
-    return
-  }
-  checkChangedList(r.stdout.split(/\r?\n/).filter(Boolean))
-}
-
-function checkChangedList(changed) {
-  const out = []
-  if (!changed.length) return
-  const touchesCode = changed.some((f) => f.startsWith('src/') || f.startsWith('bilibili-extension/src/') || f === 'package.json')
-  const touchedChangelog = changed.includes('CHANGELOG.md')
-  if (touchesCode && !touchedChangelog) {
-    out.push('本次代码变更未同步更新 CHANGELOG.md（请在 [Unreleased] 下记录本次变更后再推送）')
-  }
-  errors.push(...out)
-}
-
 checkStatic()
-if (process.argv.includes('--ci')) checkCiChangelogSync()
 
 if (errors.length) {
   console.error('[check:docs] 文档一致性检查未通过：')
   for (const e of errors) console.error('  - ' + e)
   process.exit(1)
 }
-console.log('[check:docs] CHANGELOG 结构、配置版本同步与 README 准确性检查通过 ✓')
+console.log('[check:docs] 纯本地文档检查通过（CHANGELOG 结构、配置版本同步、CODEMAP 新鲜度、路径有效性）✓')

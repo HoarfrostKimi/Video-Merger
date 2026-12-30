@@ -29,6 +29,8 @@
 - 新增 docs/AI-ONBOARDING.md（三条核心数据流、两种投稿引擎对比、30+ 项修改任务速查表），check:docs 自动校验表中路径永不失效
 - 升级 npm run ai:context 为自包含交接包生成器（默认内嵌上手全文与核心模块全文，支持 --lite 与 --out 指定桌面路径）；parseFileName 导出生产函数替代测试自抄假实现
 - 新增架构依赖方向门禁 check:boundaries（shared 纯函数禁 electron/node 内置模块、renderer 禁引 main/preload、扩展独立自包含禁裸包）并接入 npm test 与 check:all；引入 @testing-library/react 补 SettingsDrawer/MergeActionBar 真实挂载交互测试
+- 移除 GitHub Actions 云端 CI 与全部 --ci 专用检查、workflow schema 校验函数；日常改代码只在本地提交与跑 check:all，文档与 AGENTS 明确默认严禁 git push / 推 tag（仅用户明确要求时才上传）
+- electron-builder.yml 设 publish: null 永久禁用发布器；npm run dist 改走纯本地 scripts/build-dist.mjs（自动清除 CI 变量、禁签名探测、不联网上传）；npm run release 默认只在本地递增版本、归档 CHANGELOG、commit 与打本地 tag（显式 --push 才上传）
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。

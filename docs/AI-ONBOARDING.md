@@ -92,7 +92,7 @@
 | 扩展存储、错误报告脱敏 | `bilibili-extension/src/content/core/storage.js`、`bilibili-extension/src/content/core/errorReport.js` | `tests/extensionModules.test.ts` | 配置与报告存 `chrome.storage.local`，URL 记录去 query 防泄露 token |
 | 扩展权限与入口清单 | `bilibili-extension/manifest.json` | `tests/extensionModules.test.ts`（内含权限最小化断言） | 不加回 `activeTab`；`host_permissions` 只保留 `http://127.0.0.1/*` |
 | 安装包包含哪些文件、打包脚本 | `electron-builder.yml`、打包脚本 `scripts/install-local.mjs` | `npm run check:all -- --pack`（会连跑 NSIS 打包与 `verify:pack`） | `electron-builder.yml` 是正向白名单，别改回全收；图标走 `resources/` 不能删白名单 |
-| 质量门禁、测试入口、CI 检查规则 | `scripts/check-all.mjs`、`scripts/check-docs.mjs`、`vitest.config.ts`、`scripts/run-vitest.mjs`、`.github/workflows/ci.yml` | `tests/aiTooling.test.ts` + `npm run check:all` | 不要往单测里写嵌套调用全套 Vitest 的代码（会无限递归）；CI YAML 改完靠 `validateWorkflowDoc` 卡键名 |
+| 质量门禁、测试入口（纯本地门禁，无云端 CI） | `scripts/check-all.mjs`、`scripts/check-docs.mjs`、`scripts/check-boundaries.mjs`、`vitest.config.ts`、`scripts/run-vitest.mjs` | `tests/aiTooling.test.ts` + `npm run check:all` | 不要往单测里写嵌套调用全套 Vitest 的代码（会无限递归）；所有门禁本地完成，不依赖也不主动 `git push` |
 
 ---
 
@@ -101,7 +101,7 @@
 - **支持 MCP 的 AI 可直接接本仓库工具**：仓库自带 MCP 配置（见根目录 `.mcp.json` 文件，启动命令 `npm run mcp:server`），接入后有 5 个只读/安全工具可用：代码地图查询、指定单测执行、白名单文档读取、CDP 日志与失败截图读取、只读 Chrome 实时 DOM 探针（只发 `Runtime.evaluate` 读取结构，绝不点击或导航）。B站 改版时优先用该只读 DOM 工具看现场，不要盲猜选择器。
 - **一键自检**：`npm run check:all`（18 秒左右出 6 项结果，失败项自动打印关键错误行；`--json` 输出结构化 JSON；`--pack` 加打包与安装包校验）。
 - **单跑某组测试**：`npm run test:unit -- tests/ffmpegSafety.test.ts`（内部已走 `scripts/run-vitest.mjs` 包装，盘符大小写不会崩）。
-- **发版与日志**：用 `npm run change -- 修复 "..."` 写更新日志；`npm run release` 全自动发版归档；`npm run update:local` 本机静默覆盖升级。
+- **发版与日志（纯本地）**：用 `npm run change -- 修复 "..."` 写更新日志；`npm run release` 只在本地完成版本递增、门禁、归档、commit 与 tag（默认不上传，只有用户明确要求才加 `-- --push`）；`npm run update:local` 本机静默覆盖升级。**日常优化改完代码只在本地 commit，绝不主动 `git push`。**
 - **日志与现场文件在哪**：
   - 安装版用户数据目录：`%APPDATA%\video-merger\`（配置文件 `config.json`、密码哈希存这里、CDP 日志 `bili-cdp.log`、失败截图 `bili-cdp-logs/*.jpg`）。
   - 开发模式用户数据目录：`项目目录/user-data/`（不要误删用户正在用的安装版 `AppData` 配置）。
