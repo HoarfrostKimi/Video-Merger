@@ -15,6 +15,7 @@ import {
   parseMergedFileName,
   removeMergedSessionsForDeletedMp4
 } from './mergedFiles'
+import { getInputFolders } from '../shared/inputFolders'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const AUTO_CLEAN_INTERVAL_MS = DAY_MS // 每 24 小时检查一次
@@ -250,6 +251,7 @@ export interface CleanupDeps {
   loadConfig(): {
     inputFolder?: string
     inputFolder2?: string
+    inputFolders?: string[]
     outputFolder?: string
     autoCleanEnabled?: boolean
     autoCleanDays?: number
@@ -277,13 +279,9 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
   if (cfg.autoCleanEnabled !== true) return { segments: 0, mp4: 0 }
   const days = Math.max(1, cfg.autoCleanDays ?? 7)
 
-  // 1) 收集分段（inputFolder / inputFolder2，递归含主播子目录；排除输出目录）
+  // 1) 收集分段（所有输入目录，递归含主播子目录；排除输出目录）
   const segments: CleanupSegmentInput[] = []
-  const seenInputDirs = new Set<string>()
-  for (const folder of [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[]) {
-    const key = normPath(folder)
-    if (seenInputDirs.has(key)) continue
-    seenInputDirs.add(key)
+  for (const folder of getInputFolders(cfg)) {
     segments.push(...await listVideoFiles(folder, /\.(flv|m4s|blv)$/i, { exclude: [cfg.outputFolder || ''] }))
   }
 
@@ -342,7 +340,7 @@ export async function autoCleanupOldFiles(deps: CleanupDeps, reason = 'schedule'
   }
 
   // 分段删完后顺手移除空的主播子目录（只删空目录，绝不删输入根目录本身）
-  await pruneEmptyStreamerDirs(deletedSegPaths, [cfg.inputFolder, cfg.inputFolder2].filter(Boolean) as string[])
+  await pruneEmptyStreamerDirs(deletedSegPaths, getInputFolders(cfg))
 
   deps.onFilesChanged()
   console.log(`[autoCleanup] (${reason}) 保留 ${days} 天：片段 ${nSeg} 个、合并视频 ${nMp4} 个 已移至回收站（场次联动）`)

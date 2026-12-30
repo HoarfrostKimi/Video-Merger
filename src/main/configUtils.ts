@@ -87,6 +87,16 @@ export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}):
       if (value === 'extension' || value === 'cdp') out[key] = value
       continue
     }
+    if (key === 'inputFolders') {
+      if (Array.isArray(value)) {
+        out[key] = value
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim())
+          .filter(Boolean)
+          .slice(0, 16)
+      }
+      continue
+    }
     if (key === 'hiddenFolderKeys') {
       if (Array.isArray(value) && value.every((k) => typeof k === 'string')) out[key] = value
       continue

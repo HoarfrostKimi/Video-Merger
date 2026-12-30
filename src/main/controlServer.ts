@@ -11,6 +11,7 @@ import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertM
 import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { genSessionBaseName } from '../shared/naming'
 import { CONFIG_LIMITS } from '../shared/configRules'
+import { getInputFolders } from '../shared/inputFolders'
 import { getMobileHtml } from './mobilePanelHtml'
 export { getMobileHtml } from './mobilePanelHtml'
 import { parseRange } from './httpUtils'
@@ -41,6 +42,7 @@ interface VideoGroup {
 interface AppConfig {
   inputFolder?: string
   inputFolder2?: string
+  inputFolders?: string[]
   outputFolder?: string
   maxIntervalHours?: number
   concurrency?: number
@@ -654,20 +656,16 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       isScanning = true
       appStatus = 'scanning'; appStatusSince = Date.now()
       refreshConfigFromDisk()
-      const inputFolder = configRef.inputFolder
+      const inputFolders = getInputFolders(configRef)
       const maxInterval = configRef.maxIntervalHours || 2.5
-      if (!inputFolder) {
+      if (inputFolders.length === 0) {
         appStatus = 'idle'
         sendJson(res, 400, { error: '未设置输入目录' })
         return
       }
-      lastGroups = await doScan(inputFolder, maxInterval)
-      // 如果配置了第二个目录，也扫描并合并（共享 helper，与桌面端一致）
-      const folder2 = configRef.inputFolder2
-      if (folder2 && folder2 !== inputFolder) {
-        const groups2 = await doScan(folder2, maxInterval)
-        lastGroups = mergeScanGroups([lastGroups, groups2])
-      }
+      const lists: Array<Awaited<ReturnType<typeof doScan>>> = []
+      for (const dir of inputFolders) lists.push(await doScan(dir, maxInterval))
+      lastGroups = mergeScanGroups(lists)
       // 应用排除列表（强制读取磁盘最新配置，避免缓存陈旧导致已排除分组重新显示）
       refreshConfigFromDisk()
       const scanHiddenKeys = new Set(configRef.hiddenFolderKeys || [])
@@ -736,13 +734,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       invalidateCache()
       videoFileCache.clear()
 
-      // 重新扫描（使用主 App 的扫描逻辑 + 共享双目录合并，保证列表一致）
-      const inputFolder = configRef.inputFolder
+      // 重新扫描（使用主 App 的扫描逻辑 + 多目录合并，保证列表一致）
+      const inputFoldersAfterMerge = getInputFolders(configRef)
       const maxInterval = configRef.maxIntervalHours || 2.5
-      if (inputFolder) {
-        const lists = [await doScan(inputFolder, maxInterval)]
-        const folder2 = configRef.inputFolder2
-        if (folder2 && folder2 !== inputFolder) lists.push(await doScan(folder2, maxInterval))
+      if (inputFoldersAfterMerge.length > 0) {
+        const lists = []
+        for (const dir of inputFoldersAfterMerge) lists.push(await doScan(dir, maxInterval))
         lastGroups = mergeScanGroups(lists)
       }
       // 合并后重新应用排除列表
@@ -1002,13 +999,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       invalidateCache()
       videoFileCache.clear()
 
-      // 重新扫描（双目录都要扫：此前只扫 inputFolder，批量合并后第二目录的分组会凭空消失）
-      const inputFolder = configRef.inputFolder
+      // 重新扫描（所有输入目录都要扫，避免批量合并后其他目录的分组凭空消失）
+      const inputFoldersAfterBatch = getInputFolders(configRef)
       const maxInterval = configRef.maxIntervalHours || 2.5
-      if (inputFolder) {
-        const lists = [await doScan(inputFolder, maxInterval)]
-        const folder2 = configRef.inputFolder2
-        if (folder2 && folder2 !== inputFolder) lists.push(await doScan(folder2, maxInterval))
+      if (inputFoldersAfterBatch.length > 0) {
+        const lists = []
+        for (const dir of inputFoldersAfterBatch) lists.push(await doScan(dir, maxInterval))
         lastGroups = mergeScanGroups(lists)
       }
       // 重新应用排除列表（手机端不提供排除入口，但仍需与桌面端保持一致）

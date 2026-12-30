@@ -12,6 +12,8 @@ import { migrateConfigData, CURRENT_CONFIG_VERSION } from '../shared/configMigra
 export interface AppConfig {
   inputFolder?: string
   inputFolder2?: string
+  /** 多输入目录（B站 / 抖音等同时扫描）；旧配置保留 inputFolder/inputFolder2 兼容 */
+  inputFolders?: string[]
   outputFolder?: string
   darkMode?: boolean
   concurrency?: number

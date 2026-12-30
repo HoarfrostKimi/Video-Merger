@@ -8,6 +8,7 @@ import { loadConfig } from './config'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { performScan } from './scan'
 import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
+import { getInputFolders } from '../shared/inputFolders'
 import { isSessionMerged } from './mergedFiles'
 import { mergeVideos, type MergeVideoOutcome } from './ffmpeg'
 import { genSessionBaseName } from '../shared/naming'
@@ -56,12 +57,13 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
   try {
     console.log('[autoMerge] ===== 开始定时合并 =====')
     const maxIntervalHours = cfg.maxIntervalHours || 2.5
-    const scan = await performScan(cfg.inputFolder, maxIntervalHours, cfg.outputFolder, true)
-    let folders = scan.folders
-    if (cfg.inputFolder2 && cfg.inputFolder2 !== cfg.inputFolder) {
-      const scan2 = await performScan(cfg.inputFolder2, maxIntervalHours, cfg.outputFolder, true)
-      folders = mergeScanGroups([folders, scan2.folders])
+    const inputDirs = getInputFolders(cfg)
+    const lists: Awaited<ReturnType<typeof performScan>>['folders'][] = []
+    for (const dir of inputDirs) {
+      const scanned = await performScan(dir, maxIntervalHours, cfg.outputFolder, true)
+      lists.push(scanned.folders)
     }
+    const folders = mergeScanGroups(lists)
     const hidden = new Set(cfg.hiddenFolderKeys || [])
     const sessions = cfg.mergedSessions || []
 

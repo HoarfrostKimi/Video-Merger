@@ -1,6 +1,5 @@
 import { useState, useReducer, useEffect, useRef } from 'react'
 import { Drawer, Button, Space, Input, InputNumber, Switch, Typography, Divider, Select, message, Modal, Tag } from 'antd'
-import { MedicineBoxOutlined, MobileOutlined, SettingOutlined } from '@ant-design/icons'
 import { CONFIG_LIMITS } from '../../../shared/configRules'
 
 const { Text } = Typography
@@ -195,17 +194,17 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
   const sectionTitleStyle: React.CSSProperties = { fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }
   const settingRowStyle: React.CSSProperties = {
     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-    padding: '10px 0', borderBottom: '1px solid var(--vm-hairline)'
+    padding: '8px 0', borderBottom: '1px solid var(--color-border-base)'
   }
   const labelStyle: React.CSSProperties = { fontSize: 14, flex: 1, minWidth: 0, marginRight: 12 }
   const rightStyle: React.CSSProperties = { flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }
 
   return (
     <Drawer
-      title={<span className="vm-drawer-title"><span className="vm-drawer-title-icon"><SettingOutlined /></span>设置</span>}
+      title={<span style={{ fontSize: 16 }}>⚙️ 设置</span>}
       open={visible}
       onClose={handleClose}
-      width={480}
+      width={460}
       footer={
         <div style={{ textAlign: 'right' }}>
           <Space>
@@ -217,11 +216,10 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         </div>
       }
     >
-      <Space direction="vertical" size="middle" style={{ width: '100%' }} className="vm-settings">
-        <div className="vm-network-card">
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <div style={{ padding: '14px 16px', borderRadius: 10, background: 'var(--color-bg-info)', border: '1px solid var(--color-border-info)' }}>
           <Space style={{ marginBottom: 10 }}>
-            <span className="vm-drawer-title-icon" style={{ width: 28, height: 28, fontSize: 14 }}><MobileOutlined /></span>
-            <Text strong style={{ fontSize: 14 }}>手机局域网访问</Text>
+            <Text strong style={{ fontSize: 14 }}>📱 手机局域网访问</Text>
             <Tag color={networkListening ? 'green' : 'red'}>{networkListening ? '服务监听中' : '服务未监听'}</Tag>
           </Space>
           {networkListening && isNetworkAvailable ? (
@@ -459,22 +457,18 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         <Text type="secondary" style={descStyle}>已设置密码时显示 ***（不回传明文/哈希）；输入新密码可修改，清空后保存则取消密码</Text>
 
         <Divider style={{ margin: '8px 0' }} />
-        <div className="vm-diagnostics-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <Text strong style={{ fontSize: 12.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <MedicineBoxOutlined style={{ color: 'var(--vm-accent)' }} /> 故障排查诊断包（密码已自动脱敏）
-            </Text>
-            <Button size="small" loading={exportingDiag} onClick={() => void handleExportDiagnostics()}>
-              导出诊断包
-            </Button>
-          </div>
-          <Text type="secondary" style={{ display: 'block', fontSize: 11, lineHeight: 1.6, marginTop: 6 }}>
-            包含版本与 commit 信息、脱敏后的配置、近期投稿日志和最近几张失败截图，可打包发给 AI 或他人排查。
-          </Text>
-          <Text type="secondary" style={{ display: 'block', fontSize: 10.5, marginTop: 8, wordBreak: 'break-all', fontFamily: 'var(--vm-mono)' }}>
-            {buildInfoText}
-          </Text>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>🩺 故障排查诊断包（密码已自动脱敏）</Text>
+          <Button size="small" loading={exportingDiag} onClick={() => void handleExportDiagnostics()}>
+            导出诊断包
+          </Button>
         </div>
+        <Text type="secondary" style={{ display: 'block', fontSize: 11, lineHeight: 1.5 }}>
+          包含版本与 commit 信息、脱敏后的配置、近期投稿日志和最近几张失败截图，可打包发给 AI 或他人排查。
+        </Text>
+        <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 8, wordBreak: 'break-all' }}>
+          {buildInfoText}
+        </Text>
       </Space>
     </Drawer>
   )

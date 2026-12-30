@@ -25,6 +25,7 @@ import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
 import { formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
+import { normalizeInputFolders } from '../../../shared/inputFolders'
 import { computePostMergePlan } from '../../../shared/postMergePlan'
 import {
   buildMergeTasks, findDuplicateOutputTasks, computeTotalProgress, summarizeBatchResults,
@@ -65,8 +66,9 @@ function loadCachedSummary(): MergeSummary | null {
 }
 
 function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
-  const [inputFolder, setInputFolder] = useState('')
-  const [inputFolder2, setInputFolder2] = useState('')
+  const [inputFolders, setInputFolders] = useState<string[]>([])
+  const inputFolder = inputFolders[0] || ''
+  const inputFolder2 = inputFolders[1] || ''
   const [outputFolder, setOutputFolder] = useState('')
   const [folders, setFolders] = useState<FolderGroup[]>([])
   const [hiddenFolderKeys, setHiddenFolderKeys] = useState<string[]>([])
@@ -156,21 +158,17 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   useEffect(() => {
     if (!window.api) return
     ;(async () => {
-      let loadedInputFolder = ''
-      let loadedInputFolder2 = ''
+      let loadedInputFolders: string[] = []
       let loadedOutputFolder = ''
       let loadedHiddenKeys: string[] = []
       let loadedMaxIntervalHours = 2.5
       try {
         const config = await window.api.loadConfig()
-        if (config.inputFolder) {
-          loadedInputFolder = config.inputFolder
-          setInputFolder(config.inputFolder)
-        }
-        if (config.inputFolder2) {
-          loadedInputFolder2 = config.inputFolder2
-          setInputFolder2(config.inputFolder2)
-        }
+        const cfgFolders = Array.isArray(config.inputFolders) && config.inputFolders.length > 0
+          ? config.inputFolders
+          : [config.inputFolder || '', config.inputFolder2 || '']
+        loadedInputFolders = normalizeInputFolders(cfgFolders)
+        if (loadedInputFolders.length > 0) setInputFolders(loadedInputFolders)
         if (config.outputFolder) {
           loadedOutputFolder = config.outputFolder
           setOutputFolder(config.outputFolder)
@@ -210,11 +208,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       } catch { /* ignore */ }
 
       // 首扫使用刚加载的 maxIntervalHours（不再硬编码 2.5）
-      if (loadedInputFolder) {
+      if (loadedInputFolders.length > 0) {
         try {
           setScanning(true)
           const result: ScanResult = await window.api.scanFlvFiles(
-            loadedInputFolder, loadedMaxIntervalHours, loadedOutputFolder || loadedInputFolder, undefined, loadedInputFolder2 || undefined
+            loadedInputFolders, loadedMaxIntervalHours, loadedOutputFolder || loadedInputFolders[0], undefined, undefined
           )
           const hiddenSet = new Set(loadedHiddenKeys)
           const filtered = result.folders.filter((f) => !isHiddenGroup(f, hiddenSet))
@@ -238,8 +236,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     const unsubscribe = window.api.onConfigUpdated(async () => {
       try {
         const cfg = await window.api!.loadConfig()
-        setInputFolder(cfg.inputFolder || '')
-        setInputFolder2(cfg.inputFolder2 || '')
+        const cfgFolders = Array.isArray(cfg.inputFolders) && cfg.inputFolders.length > 0
+          ? cfg.inputFolders
+          : [cfg.inputFolder || '', cfg.inputFolder2 || '']
+        const nextFolders = normalizeInputFolders(cfgFolders)
+        setInputFolders(nextFolders)
         setOutputFolder(cfg.outputFolder || '')
         if (cfg.maxIntervalHours !== undefined) setMaxIntervalHours(cfg.maxIntervalHours)
         if (cfg.concurrency !== undefined) setConcurrency(cfg.concurrency)
@@ -262,9 +263,9 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         const hKeys = Array.isArray(cfg.hiddenFolderKeys) ? cfg.hiddenFolderKeys : []
         setHiddenFolderKeys(hKeys)
         const hSet = new Set(hKeys)
-        if (cfg.inputFolder) {
+        if (nextFolders.length > 0) {
           const result = await window.api!.scanFlvFiles(
-            cfg.inputFolder, cfg.maxIntervalHours || 2.5, cfg.outputFolder || undefined, undefined, cfg.inputFolder2 || undefined, false
+            nextFolders, cfg.maxIntervalHours || 2.5, cfg.outputFolder || undefined, undefined, undefined, false
           )
           setFolders(result.folders.filter((f) => !isHiddenGroup(f, hSet)))
           setHiddenFolders(result.folders.filter((f) => isHiddenGroup(f, hSet)))
@@ -278,33 +279,66 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
   const genMergeFileName = useCallback((folder: FolderGroup) => genSessionBaseName(folder), [])
 
-  const handleSelectInputFolder = useCallback(async () => {
-    if (!window.api) return
-    try {
-      const folder = await window.api.selectFolder()
-      setInputFolder(folder)
-      const configToSave: Record<string, unknown> = { inputFolder: folder }
-      if (!outputFolder) {
-        setOutputFolder(folder)
-        configToSave.outputFolder = folder
-      }
-      await window.api.saveConfig(configToSave)
-      setFolders([]); setHiddenFolders([]) // 保留 hiddenFolderKeys 与磁盘一致，扫描时统一过滤
-      setShowHidden(false); setSelectedRowKeys([]); setSelectedFolder(null)
-      folderOpenedRef.current = false
-      websiteOpenedRef.current = false
-    } catch (err: any) { message.error(err.message || '选择文件夹失败') }
-  }, [outputFolder])
+  const resetScanState = useCallback(() => {
+    setFolders([]); setHiddenFolders([])
+    setShowHidden(false); setSelectedRowKeys([]); setSelectedFolder(null)
+  }, [])
 
-  const handleSelectInputFolder2 = useCallback(async () => {
+  const saveInputFolders = useCallback(async (nextRaw: string[], extraPatch?: Record<string, unknown>): Promise<string[]> => {
+    if (!window.api) return inputFolders
+    const next = normalizeInputFolders(nextRaw)
+    setInputFolders(next)
+    await window.api.saveConfig({
+      inputFolders: next,
+      inputFolder: next[0] || '',
+      inputFolder2: next[1] || '',
+      ...(extraPatch || {})
+    })
+    return next
+  }, [inputFolders])
+
+  // index === -1 表示添加新目录；否则替换指定位置的目录
+  const handleSelectInputFolderAt = useCallback(async (index: number = 0) => {
     if (!window.api) return
     try {
       const folder = await window.api.selectFolder(false)
-      setInputFolder2(folder)
-      await window.api.saveConfig({ inputFolder2: folder })
-      setFolders([]); setHiddenFolders([])
-      setShowHidden(false); setSelectedRowKeys([]); setSelectedFolder(null)
+      if (!folder) return
+      const nextRaw = [...inputFolders]
+      if (index >= nextRaw.length || index < 0) nextRaw.push(folder)
+      else nextRaw[index] = folder
+      const next = normalizeInputFolders(nextRaw)
+      if (index < 0 && next.length === inputFolders.length) {
+        message.info('这个目录已经在扫描列表里了')
+        return
+      }
+      const extraPatch: Record<string, unknown> = {}
+      if (index <= 0 && !outputFolder && next[0]) {
+        setOutputFolder(next[0])
+        extraPatch.outputFolder = next[0]
+      }
+      await saveInputFolders(next, extraPatch)
+      resetScanState()
+      folderOpenedRef.current = false
+      websiteOpenedRef.current = false
     } catch (err: any) { message.error(err.message || '选择文件夹失败') }
+  }, [inputFolders, outputFolder, saveInputFolders, resetScanState])
+
+  const handleAddInputFolder = useCallback(() => { void handleSelectInputFolderAt(-1) }, [handleSelectInputFolderAt])
+
+  const handleRemoveInputFolder = useCallback(async (index: number) => {
+    if (!window.api) return
+    const next = inputFolders.filter((_, i) => i !== index)
+    await saveInputFolders(next)
+    resetScanState()
+  }, [inputFolders, saveInputFolders, resetScanState])
+
+  const handleOpenInputPath = useCallback(async (path: string) => {
+    if (!window.api || !path) return
+    try {
+      await window.api.openDirectory(path)
+    } catch (err: any) {
+      message.error(err.message || '打开目录失败')
+    }
   }, [])
 
   const handleSelectOutputFolder = useCallback(async () => {
@@ -321,14 +355,14 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
   const handleScan = useCallback(async (bypassCache?: unknown) => {
     if (!window.api) return
-    if (!inputFolder) {
+    if (inputFolders.length === 0) {
       message.warning('请先选择输入文件夹')
       return
     }
     setScanning(true)
     try {
       const result: ScanResult = await window.api.scanFlvFiles(
-        inputFolder, maxIntervalHours, outputFolder || undefined, undefined, inputFolder2 || undefined, bypassCache !== false
+        inputFolders, maxIntervalHours, outputFolder || undefined, undefined, undefined, bypassCache !== false
       )
       const hiddenSet = new Set(hiddenFolderKeys)
       setFolders(result.folders.filter((f) => !isHiddenGroup(f, hiddenSet)))
@@ -343,7 +377,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     } finally {
       setScanning(false)
     }
-  }, [inputFolder, inputFolder2, hiddenFolderKeys, maxIntervalHours, outputFolder])
+  }, [inputFolders, hiddenFolderKeys, maxIntervalHours, outputFolder])
   handleScanRef.current = handleScan
 
   const loadMergedFiles = useCallback(async () => {
@@ -858,16 +892,17 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         <div className="vm-workspace-grid">
           <div className="vm-col-main">
             <FolderToolbar
-              inputFolder={inputFolder}
+              inputFolders={inputFolders}
               outputFolder={outputFolder}
-              inputFolder2={inputFolder2}
               scanning={scanning}
               hiddenFolderCount={hiddenFolders.length}
               showHidden={showHidden}
-              onSelectInput={handleSelectInputFolder}
+              onSelectInput={(index) => { void handleSelectInputFolderAt(index) }}
+              onAddInput={handleAddInputFolder}
+              onRemoveInput={(index) => { void handleRemoveInputFolder(index) }}
               onSelectOutput={handleSelectOutputFolder}
               onScan={handleScan}
-              onOpenInput={handleOpenInputDirectory}
+              onOpenInput={(path) => { void handleOpenInputPath(path) }}
               onOpenOutput={handleOpenOutputDirectory}
               onToggleHidden={handleToggleHidden}
             />
@@ -901,11 +936,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
                       ? (hiddenFolders.length > 0
                           ? `有 ${hiddenFolders.length} 个已排除分组，可在右侧面板恢复；也可以调整同场间隔后重新扫描。`
                           : '请检查目录或调整同场判定间隔后重新扫描；已经合并过的场次不会重复出现。')
-                      : '选择录播姬等工具产出的视频目录，点击「扫描视频」或下方按钮开始。'}
+                      : '选择录播姬等工具产出的视频目录（支持添加多个目录，B站/抖音同时扫描），点击「扫描视频」或下方按钮开始。'}
                   </p>
                   <div className="vm-empty-action">
                     {!inputFolder ? (
-                      <button type="button" className="vm-primary-pill" onClick={() => { void handleSelectInputFolder() }}>
+                      <button type="button" className="vm-primary-pill" onClick={() => { void handleSelectInputFolderAt(0) }}>
                         <UploadOutlined /> 选择录制目录
                       </button>
                     ) : (
@@ -983,7 +1018,11 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.controlEnabled !== undefined) setControlEnabled(newConfig.controlEnabled)
           if (newConfig.controlPort !== undefined) setControlPort(newConfig.controlPort)
           if (newConfig.controlPassword !== undefined) setControlPassword(newConfig.controlPassword ? '***' : '')
-          if (newConfig.inputFolder2 !== undefined) setInputFolder2(newConfig.inputFolder2)
+          let nextInputFolders = inputFolders
+          if (newConfig.inputFolder2 !== undefined) {
+            nextInputFolders = normalizeInputFolders([inputFolders[0] || '', newConfig.inputFolder2 || ''])
+            setInputFolders(nextInputFolders)
+          }
           if (newConfig.autoCleanEnabled !== undefined) setAutoCleanEnabled(newConfig.autoCleanEnabled)
           if (newConfig.autoCleanDays !== undefined) setAutoCleanDays(newConfig.autoCleanDays)
           if (newConfig.autoMergeEnabled !== undefined) setAutoMergeEnabled(newConfig.autoMergeEnabled)
@@ -991,7 +1030,18 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           if (newConfig.autoMergeUpload !== undefined) setAutoMergeUpload(newConfig.autoMergeUpload)
           if (newConfig.uploadEngine !== undefined) setUploadEngine(newConfig.uploadEngine === 'cdp' ? 'cdp' : 'extension')
           if (newConfig.uploadVisibility !== undefined) setUploadVisibility(newConfig.uploadVisibility)
-          if (window.api) await window.api.saveConfig(newConfig)
+          if (window.api) {
+            await window.api.saveConfig({
+              ...newConfig,
+              ...(newConfig.inputFolder2 !== undefined
+                ? {
+                    inputFolders: nextInputFolders,
+                    inputFolder: nextInputFolders[0] || '',
+                    inputFolder2: nextInputFolders[1] || ''
+                  }
+                : {})
+            })
+          }
         }}
         darkMode={darkMode}
       />

@@ -1398,6 +1398,45 @@ button {
   gap: 7px;
 }
 
+.vm-input-list + .vm-path-grid {
+  margin-top: 9px;
+}
+
+.vm-input-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.vm-input-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--vm-text-3);
+  text-transform: uppercase;
+}
+
+.vm-path-tile.is-empty {
+  border-style: dashed;
+}
+
+.vm-mini-btn.is-remove {
+  width: 30px;
+  padding: 0;
+  color: var(--vm-text-3);
+}
+
+.vm-mini-btn.is-remove:hover:not(:disabled) {
+  border-color: rgba(255, 69, 58, 0.28);
+  background: rgba(255, 69, 58, 0.1);
+  color: var(--vm-danger);
+}
+
 .vm-path-tile {
   display: flex;
   align-items: center;
@@ -2606,6 +2645,7 @@ button {
   .vm-nav-item {
     justify-content: center;
     padding: 12px 0;
+    position: relative;
   }
 
   .vm-nav-count {
@@ -2618,43 +2658,128 @@ button {
     font-size: 10px;
   }
 
-  .vm-nav-item {
-    position: relative;
+  .vm-theme-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 0;
+  }
+
+  .vm-theme-btn > span:first-child {
+    gap: 0 !important;
+  }
+
+  .vm-theme-btn > span:first-child > span:last-child {
+    display: none;
+  }
+
+  .vm-theme-track {
+    width: 30px;
+    height: 18px;
+  }
+
+  .vm-theme-thumb {
+    width: 14px;
+    height: 14px;
+  }
+
+  .vm-theme-btn.is-dark .vm-theme-thumb {
+    transform: translateX(12px);
+  }
+
+  .vm-main {
+    padding: 16px 22px 112px;
+  }
+
+  .vm-topbar {
+    margin-bottom: 12px;
+  }
+
+  .vm-hero {
+    grid-template-columns: minmax(0, 1.55fr) minmax(160px, 0.62fr);
+    gap: 10px;
+    min-height: 184px;
+    padding: 16px 24px;
+  }
+
+  .vm-hero-title {
+    margin: 8px 0 5px;
+    font-size: clamp(30px, 3.8vw, 42px);
+  }
+
+  .vm-hero-sub {
+    font-size: 12.5px;
+  }
+
+  .vm-metrics {
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .vm-metric {
+    min-width: 86px;
+    padding: 6px 10px;
+  }
+
+  .vm-orb {
+    width: 132px;
+    height: 132px;
+  }
+
+  .vm-orb-halo {
+    width: 184px;
+    height: 184px;
+    margin: -92px 0 0 -92px;
+  }
+
+  .vm-orb-stage {
+    min-height: 136px;
+  }
+
+  .vm-orb-icon {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 0;
+  }
+
+  .vm-orb-label {
+    font-size: 13px;
+  }
+
+  .vm-orb-hint {
+    font-size: 10.5px;
+  }
+
+  .vm-orb-cancel {
+    margin-top: 10px;
+    padding: 5px 12px;
+    font-size: 11px;
   }
 
   .vm-dock-wrap {
-    left: 124px;
+    left: 104px;
+  }
+
+  .vm-folders-card {
+    padding: 14px 18px;
+  }
+
+  .vm-folders-card .vm-path-tile {
+    padding: 7px 10px;
+  }
+
+  .vm-folders-card .vm-path-grid {
+    margin-top: 6px;
   }
 
   .vm-workspace-grid {
     grid-template-columns: 1fr;
   }
-
-  .vm-hero {
-    grid-template-columns: 1fr;
-    padding: 32px;
-  }
-
-  .vm-orb-stage {
-    flex-direction: row;
-    gap: 22px;
-    min-height: 0;
-    padding-top: 6px;
-  }
-
-  .vm-orb-halo {
-    left: 110px;
-    margin-left: -150px;
-  }
-
-  .vm-orb-cancel {
-    margin-top: 0;
-  }
 }
 
 @media (max-width: 860px) {
   .vm-main {
-    padding: 20px 20px 156px;
+    padding: 14px 16px 104px;
   }
 
   .vm-topbar {
@@ -2664,6 +2789,15 @@ button {
 
   .vm-topbar-actions {
     justify-content: flex-start;
+  }
+
+  .vm-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .vm-orb-stage {
+    min-height: 0;
+    padding-top: 4px;
   }
 
   .vm-dock {
@@ -2694,6 +2828,38 @@ button {
   .vm-path-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+}
+
+@media (max-height: 800px), (max-width: 1180px) {
+  .vm-dock-wrap {
+    right: 14px;
+    bottom: 10px;
+    left: auto;
+    justify-content: flex-end;
+  }
+
+  .vm-dock {
+    width: auto;
+    padding: 6px 10px;
+    gap: 8px;
+    border-radius: 20px;
+  }
+
+  .vm-dock-status {
+    display: none;
+  }
+
+  .vm-dock-btn {
+    width: 42px;
+    height: 36px;
+  }
+
+  .vm-dock-primary {
+    height: 34px;
+    margin-left: 2px;
+    padding: 0 14px;
+    font-size: 12px;
   }
 }
 

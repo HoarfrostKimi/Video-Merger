@@ -44,6 +44,7 @@ import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { isPathUnderBases, isSafeMp4FileName, isPathEqualOrUnderBases } from './pathUtils'
 import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
+import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
@@ -354,13 +355,25 @@ ipcMain.handle('dialog:selectFolder', async (_event, autoSave: boolean = true) =
 // bypassCache：手动点「扫描」传 true（默认，用户期望立即看到最新结果）；
 // files:changed 等事件驱动的刷新传 false，走 10 秒 TTL 缓存，避免事件风暴反复全量遍历。
 // 合并/删除/清理等真正改变文件的事件已在主进程 scanCache.clear()，不会读到陈旧数据。
-ipcMain.handle('scan:flvFiles', async (_event, folderPath: string, maxIntervalHours: number = 2.5, outputFolder: string = '', _unused?: string, folderPath2?: string, bypassCache: boolean = true) => {
+ipcMain.handle('scan:flvFiles', async (_event, folderPath: string | string[], maxIntervalHours: number = 2.5, outputFolder: string = '', _unused?: string, folderPath2?: string, bypassCache: boolean = true) => {
   try {
     const bypass = bypassCache !== false
-    let result = await performScan(folderPath, maxIntervalHours, outputFolder, bypass)
-    if (folderPath2 && normDirKey(folderPath2) !== normDirKey(folderPath)) {
-      const result2 = await performScan(folderPath2, maxIntervalHours, outputFolder, bypass)
-      result = { rootPath: folderPath, folders: mergeScanGroups([result.folders, result2.folders]) }
+    const rawDirs = [
+      ...(Array.isArray(folderPath) ? folderPath : [folderPath]),
+      ...(folderPath2 ? [folderPath2] : [])
+    ]
+    const dirs = getInputFolders({ inputFolders: rawDirs })
+    if (dirs.length === 0) {
+      return { success: false, message: '未设置输入目录' }
+    }
+    let result = await performScan(dirs[0], maxIntervalHours, outputFolder, bypass)
+    if (dirs.length > 1) {
+      const lists = [result.folders]
+      for (const dir of dirs.slice(1)) {
+        const scanned = await performScan(dir, maxIntervalHours, outputFolder, bypass)
+        lists.push(scanned.folders)
+      }
+      result = { rootPath: dirs[0], folders: mergeScanGroups(lists) }
     }
     // 同步扫描结果到控制服务器（手机列表与 App 一致，包含排除列表过滤）
     const latestConfig = loadConfig()
@@ -383,7 +396,7 @@ ipcMain.handle('dialog:openDirectory', async (_event, path: unknown) => {
       return { success: false, message: '目录路径不合法' }
     }
     const cfg = loadConfig()
-    if (!isPathEqualOrUnderBases(path, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder])) {
+    if (!isPathEqualOrUnderBases(path, [...getInputFolders(cfg), cfg.outputFolder])) {
       return { success: false, message: '只能打开设置的输入/输出目录范围内的文件夹' }
     }
     const st = await stat(path).catch(() => null)
@@ -447,7 +460,7 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
     return { success: false, message: '输出路径必须位于设置的输出目录内' }
   }
   if (!Array.isArray(filePaths) || filePaths.length === 0 ||
-      !filePaths.every((p) => isPathUnderBases(p, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder]))) {
+      !filePaths.every((p) => isPathUnderBases(p, [...getInputFolders(cfg), cfg.outputFolder]))) {
     return { success: false, message: '源文件路径不合法（必须位于设置的输入目录内）' }
   }
   setIsMerging(true)
@@ -500,7 +513,7 @@ ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concu
   }
   // 路径校验：非法任务直接标记失败，不进入合并队列
   const cfg0 = loadConfig()
-  const bases0 = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
+  const bases0 = [...getInputFolders(cfg0), cfg0.outputFolder]
   const rejectedTasks: BatchMergeResult[] = []
   const validTasks = (Array.isArray(tasks) ? tasks : []).filter((t) => {
     const ok = t && Array.isArray(t.filePaths) && t.filePaths.length > 0 &&
@@ -642,7 +655,7 @@ ipcMain.handle('video:convert', async (event, filePath: string, outputPath: stri
   // 路径校验：与合并入口一致，防越权覆盖/读取任意路径
   const cfg = loadConfig()
   if (!cfg.outputFolder || !isPathUnderBases(outputPath, [cfg.outputFolder]) ||
-      !isPathUnderBases(filePath, [cfg.inputFolder, cfg.inputFolder2, cfg.outputFolder])) {
+      !isPathUnderBases(filePath, [...getInputFolders(cfg), cfg.outputFolder])) {
     return { success: false, message: '路径不合法（必须位于设置的输入/输出目录内）' }
   }
   if (getIsMerging()) {
@@ -789,7 +802,7 @@ ipcMain.handle('segments:delete', async (_event, groups: Array<{ key: string; fo
     const deletedGroups: string[] = []
     // 路径白名单：只允许删除配置目录内的文件（与 files:delete 同一套校验）
     const cfg0 = loadConfig()
-    const allowedBases = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
+    const allowedBases = [...getInputFolders(cfg0), cfg0.outputFolder]
 
     for (const group of groups) {
       // 1. 删除该分组的分段源文件（按前端传入的精确路径逐个删，不按文件名猜）
@@ -910,14 +923,7 @@ interface CleanupFileItem {
 
 ipcMain.handle('files:listAll', async () => {
   const config = loadConfig()
-  const rawInputFolders = [config.inputFolder, config.inputFolder2].filter(Boolean) as string[]
-  const seenDirs = new Set<string>()
-  const inputFolders = rawInputFolders.filter((dir) => {
-    const k = normDirKey(dir)
-    if (seenDirs.has(k)) return false
-    seenDirs.add(k)
-    return true
-  })
+  const inputFolders = getInputFolders(config)
   const outputFolder = config.outputFolder || ''
   const segments: CleanupFileItem[] = []
   const merged: CleanupFileItem[] = []
@@ -1055,7 +1061,7 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
 
     // 路径白名单：只允许删除输入目录或输出目录下的文件，防止越权删除任意路径
     const cfg0 = loadConfig()
-    const allowedBases = [cfg0.inputFolder, cfg0.inputFolder2, cfg0.outputFolder]
+    const allowedBases = [...getInputFolders(cfg0), cfg0.outputFolder]
     const isAllowed = (p: string): boolean => isPathUnderBases(p, allowedBases)
     const validPaths = paths.filter(isAllowed)
     const failed: string[] = paths.filter((p) => !isAllowed(p)).concat(validPaths.filter((p) => !existsSync(p)))

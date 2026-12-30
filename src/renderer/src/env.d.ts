@@ -11,7 +11,7 @@ interface Window {
     openDirectory: (path: string) => Promise<void>
     openExternal: (url: string) => Promise<void>
     // 扫描
-    scanFlvFiles: (folderPath: string, maxIntervalHours?: number, outputFolder?: string, _unused?: string, folderPath2?: string, bypassCache?: boolean) => Promise<ScanResult>
+    scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputFolder?: string, _unused?: string, folderPath2?: string, bypassCache?: boolean) => Promise<ScanResult>
     // 视频
     getVideoInfo: (filePath: string) => Promise<VideoInfo>
     mergeVideos: (filePaths: string[], outputPath: string) => Promise<string | undefined>
@@ -65,6 +65,7 @@ interface Window {
 interface AppConfig {
   inputFolder?: string
   inputFolder2?: string
+  inputFolders?: string[]
   outputFolder?: string
   darkMode?: boolean
   concurrency?: number
