@@ -89,7 +89,10 @@ const UploadModal: React.FC<UploadModalProps> = React.memo(({
       onCancel={uploading ? undefined : onClose}
       closable={!uploading}
       maskClosable={!uploading}
+      centered
       width={860}
+      className="vm-fit-modal vm-upload-modal"
+      wrapClassName="vm-fit-modal-wrap"
       footer={
         uploading ? (
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -175,7 +178,7 @@ const UploadModal: React.FC<UploadModalProps> = React.memo(({
             rowKey="index"
             size="small"
             pagination={false}
-            scroll={{ y: 400 }}
+            scroll={{ y: 'min(400px, calc(100vh - 330px))' }}
             rowSelection={{
               selectedRowKeys: selectedKeys,
               onChange: (keys) => onSelectChange(keys)

@@ -2621,6 +2621,83 @@ button {
   background: rgba(2, 5, 14, 0.66) !important;
 }
 
+/* 通用自适应弹窗：待投稿文件 / 清理文件等大弹窗始终完整落在视口内 */
+.vm-fit-modal-wrap {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: auto;
+}
+
+.vm-fit-modal-wrap .ant-modal-mask {
+  opacity: 1 !important;
+}
+
+.vm-fit-modal {
+  top: 0;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 0;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+.vm-upload-modal {
+  width: min(860px, calc(100vw - 24px)) !important;
+}
+
+.vm-cleanup-modal {
+  width: min(820px, calc(100vw - 24px)) !important;
+}
+
+.vm-fit-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 24px);
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.vm-fit-modal .ant-modal-header {
+  flex-shrink: 0;
+  margin: 0 !important;
+  padding: 18px 22px 10px;
+}
+
+.vm-fit-modal .ant-modal-body {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 22px 12px !important;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.vm-fit-modal .ant-modal-footer {
+  flex-shrink: 0;
+  margin: 0 !important;
+  padding: 12px 22px 14px !important;
+}
+
+.vm-fit-modal .ant-modal-close {
+  top: 16px;
+  right: 18px;
+}
+
+@media (max-width: 720px) {
+  .vm-fit-modal .ant-modal-header {
+    padding: 14px 16px 8px;
+  }
+
+  .vm-fit-modal .ant-modal-body {
+    padding: 4px 16px 10px !important;
+  }
+
+  .vm-fit-modal .ant-modal-footer {
+    padding: 10px 16px 12px !important;
+  }
+}
+
 .ant-btn {
   border-radius: 999px !important;
   font-weight: 600 !important;

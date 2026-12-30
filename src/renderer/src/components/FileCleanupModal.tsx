@@ -207,7 +207,7 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
       <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
         {labelText} · 已选 {activeSelected.size} 个，预计释放 {formatSize(selectedBytes)}
       </Text>
-      <div style={{ maxHeight: 400, overflowY: 'auto' }}>{listNode}</div>
+      <div style={{ maxHeight: 'min(400px, calc(100vh - 430px))', overflowY: 'auto' }}>{listNode}</div>
     </div>
   )
 
@@ -216,7 +216,10 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
       open={open}
       onCancel={onClose}
       title="清理文件（移至回收站，可还原）"
+      centered
       width={820}
+      className="vm-fit-modal vm-cleanup-modal"
+      wrapClassName="vm-fit-modal-wrap"
       footer={[
         <Button key="reload" icon={<ReloadOutlined />} onClick={load} disabled={loading}>刷新</Button>,
         <Button key="close" onClick={onClose}>关闭</Button>,
