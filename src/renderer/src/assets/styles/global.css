@@ -564,7 +564,7 @@ button {
   background-clip: padding-box;
 }
 
-.vm-main > * {
+.vm-main > :not(.vm-dock-wrap) {
   width: 100%;
   max-width: 1460px;
   margin-right: auto;
@@ -2301,6 +2301,9 @@ button {
   bottom: 16px;
   left: 278px;
   z-index: 20;
+  width: auto;
+  max-width: none;
+  margin: 0;
   display: flex;
   justify-content: center;
   pointer-events: none;
