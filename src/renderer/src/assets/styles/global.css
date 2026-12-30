@@ -1593,18 +1593,16 @@ button {
   margin-left: auto;
 }
 
-/* 扫描范围弹窗：固定居中，随窗口大小缩放并限制最大高度，避免边缘被裁掉 */
+/* 扫描范围弹窗：固定居中，随窗口大小缩放并限制最大高度，避免边缘被裁掉
+   注意：不能覆盖 .ant-modal-wrap 的 display（AntD 关闭弹窗时会内联 display:none，
+   用 !important 强制 flex 会让隐藏的弹层继续铺满屏幕并拦截所有点击，页面像卡死） */
 .vm-scope-modal-wrap {
-  display: flex !important;
-  align-items: center;
-  justify-content: center;
   padding: 12px;
   overflow: auto;
 }
 
 .vm-scope-modal-wrap .ant-modal-mask {
   background: rgba(15, 23, 42, 0.28) !important;
-  opacity: 1 !important;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
@@ -1619,8 +1617,6 @@ button {
   max-width: calc(100vw - 24px);
   margin: 0;
   padding: 0;
-  opacity: 1 !important;
-  transform: none !important;
 }
 
 .vm-scope-modal .ant-modal-content {
@@ -2621,17 +2617,11 @@ button {
   background: rgba(2, 5, 14, 0.66) !important;
 }
 
-/* 通用自适应弹窗：待投稿文件 / 清理文件等大弹窗始终完整落在视口内 */
+/* 通用自适应弹窗：待投稿文件 / 清理文件等大弹窗始终完整落在视口内
+   居中由 AntD 的 centered 属性负责，绝不覆盖 wrap 的 display（否则关闭后仍拦截点击） */
 .vm-fit-modal-wrap {
-  display: flex !important;
-  align-items: center;
-  justify-content: center;
   padding: 12px;
   overflow: auto;
-}
-
-.vm-fit-modal-wrap .ant-modal-mask {
-  opacity: 1 !important;
 }
 
 .vm-fit-modal {
@@ -2639,8 +2629,6 @@ button {
   max-width: calc(100vw - 24px);
   margin: 0;
   padding: 0;
-  opacity: 1 !important;
-  transform: none !important;
 }
 
 .vm-upload-modal {
