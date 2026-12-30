@@ -1,11 +1,9 @@
 import React, { useMemo, useState } from 'react'
-import { Button, Card, Input, Select, Space, Table, Tag, Typography } from 'antd'
+import { Input, Select, Table } from 'antd'
 import { ClearOutlined, EyeInvisibleOutlined, EyeOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { formatSize } from '../utils/format'
 import { filterByTitleOrDate } from '../../../shared/groupFilter'
-
-const { Text } = Typography
 
 interface MergeTableProps {
   folders: FolderGroup[]
@@ -85,94 +83,142 @@ const MergeTable: React.FC<MergeTableProps> = React.memo(({
     if (pruned.length !== selectedRowKeys.length) onSelectionChange(pruned)
   }
 
+  const totalSegments = useMemo(() => folders.reduce((s, f) => s + f.fileCount, 0), [folders])
+
   const columns = useMemo<ColumnsType<FolderGroup>>(() => [
-    { title: '日期', dataIndex: 'date', key: 'date', width: 110, align: 'center', render: (date: string) => <Tag color="blue">{date}</Tag> },
-    { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true, render: (title: string) => <Text>{title}</Text> },
-    { title: '片段', dataIndex: 'fileCount', key: 'fileCount', width: 80, align: 'center', render: (count: number) => <Tag color="blue">{count}</Tag> },
-    { title: '类型', dataIndex: 'folderName', key: 'type', width: 100, align: 'center', render: () => <Tag color="green">原始视频</Tag> },
-    { title: '大小', dataIndex: 'totalSize', key: 'totalSize', width: 120, align: 'right', render: (size: number) => formatSize(size) },
+    {
+      title: '日期',
+      dataIndex: 'date',
+      key: 'date',
+      width: 112,
+      render: (date: string) => <span className="vm-date-chip">{date}</span>
+    },
+    {
+      title: '标题',
+      dataIndex: 'title',
+      key: 'title',
+      ellipsis: true,
+      render: (title: string) => <span className="vm-session-title" title={title}>{title}</span>
+    },
+    {
+      title: '片段',
+      dataIndex: 'fileCount',
+      key: 'fileCount',
+      width: 76,
+      align: 'center',
+      render: (count: number) => <span className="vm-count-pill">{count}</span>
+    },
+    {
+      title: '类型',
+      dataIndex: 'folderName',
+      key: 'type',
+      width: 96,
+      align: 'center',
+      render: () => <span className="vm-type-pill">原始视频</span>
+    },
+    {
+      title: '大小',
+      dataIndex: 'totalSize',
+      key: 'totalSize',
+      width: 104,
+      align: 'right',
+      render: (size: number) => <span className="vm-size-text">{formatSize(size)}</span>
+    },
     {
       title: '输出文件',
       dataIndex: 'key',
       key: 'output',
       ellipsis: true,
-      render: (_: string, record: FolderGroup) => <Text type="secondary">{genMergeFileName(record)}.mp4</Text>
+      render: (_: string, record: FolderGroup) => (
+        <span className="vm-output-name" title={`${genMergeFileName(record)}.mp4`}>{genMergeFileName(record)}.mp4</span>
+      )
     }
   ], [genMergeFileName])
 
   return (
-    <Card
-      size="small"
-      style={{ marginBottom: 16, borderRadius: 10 }}
-      title={
-        <Space>
-          <Text strong style={{ fontSize: 14 }}>待合并视频</Text>
-          <Tag color="green">发现 {folders.length} 组待合并，共 {folders.reduce((s, f) => s + f.fileCount, 0)} 个片段</Tag>
-        </Space>
-      }
-      extra={
-        <Space size={4} wrap>
+    <section className="vm-glass-card vm-table-card">
+      <div className="vm-card-head">
+        <div>
+          <p className="vm-card-eyebrow">Session Queue</p>
+          <div className="vm-card-title-row">
+            <h2 className="vm-card-title">待合并场次</h2>
+            <span className="vm-pill-badge">发现 {folders.length} 组 · {totalSegments} 个片段</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="vm-table-toolbar">
+        <div className="vm-search-box">
+          <SearchOutlined />
           <Input
-            size="small"
-            placeholder="搜索标题/日期..."
-            prefix={<SearchOutlined />}
+            placeholder="搜索标题或日期…"
             value={searchText}
             onChange={(e) => handleSearchChange(e.target.value)}
             allowClear
-            style={{ width: 160 }}
+            variant="borderless"
           />
+        </div>
+        <div className="vm-toolbar-actions">
           <Select
-            size="small"
+            className="vm-sort-select"
             value={sortBy}
             onChange={(v) => {
               setSortBy(v)
               try { localStorage.setItem(SORT_STORAGE_KEY, v) } catch { /* ignore */ }
             }}
-            style={{ width: 130 }}
             options={SORT_OPTIONS}
+            popupMatchSelectWidth={false}
           />
-          <Button
-            size="small"
+          <button
+            type="button"
+            className="vm-ghost-btn"
             onClick={() => onSelectAll(allFilteredSelected ? [] : filteredFolders.map((f) => f.key))}
           >
             {allFilteredSelected ? '取消全选' : (searchText.trim() ? '全选当前筛选' : '全选')}
-          </Button>
-          <Button size="small" onClick={onClearSelection} icon={<ClearOutlined />}>
-            清空选择
-          </Button>
-          <Button size="small" danger icon={<EyeInvisibleOutlined />} onClick={onHideSelected}>
-            排除选中
-          </Button>
+          </button>
+          <button type="button" className="vm-ghost-btn" onClick={onClearSelection}>
+            <ClearOutlined /> 清空
+          </button>
+          <button
+            type="button"
+            className="vm-ghost-btn is-danger"
+            onClick={onHideSelected}
+            disabled={selectedRowKeys.length === 0}
+          >
+            <EyeInvisibleOutlined /> 排除选中
+          </button>
           {hiddenFolderCount > 0 && (
-            <Button size="small" icon={<EyeOutlined />} onClick={onToggleHidden}>
-              查看已排除 ({hiddenFolderCount})
-            </Button>
+            <button type="button" className="vm-ghost-btn" onClick={onToggleHidden}>
+              <EyeOutlined /> {showHidden ? '收起' : '已排除'} ({hiddenFolderCount})
+            </button>
           )}
-        </Space>
-      }
-    >
-      <Table
-        dataSource={filteredFolders}
-        columns={columns}
-        rowKey="key"
-        size="small"
-        pagination={false}
-        scroll={{ y: 250 }}
-        onRow={(record) => ({
-          onClick: () => onRowClick(record),
-          style: {
-            cursor: 'pointer',
-            background: selectedRowKeys.includes(record.key) || record.key === selectedFolderKey
-              ? 'var(--color-bg-info, #e6f4ff)'
-              : undefined
-          }
-        })}
-        rowSelection={{
-          selectedRowKeys,
-          onChange: (keys) => onSelectionChange(keys)
-        }}
-      />
-    </Card>
+        </div>
+      </div>
+
+      <div className="vm-table-wrap">
+        <Table
+          className="vm-table"
+          dataSource={filteredFolders}
+          columns={columns}
+          rowKey="key"
+          size="small"
+          pagination={false}
+          scroll={{ y: 286 }}
+          locale={{ emptyText: <div className="vm-table-empty">没有匹配的场次，试试调整搜索关键词</div> }}
+          onRow={(record) => ({
+            onClick: () => onRowClick(record),
+            className: [
+              selectedRowKeys.includes(record.key) ? 'vm-row-selected' : '',
+              record.key === selectedFolderKey ? 'vm-row-active' : ''
+            ].filter(Boolean).join(' ')
+          })}
+          rowSelection={{
+            selectedRowKeys,
+            onChange: (keys) => onSelectionChange(keys)
+          }}
+        />
+      </div>
+    </section>
   )
 })
 

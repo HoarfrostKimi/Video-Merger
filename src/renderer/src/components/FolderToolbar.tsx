@@ -1,8 +1,10 @@
 import React from 'react'
-import { Card, Button, Input, Space, Typography } from 'antd'
-import { FolderOpenOutlined, ScanOutlined } from '@ant-design/icons'
-
-const { Text } = Typography
+import {
+  FolderOpenOutlined,
+  FolderOutlined,
+  ScanOutlined,
+  SyncOutlined
+} from '@ant-design/icons'
 
 interface FolderToolbarProps {
   inputFolder: string
@@ -34,53 +36,74 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
   onToggleHidden
 }) => {
   return (
-    <Card size="small" style={{ marginBottom: 16, borderRadius: 10 }}>
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Text strong style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>📂 输入目录</Text>
-        <Space wrap style={{ width: '100%' }}>
-          <Input
-            value={inputFolder}
-            readOnly
-            style={{ flex: 1, minWidth: 200 }}
-            placeholder="请选择文件夹"
-          />
-          <Button icon={<FolderOpenOutlined />} onClick={onSelectInput}>
-            浏览...
-          </Button>
-          {onOpenInput && (
-            <Button disabled={!inputFolder} onClick={onOpenInput}>打开输入目录</Button>
-          )}
-        </Space>
-        <Text strong style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>📁 输出目录</Text>
-        <Space wrap style={{ width: '100%' }}>
-          <Input
-            value={outputFolder}
-            readOnly
-            style={{ flex: 1, minWidth: 200 }}
-            placeholder="请选择输出文件夹"
-          />
-          <Button icon={<FolderOpenOutlined />} onClick={onSelectOutput}>
-            浏览...
-          </Button>
-          {onOpenOutput && (
-            <Button disabled={!outputFolder} onClick={onOpenOutput}>打开输出目录</Button>
-          )}
-          <Button type="primary" onClick={() => onScan()} loading={scanning} icon={<ScanOutlined />}>
-            扫描视频
-          </Button>
+    <section className="vm-glass-card vm-folders-card">
+      <div className="vm-card-head">
+        <div>
+          <p className="vm-card-eyebrow">Source & Destination</p>
+          <h2 className="vm-card-title">路径与输出</h2>
+        </div>
+        <div className="vm-card-actions">
           {hiddenFolderCount > 0 && onToggleHidden && (
-            <Button onClick={onToggleHidden}>
-              {showHidden ? '收起' : '查看'}已排除 ({hiddenFolderCount})
-            </Button>
+            <button type="button" className="vm-ghost-btn" onClick={onToggleHidden}>
+              {showHidden ? '收起' : '查看'}已排除（{hiddenFolderCount}）
+            </button>
           )}
-        </Space>
-        {inputFolder2 && (
-          <Text type="secondary" copyable={{ text: inputFolder2 }} style={{ fontSize: 12 }}>
-            额外扫描目录：{inputFolder2}
-          </Text>
-        )}
-      </Space>
-    </Card>
+          <button type="button" className="vm-primary-pill" onClick={onScan} disabled={scanning}>
+            {scanning ? <SyncOutlined spin /> : <ScanOutlined />}
+            {scanning ? '扫描中…' : '扫描视频'}
+          </button>
+        </div>
+      </div>
+
+      <div className="vm-path-grid">
+        <div className="vm-path-tile">
+          <span className="vm-path-icon is-input"><FolderOpenOutlined /></span>
+          <div className="vm-path-body">
+            <span className="vm-path-label">输入目录 · 录制文件</span>
+            <span className={`vm-path-value ${!inputFolder ? 'is-empty' : ''}`} title={inputFolder || undefined}>
+              {inputFolder || '尚未选择录制目录'}
+            </span>
+          </div>
+          <div className="vm-path-actions">
+            <button type="button" className="vm-mini-btn" onClick={onSelectInput}>
+              <FolderOpenOutlined /> 更换
+            </button>
+            {onOpenInput && (
+              <button type="button" className="vm-mini-btn" onClick={onOpenInput} disabled={!inputFolder}>
+                打开
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="vm-path-tile">
+          <span className="vm-path-icon is-output"><FolderOutlined /></span>
+          <div className="vm-path-body">
+            <span className="vm-path-label">输出目录 · 合并产物</span>
+            <span className={`vm-path-value ${!outputFolder ? 'is-empty' : ''}`} title={outputFolder || undefined}>
+              {outputFolder || '尚未选择输出目录'}
+            </span>
+          </div>
+          <div className="vm-path-actions">
+            <button type="button" className="vm-mini-btn" onClick={onSelectOutput}>
+              <FolderOpenOutlined /> 更换
+            </button>
+            {onOpenOutput && (
+              <button type="button" className="vm-mini-btn" onClick={onOpenOutput} disabled={!outputFolder}>
+                打开
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {inputFolder2 && (
+        <div className="vm-extra-path">
+          <span>额外扫描目录</span>
+          <code title={inputFolder2}>{inputFolder2}</code>
+        </div>
+      )}
+    </section>
   )
 })
 

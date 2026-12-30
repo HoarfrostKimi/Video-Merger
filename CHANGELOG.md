@@ -44,6 +44,7 @@
 - 将手机控制面板 843 行内嵌 HTML/JS 模板拆为独立 mobilePanel.html 与 mobilePanel.client.js（输出逐字节一致）；index.ts 系统/文件服务 IPC 拆入 src/main/ipc/；Home 合并任务构建与汇总抽纯函数 mergeTasks.ts
 - 新增项目专属维护 MCP Server（scripts/mcp-server.mjs，零新增依赖 stdio 实现，附根目录 MCP 配置文件）：提供代码地图查询、限定 tests 目录的定向测试、白名单文档读取、CDP 日志与失败截图读取、只读 Chrome DOM 探针（只发 Runtime.evaluate），并配 stdio 与模拟 CDP 集成测试
 - CDP批量投稿改为「一稿一页」串行：传完再点投稿并确认落地后回干净页投下一个，去掉早投锁页与「添加视频」分P路径
+- UI 全面改版为 Aurora Glass 工作台（Apple Liquid Glass 风格）：新增悬浮玻璃侧栏与聚变核心主控焦点，重绘路径/场次/详情/底部 Dock/设置弹窗/手机面板，并让深色主题变量覆盖 Portal 弹层
 
 ## 2026-12-29（安全/稳定性大修与仓库整理 · 已推送 master 至 `0e3e227`）
 

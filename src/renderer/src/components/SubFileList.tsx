@@ -1,8 +1,6 @@
 import React from 'react'
-import { Card, Typography } from 'antd'
+import { FileTextOutlined } from '@ant-design/icons'
 import { formatSize } from '../utils/format'
-
-const { Text } = Typography
 
 interface SubFileListProps {
   selectedFolder: FolderGroup | null
@@ -10,28 +8,44 @@ interface SubFileListProps {
 
 const SubFileList: React.FC<SubFileListProps> = React.memo(({ selectedFolder }) => {
   return (
-    <Card
-      size="small"
-      style={{ marginBottom: 16, borderRadius: 10 }}
-      title={<Text strong style={{ fontSize: 14 }}>选中任务的子文件列表</Text>}
-    >
+    <section className="vm-glass-card vm-detail-card">
+      <div className="vm-card-head">
+        <div>
+          <p className="vm-card-eyebrow">Session Detail</p>
+          <h2 className="vm-card-title">场次详情</h2>
+        </div>
+        {selectedFolder && (
+          <span className="vm-pill-badge">{selectedFolder.fileCount} 个片段</span>
+        )}
+      </div>
+
       {selectedFolder ? (
-        <div style={{ maxHeight: 150, overflowY: 'auto' }}>
-          <Text type="secondary">共 {selectedFolder.fileCount} 个片段，合计 {formatSize(selectedFolder.totalSize)}:</Text>
-          <div style={{ marginTop: 8 }}>
+        <>
+          <div className="vm-detail-hero">
+            <span className="vm-date-chip">{selectedFolder.date}</span>
+            <h3 className="vm-detail-hero-title">{selectedFolder.title}</h3>
+            <div className="vm-detail-hero-meta">
+              共 {selectedFolder.fileCount} 个片段 · 合计 {formatSize(selectedFolder.totalSize)}
+            </div>
+          </div>
+          <div className="vm-file-list">
             {selectedFolder.files.map((file, index) => (
-              <div key={file.path} style={{ padding: '4px 0', borderBottom: '1px solid var(--color-border-base)' }}>
-                <Text>{index + 1}.</Text>
-                <Text style={{ marginLeft: 8 }}>{file.name}</Text>
-                <Text type="secondary" style={{ marginLeft: 12 }}>({formatSize(file.size)})</Text>
+              <div className="vm-file-row" key={file.path}>
+                <span className="vm-file-index">{String(index + 1).padStart(2, '0')}</span>
+                <span className="vm-file-name" title={file.name}>{file.name}</span>
+                <span className="vm-file-size">{formatSize(file.size)}</span>
               </div>
             ))}
           </div>
-        </div>
+        </>
       ) : (
-        <Text type="secondary">请选择一个文件夹查看子文件列表</Text>
+        <div className="vm-detail-empty">
+          <div className="vm-detail-empty-icon"><FileTextOutlined /></div>
+          <div className="vm-detail-empty-title">选择一个直播场次</div>
+          <div className="vm-detail-empty-text">点击左侧任意一行，查看它的分段清单与文件大小</div>
+        </div>
       )}
-    </Card>
+    </section>
   )
 })
 

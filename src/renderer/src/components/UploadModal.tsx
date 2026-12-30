@@ -132,7 +132,7 @@ const UploadModal: React.FC<UploadModalProps> = React.memo(({
           <div style={{ marginBottom: 16, textAlign: 'center' }}>
             {uploadDone ? (
               <div>
-                <CheckCircleOutlined style={{ fontSize: 36, color: '#52c41a' }} />
+                <CheckCircleOutlined style={{ fontSize: 36, color: 'var(--vm-success)' }} />
                 <div style={{ marginTop: 8, fontSize: 16, fontWeight: 500 }}>投稿完成！</div>
               </div>
             ) : (
@@ -151,9 +151,9 @@ const UploadModal: React.FC<UploadModalProps> = React.memo(({
           {uploadingFileNames.length > 0 && (
             <div style={{ marginTop: 16, maxHeight: 280, overflow: 'auto' }}>
               {uploadingFileNames.map((name, i) => (
-                <div key={i} style={{ padding: '6px 0', borderBottom: '1px solid #f0f0f0', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div key={i} style={{ padding: '6px 0', borderBottom: '1px solid var(--vm-hairline)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   {uploadDone
-                    ? <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                    ? <CheckCircleOutlined style={{ color: 'var(--vm-success)' }} />
                     : <SyncOutlined spin style={{ color: 'var(--color-primary)', fontSize: 12 }} />}
                   <Text style={{ fontSize: 13 }}>{i + 1}. {formatUploadName(name)}</Text>
                 </div>

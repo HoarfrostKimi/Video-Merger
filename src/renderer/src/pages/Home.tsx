@@ -1,7 +1,21 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Layout, Button, Space, Tag, message, Typography, Empty, Progress, Card, Alert, Badge, Modal } from 'antd'
-import { MergeCellsOutlined, BulbOutlined, BulbFilled, SettingOutlined, UploadOutlined, CopyOutlined, RedoOutlined } from '@ant-design/icons'
+import { message, Modal } from 'antd'
+import {
+  BulbFilled,
+  BulbOutlined,
+  CheckCircleFilled,
+  CloseOutlined,
+  CopyOutlined,
+  ExclamationCircleFilled,
+  RedoOutlined,
+  ScanOutlined,
+  SettingOutlined,
+  SyncOutlined,
+  UploadOutlined
+} from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
+import WorkspaceSidebar from '../components/WorkspaceSidebar'
+import HeroConsole from '../components/HeroConsole'
 import FolderToolbar from '../components/FolderToolbar'
 import MergeTable from '../components/MergeTable'
 import SubFileList from '../components/SubFileList'
@@ -9,16 +23,13 @@ import HiddenFoldersPanel from '../components/HiddenFoldersPanel'
 import MergeActionBar from '../components/MergeActionBar'
 import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
-import { formatPercent, formatTime } from '../utils/format'
+import { formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
 import { computePostMergePlan } from '../../../shared/postMergePlan'
 import {
   buildMergeTasks, findDuplicateOutputTasks, computeTotalProgress, summarizeBatchResults,
   type MergeSummary, type MergeFailureItem,
 } from '../utils/mergeTasks'
-
-const { Header, Content } = Layout
-const { Title, Text } = Typography
 
 interface HomeProps {
   darkMode: boolean
@@ -720,156 +731,205 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   }, [loadMergedFiles])
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header
-        style={{
-          background: 'var(--color-bg-header)',
-          padding: '0 28px',
-          display: 'flex',
-          alignItems: 'center',
-          height: 56,
-          borderBottom: '1px solid var(--color-border-base)',
-          boxShadow: 'var(--shadow-header)',
-          transition: 'background-color 0.3s ease, border-color 0.3s ease',
-          position: 'sticky',
-          top: 0,
-          zIndex: 10
-        }}
-      >
-        <Title level={4} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <MergeCellsOutlined style={{ fontSize: 22, color: 'var(--color-primary)' }} /> 视频自动合并工具
-        </Title>
-        <Tag
-          color={ffmpegReady === null ? 'processing' : ffmpegReady ? 'green' : 'red'}
-          style={{ marginLeft: 16, cursor: ffmpegReady === false ? 'pointer' : 'default' }}
-          onClick={() => { if (ffmpegReady === false) void refreshFfmpegStatus() }}
-          title={ffmpegReady === false ? 'FFmpeg 不可用，点击重新检测' : '真实探测 ffmpeg 可执行文件状态'}
-        >
-          {ffmpegReady === null ? 'FFmpeg 检测中' : ffmpegReady ? 'FFmpeg 就绪' : 'FFmpeg 不可用'}
-        </Tag>
-        <div style={{ flex: 1 }} />
-        <Space size={8}>
-          <Badge count={mergedFiles.length} size="small">
-            <Button icon={<UploadOutlined />} onClick={handleOpenUploadModal} title="待投稿文件">
-              投稿
-            </Button>
-          </Badge>
-          <Button icon={<SettingOutlined />} onClick={() => setShowSettings(true)} title="设置" />
-          <Button
-            icon={darkMode ? <BulbFilled style={{ color: '#faad14' }} /> : <BulbOutlined />}
-            onClick={() => onToggleDarkMode(!darkMode)}
-            title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
-          >
-            {darkMode ? '深色' : '浅色'}
-          </Button>
-        </Space>
-      </Header>
+    <div className="vm-app">
+      <div className="vm-ambient" aria-hidden="true">
+        <span className="vm-blob vm-blob-1" />
+        <span className="vm-blob vm-blob-2" />
+        <span className="vm-blob vm-blob-3" />
+        <span className="vm-blob vm-blob-4" />
+      </div>
 
-      <Content style={{ padding: '24px 28px', overflow: 'auto' }}>
-        <FolderToolbar
-          inputFolder={inputFolder}
-          outputFolder={outputFolder}
-          inputFolder2={inputFolder2}
-          scanning={scanning}
-          hiddenFolderCount={hiddenFolders.length}
-          showHidden={showHidden}
-          onSelectInput={handleSelectInputFolder}
-          onSelectOutput={handleSelectOutputFolder}
-          onScan={handleScan}
-          onOpenInput={handleOpenInputDirectory}
-          onOpenOutput={handleOpenOutputDirectory}
-          onToggleHidden={handleToggleHidden}
+      <WorkspaceSidebar
+        darkMode={darkMode}
+        onToggleDarkMode={onToggleDarkMode}
+        ffmpegReady={ffmpegReady}
+        onRefreshFfmpeg={() => { void refreshFfmpegStatus() }}
+        mergedCount={mergedFiles.length}
+        controlEnabled={controlEnabled}
+        onOpenUpload={handleOpenUploadModal}
+        onOpenCleanup={handleOpenCleanup}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+
+      <main className="vm-main">
+        <header className="vm-topbar">
+          <div>
+            <p className="vm-topbar-eyebrow">Local Workspace · Aurora Glass</p>
+            <h1 className="vm-topbar-title">视频自动合并</h1>
+            <p className="vm-topbar-sub">录制分段按场次无损合并为 MP4，支持定时合并、手机控制与 B 站投稿</p>
+          </div>
+          <div className="vm-topbar-actions">
+            <button type="button" className="vm-chip-btn" onClick={handleOpenUploadModal} title="查看待投稿文件">
+              <UploadOutlined />
+              <span>已合并</span>
+              <span className="vm-count-badge">{mergedFiles.length}</span>
+            </button>
+            <button type="button" className="vm-icon-btn" onClick={() => setShowSettings(true)} title="设置" aria-label="设置">
+              <SettingOutlined />
+            </button>
+            <button
+              type="button"
+              className="vm-icon-btn"
+              onClick={() => onToggleDarkMode(!darkMode)}
+              title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
+              aria-label={darkMode ? '切换到浅色模式' : '切换到深色模式'}
+            >
+              {darkMode ? <BulbFilled style={{ color: '#FFD60A' }} /> : <BulbOutlined />}
+            </button>
+          </div>
+        </header>
+
+        <HeroConsole
+          folders={folders}
+          selectedRowKeys={selectedRowKeys}
+          batchProgress={batchProgress}
+          processing={processing}
+          progress={progress}
+          statusText={statusText}
+          elapsedSeconds={elapsedSeconds}
+          onMerge={handleClickMerge}
+          onCancelMerge={handleCancelMerge}
         />
 
         {cdpRunning && (
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message={`CDP 投稿进行中（已用时 ${formatTime(cdpElapsed)}）`}
-            description={`${cdpStatusText || '正在处理投稿任务'} · 可最小化或黑屏运行，请勿关闭投稿标签页`}
-          />
+          <div className="vm-live-banner">
+            <span className="vm-live-banner-icon"><SyncOutlined spin /></span>
+            <div className="vm-live-banner-body">
+              <div className="vm-live-banner-title">CDP 投稿进行中 · 已用时 {formatTime(cdpElapsed)}</div>
+              <div className="vm-live-banner-sub">{cdpStatusText || '正在处理投稿任务'} · 可最小化或黑屏运行，请勿关闭投稿标签页</div>
+            </div>
+          </div>
         )}
 
         {lastMergeSummary && !processing && (
-          <Card
-            size="small"
-            style={{ marginBottom: 16, borderRadius: 10 }}
-            title={`上轮合并结果：成功 ${lastMergeSummary.successCount} / ${lastMergeSummary.totalCount} 组${lastMergeSummary.failCount ? ` · 失败 ${lastMergeSummary.failCount}` : ''}${lastMergeSummary.partialCount ? ` · ${lastMergeSummary.partialCount} 组有分段跳过` : ''}`}
-            extra={
-              <Space>
+          <section className={`vm-result-card ${lastMergeSummary.failures.length > 0 ? 'has-failures' : 'is-success'}`}>
+            <div className="vm-result-head">
+              <span className="vm-result-icon">
+                {lastMergeSummary.failures.length > 0 ? <ExclamationCircleFilled /> : <CheckCircleFilled />}
+              </span>
+              <div className="vm-result-title-wrap">
+                <div className="vm-result-title">
+                  上轮合并结果：成功 {lastMergeSummary.successCount} / {lastMergeSummary.totalCount} 组
+                  {lastMergeSummary.failCount ? ` · 失败 ${lastMergeSummary.failCount}` : ''}
+                  {lastMergeSummary.partialCount ? ` · ${lastMergeSummary.partialCount} 组有分段跳过` : ''}
+                </div>
+                <div className="vm-result-sub">合并产物保存在输出目录，可随时在「已合并」中投稿。</div>
+              </div>
+              <div className="vm-result-actions">
                 {lastMergeSummary.failures.length > 0 && (
                   <>
-                    <Button size="small" icon={<CopyOutlined />} onClick={handleCopyFailureReasons}>复制失败原因</Button>
-                    <Button size="small" type="primary" icon={<RedoOutlined />} onClick={handleRetryFailed}>重试失败项</Button>
+                    <button type="button" className="vm-ghost-btn" onClick={handleCopyFailureReasons}>
+                      <CopyOutlined /> 复制失败原因
+                    </button>
+                    <button type="button" className="vm-primary-pill" onClick={handleRetryFailed}>
+                      <RedoOutlined /> 重试失败项
+                    </button>
                   </>
                 )}
-                <Button size="small" type="link" onClick={() => {
-                  setLastMergeSummary(null)
-                  try { sessionStorage.removeItem(SUMMARY_STORAGE_KEY) } catch { /* ignore */ }
-                }}>关闭</Button>
-              </Space>
-            }
-          >
+                <button
+                  type="button"
+                  className="vm-ghost-btn"
+                  onClick={() => {
+                    setLastMergeSummary(null)
+                    try { sessionStorage.removeItem(SUMMARY_STORAGE_KEY) } catch { /* ignore */ }
+                  }}
+                >
+                  <CloseOutlined /> 关闭
+                </button>
+              </div>
+            </div>
             {lastMergeSummary.failures.length > 0 ? (
-              <div style={{ maxHeight: 120, overflowY: 'auto', fontSize: 12 }}>
+              <div className="vm-result-body">
                 {lastMergeSummary.failures.map((f) => (
-                  <div key={f.key} style={{ marginBottom: 4 }}>
-                    <Text type="danger">{f.folderName}</Text>：<Text type="secondary">{f.error}</Text>
+                  <div className="vm-result-failure-row" key={f.key}>
+                    <span className="vm-result-failure-name">{f.folderName}</span>
+                    <span className="vm-result-failure-error">{f.error}</span>
                   </div>
                 ))}
               </div>
             ) : (
-              <Text type="secondary" style={{ fontSize: 12 }}>本轮全部任务均已进入合并收尾流程。</Text>
+              <div className="vm-result-body">
+                <span style={{ color: 'var(--vm-text-2)' }}>本轮全部任务均已进入合并收尾流程。</span>
+              </div>
             )}
-          </Card>
+          </section>
         )}
 
-        {folders.length > 0 ? (
-          <>
-            <MergeTable
-              folders={folders}
-              selectedRowKeys={selectedRowKeys}
-              selectedFolderKey={selectedFolder?.key || null}
-              onSelectAll={handleSelectAllKeys}
-              onClearSelection={handleClearSelection}
-              onHideSelected={handleHideSelected}
+        <div className="vm-workspace-grid">
+          <div className="vm-col-main">
+            <FolderToolbar
+              inputFolder={inputFolder}
+              outputFolder={outputFolder}
+              inputFolder2={inputFolder2}
+              scanning={scanning}
               hiddenFolderCount={hiddenFolders.length}
               showHidden={showHidden}
+              onSelectInput={handleSelectInputFolder}
+              onSelectOutput={handleSelectOutputFolder}
+              onScan={handleScan}
+              onOpenInput={handleOpenInputDirectory}
+              onOpenOutput={handleOpenOutputDirectory}
               onToggleHidden={handleToggleHidden}
-              onRowClick={handleRowClick}
-              onSelectionChange={setSelectedRowKeys}
-              genMergeFileName={genMergeFileName}
             />
-            <SubFileList selectedFolder={selectedFolder} />
-          </>
-        ) : (
-          !scanning && !processing && (
-            <Card size="small" style={{ marginBottom: 16 }}>
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  <span style={{ color: 'var(--color-text-secondary)' }}>
-                    {inputFolder
-                      ? (hiddenFolders.length > 0 && folders.length === 0
-                          ? `当前分组均已排除（有 ${hiddenFolders.length} 个已排除分组可点击下方恢复），或未发现新视频`
-                          : '未发现待合并的视频分组，请检查目录或调整设置')
-                      : '请选择视频文件所在目录，点击扫描开始'}
-                  </span>
-                }
-              />
-            </Card>
-          )
-        )}
 
-        {/* 已排除面板与常驻操作栏移出 folders.length>0 条件：空列表/全部排除时也能恢复、清理和打开目录 */}
-        {showHidden && hiddenFolders.length > 0 && (
-          <HiddenFoldersPanel
-            hiddenFolders={hiddenFolders}
-            onRestoreOne={handleRestoreOne}
-            onRestoreAll={handleRestoreAll}
-          />
-        )}
+            {folders.length > 0 ? (
+              <MergeTable
+                folders={folders}
+                selectedRowKeys={selectedRowKeys}
+                selectedFolderKey={selectedFolder?.key || null}
+                onSelectAll={handleSelectAllKeys}
+                onClearSelection={handleClearSelection}
+                onHideSelected={handleHideSelected}
+                hiddenFolderCount={hiddenFolders.length}
+                showHidden={showHidden}
+                onToggleHidden={handleToggleHidden}
+                onRowClick={handleRowClick}
+                onSelectionChange={setSelectedRowKeys}
+                genMergeFileName={genMergeFileName}
+              />
+            ) : (
+              !scanning && !processing && (
+                <section className="vm-glass-card vm-empty-card">
+                  <div className="vm-empty-icon"><ScanOutlined /></div>
+                  <h2 className="vm-empty-title">
+                    {inputFolder
+                      ? (hiddenFolders.length > 0 ? '当前分组均已排除' : '没有发现待合并的视频')
+                      : '还没有选择录制目录'}
+                  </h2>
+                  <p className="vm-empty-text">
+                    {inputFolder
+                      ? (hiddenFolders.length > 0
+                          ? `有 ${hiddenFolders.length} 个已排除分组，可在右侧面板恢复；也可以调整同场间隔后重新扫描。`
+                          : '请检查目录或调整同场判定间隔后重新扫描；已经合并过的场次不会重复出现。')
+                      : '选择录播姬等工具产出的视频目录，点击「扫描视频」或下方按钮开始。'}
+                  </p>
+                  <div className="vm-empty-action">
+                    {!inputFolder ? (
+                      <button type="button" className="vm-primary-pill" onClick={() => { void handleSelectInputFolder() }}>
+                        <UploadOutlined /> 选择录制目录
+                      </button>
+                    ) : (
+                      <button type="button" className="vm-primary-pill" onClick={() => { void handleScan() }} disabled={scanning}>
+                        {scanning ? <SyncOutlined spin /> : <ScanOutlined />} {scanning ? '扫描中…' : '重新扫描'}
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )
+            )}
+          </div>
+
+          <div className="vm-col-side">
+            <SubFileList selectedFolder={selectedFolder} />
+            {showHidden && hiddenFolders.length > 0 && (
+              <HiddenFoldersPanel
+                hiddenFolders={hiddenFolders}
+                onRestoreOne={handleRestoreOne}
+                onRestoreAll={handleRestoreAll}
+              />
+            )}
+          </div>
+        </div>
 
         <MergeActionBar
           processing={processing}
@@ -885,7 +945,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           onOpenOutputDirectory={handleOpenOutputDirectory}
           onOpenCleanup={handleOpenCleanup}
         />
-      </Content>
+      </main>
 
       <SettingsDrawer
         visible={showSettings}
@@ -964,7 +1024,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         onUpload={handleUpload}
         onDeleteFile={handleDeleteUploadFile}
       />
-    </Layout>
+    </div>
   )
 }
 

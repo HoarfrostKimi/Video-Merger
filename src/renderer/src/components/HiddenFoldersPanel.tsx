@@ -1,9 +1,6 @@
 import React from 'react'
-import { Button, Card, Space, Tag, Typography } from 'antd'
 import { UndoOutlined } from '@ant-design/icons'
 import { formatSize } from '../utils/format'
-
-const { Text } = Typography
 
 interface HiddenFoldersPanelProps {
   hiddenFolders: FolderGroup[]
@@ -17,49 +14,37 @@ const HiddenFoldersPanel: React.FC<HiddenFoldersPanelProps> = React.memo(({
   onRestoreAll
 }) => {
   return (
-    <Card
-      size="small"
-      style={{ marginBottom: 16, border: '1px dashed var(--color-border-card)', borderRadius: 10 }}
-      title={
-        <Space>
-          <Text strong style={{ fontSize: 14 }}>已排除的分组</Text>
-          <Tag color="orange">{hiddenFolders.length} 个</Tag>
-        </Space>
-      }
-      extra={
-        <Button size="small" icon={<UndoOutlined />} onClick={onRestoreAll}>
-          全部恢复
-        </Button>
-      }
-    >
-      <div style={{ maxHeight: 200, overflowY: 'auto' }}>
+    <section className="vm-glass-card vm-hidden-card">
+      <div className="vm-card-head">
+        <div>
+          <p className="vm-card-eyebrow">Excluded</p>
+          <div className="vm-card-title-row">
+            <h2 className="vm-card-title">已排除的分组</h2>
+            <span className="vm-pill-badge">{hiddenFolders.length} 个</span>
+          </div>
+        </div>
+        <div className="vm-card-actions">
+          <button type="button" className="vm-ghost-btn" onClick={onRestoreAll}>
+            <UndoOutlined /> 全部恢复
+          </button>
+        </div>
+      </div>
+
+      <div className="vm-hidden-list">
         {hiddenFolders.map((folder) => (
-          <div
-            key={folder.key}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              padding: '8px 12px',
-              borderBottom: '1px solid var(--color-border-base)'
-            }}
-          >
-            <Space>
-              <Tag color="orange">{folder.date}</Tag>
-              <Text>{folder.folderName}</Text>
-              <Text type="secondary">({folder.fileCount}个片段, {formatSize(folder.totalSize)})</Text>
-            </Space>
-            <Button
-              size="small"
-              icon={<UndoOutlined />}
-              onClick={() => onRestoreOne(folder.key)}
-            >
-              恢复
-            </Button>
+          <div className="vm-hidden-row" key={folder.key}>
+            <span className="vm-date-chip">{folder.date}</span>
+            <div className="vm-hidden-main">
+              <span className="vm-hidden-name" title={folder.folderName}>{folder.folderName}</span>
+              <span className="vm-hidden-meta">{folder.fileCount} 个片段 · {formatSize(folder.totalSize)}</span>
+            </div>
+            <button type="button" className="vm-mini-btn" onClick={() => onRestoreOne(folder.key)}>
+              <UndoOutlined /> 恢复
+            </button>
           </div>
         ))}
       </div>
-    </Card>
+    </section>
   )
 })
 
