@@ -274,7 +274,7 @@ const INSPECT_TAB_EXPR = `(() => {
     out.waitAuto = /等待视频上传.{0,8}自动提交/.test(txt.replace(/\\s+/g, ''))
     out.submitting = /投稿中|正在提交/.test(txt)
     // 成功提示判定排除「卡片仍在页面」的情况，避免卡片标题文字含「投稿成功」把在传页误判为已落地
-    out.landed = cards.length === 0 && /投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)
+    out.landed = cards.length === 0 && /投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(txt)
     return out
   } catch (e) {
     return { error: String(e) }

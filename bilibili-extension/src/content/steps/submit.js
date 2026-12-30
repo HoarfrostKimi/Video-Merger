@@ -21,7 +21,7 @@ export function checkSubmitEvidence() {
   if (typeof location !== 'undefined' && location.href && location.href.indexOf('/platform/upload/video/frame') < 0) {
     return { how: 'urlChanged' }
   }
-  if (/投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)) return { how: 'successText' }
+  if (/投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(txt)) return { how: 'successText' }
   if (/投稿中|正在提交/.test(txt)) return { how: 'submittingText' }
   return null
 }

@@ -131,6 +131,10 @@ describe('提交状态快照回放：B站「等待视频上传完后会自动提
 
       tip.textContent = '投稿成功，稿件审核中'
       expect(agent.submitLanded().text).toBeTruthy()
+
+      // 2026-12-30 实测成功页文案是「稿件投递成功」（投递，不是投稿），也必须认作落地
+      tip.textContent = '稿件投递成功'
+      expect(agent.submitLanded().text).toBeTruthy()
     } finally { close() }
   })
 })

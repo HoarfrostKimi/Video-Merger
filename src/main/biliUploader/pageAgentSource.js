@@ -1417,14 +1417,14 @@
      *
      * 提前点「立即投稿」之后页面会停在「等待视频上传完后会自动提交」，
      * 这时要判断「真的投出去了没有」：
-     *   - 正文出现「投稿成功 / 投稿完成 / 已提交」→ 落地
+     *   - 正文出现「投稿成功 / 稿件投递成功 / 投稿完成 / 已提交」→ 落地
      *   - 页面已经离开投稿页（跳到稿件管理/成功页）→ 落地
      * text 为空表示还没落地，Node 侧继续等。
      */
     submitLanded() {
       var txt = document.body.innerText || ''
       var url = location.href || ''
-      if (/投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)) {
+      if (/投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(txt)) {
         return { url: url, text: '页面出现投稿成功提示' }
       }
       if (url && url.indexOf('/platform/upload/video/frame') < 0) {
