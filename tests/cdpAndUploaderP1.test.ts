@@ -144,7 +144,7 @@ describe('parseTitle 与 runBatch 去重/失败隔离', () => {
       screenshot: async () => null,
       call: async () => ({ ok: false })
     }
-    const u = new BiliUploader(fakeDriver, { visibility: '仅自己可见' }, () => {})
+    const u = new BiliUploader(fakeDriver, { visibility: '仅自己可见' }, () => {}, async () => fakeDriver as any)
     Object.assign(u as any, overrides)
     return u as any
   }

@@ -140,12 +140,9 @@ export async function runBiliUpload(
     })
   }
 
-  // 第 4 个参数 keepExistingUploadTabs = true：不关之前的投稿页。
-  //
-  // 浏览器现在是独立进程（App 关掉它也不退），上一轮点过「立即投稿」的页面
-  // 很可能还在上传，关掉那一页 = 取消 B站 的自动提交。所以一律保留旧页，
-  // 只在新建的空标签里干活（新标签恒为 0 卡片，不会继承旧任务）。
-  // openUploadPage 内部已对失败做连接/新标签回收；放在 try 内以便后续阶段统一取证与收尾
+  // 第 4 个参数 keepExistingUploadTabs = true：保留上一轮点过「立即投稿」、还在等自动提交的旧投稿页。
+  // 关掉那一页 = 取消 B站 的自动提交，所以只回收确定安全（已落地 / 干净上传首页）的旧页，
+  // 读不到状态一律保守保留（见 openUploadPage / decideOldUploadTab）。
   let first: { conn: CdpConnection; sessionId: string; targetId: string } | null = null
   let driver: Driver | null = null
   const extraConns: CdpConnection[] = []
@@ -158,7 +155,7 @@ export async function runBiliUpload(
 
     await waitPageReady(driver, onLog)
 
-    // 提前投稿模式下，下一个视频新开独立标签页（旧页保持打开等待自动提交，绝不导航/关闭）
+    // 每个视频独立标签页（旧页保持打开等待自动提交，绝不导航/关闭）
     const newPage = async (): Promise<Driver> => {
       const p = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
       extraConns.push(p.conn)
@@ -167,7 +164,7 @@ export async function runBiliUpload(
       return nd
     }
 
-    const uploader = new BiliUploader(driver, opts, onLog, opts.earlySubmit ? newPage : undefined)
+    const uploader = new BiliUploader(driver, opts, onLog, newPage)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 

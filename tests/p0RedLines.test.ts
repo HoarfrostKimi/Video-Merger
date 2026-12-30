@@ -76,7 +76,7 @@ describe('B8 自动清理红线：显式开启才执行、走回收站而非永�
 })
 
 describe('B16 decideOldUploadTab 活动状态优先于 landed', () => {
-  const base = { url: 'https://member.bilibili.com/platform/upload/video/frame', cards: 0, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false }
+  const base = { url: 'https://member.bilibili.com/platform/upload/video/frame', cards: 0, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false, hasUploadPrompt: false }
 
   it('landed 同时仍在传/排队/提交中/等自动提交时一律保留旧标签', () => {
     expect(decideOldUploadTab({ ...base, landed: true, uploading: 1 }).close).toBe(false)

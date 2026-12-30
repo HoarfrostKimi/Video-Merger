@@ -385,7 +385,12 @@ describe('封面「完成」按钮探针（被窗口下沿截断场景）', () =
 
 // ===================== 上传器与驱动真实实例行为 =====================
 
-function makeUploader(overrides: Record<string, any> = {}, driverOverrides: Record<string, any> = {}, opts: any = {}) {
+function makeUploader(
+  overrides: Record<string, any> = {},
+  driverOverrides: Record<string, any> = {},
+  opts: any = {},
+  newPage?: () => Promise<any>
+) {
   const calls: Array<{ method: string; args: any[] }> = []
   const fakeDriver: any = {
     conn: { isClosed: false },
@@ -403,7 +408,7 @@ function makeUploader(overrides: Record<string, any> = {}, driverOverrides: Reco
     waitForOrThrow: async (fn: any) => fn(),
     ...driverOverrides,
   }
-  const u: any = new BiliUploader(fakeDriver, { visibility: '仅自己可见', strictVerify: true, ...opts }, () => {})
+  const u: any = new BiliUploader(fakeDriver, { visibility: '仅自己可见', strictVerify: true, ...opts }, () => {}, newPage)
   Object.assign(u, overrides)
   return { u, calls, fakeDriver }
 }
@@ -452,7 +457,7 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     await expect(u.verifyBeforeSubmit('期望标题', 1)).rejects.toThrow(/未处于选中状态/)
   })
 
-  it('submitStrict 先等上传完成再点投稿并确认落地；拿不到提交正信号绝不盲点第二次', async () => {
+  it('submitStrict 填完表立刻点投稿（不等上传完成、不等落地）；拿不到提交正信号绝不盲点第二次', async () => {
     let clickCount = 0
     const order: string[] = []
     const { u } = makeUploader({
@@ -471,28 +476,29 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     })
     await expect(u.submitStrict()).rejects.toThrow(/未拿到明确提交信号/)
     expect(clickCount).toBe(1)
-    expect(order.indexOf('waitUpload')).toBeLessThan(order.indexOf('click'))
-    expect(order).not.toContain('landed')
+    // 按钮可点就不等上传完成，直接点投稿
+    expect(order).toEqual(['click'])
 
-    // 正信号拿到后必须等 submitLanded 落地才返回
-    order.length = 0
-    const { u: uOk } = makeUploader({
-      waitRiskCaptchaCleared: async () => {},
-      waitUploadComplete: async () => { order.push('waitUpload') },
-      clickSubmit: async () => { order.push('click') },
-      confirmSubmitted: async () => ({ how: 'submitting' }),
-      waitSubmissionLanded: async () => { order.push('landed') },
-    }, {
-      waitFor: async (fn: any) => (await fn()) || null,
-      call: async (method: string) => method === 'findSubmitButton' ? { ok: true, enabled: true } : { ok: false },
-      sleep: async () => {},
-    })
-    await expect(uOk.submitStrict()).resolves.toBeUndefined()
-    expect(order).toEqual(['waitUpload', 'click', 'landed'])
+    // 拿到 waitAuto / submitting 正信号即算受理：不等上传完成、不等落地，立刻返回（保持标签页打开）
+    for (const how of ['waitAuto', 'submitting']) {
+      order.length = 0
+      const { u: uOk } = makeUploader({
+        waitRiskCaptchaCleared: async () => {},
+        waitUploadComplete: async () => { order.push('waitUpload') },
+        clickSubmit: async () => { order.push('click') },
+        confirmSubmitted: async () => ({ how }),
+        waitSubmissionLanded: async () => { order.push('landed') },
+      }, {
+        waitFor: async (fn: any) => (await fn()) || null,
+        call: async (method: string) => method === 'findSubmitButton' ? { ok: true, enabled: true } : { ok: false },
+        sleep: async () => {},
+      })
+      await expect(uOk.submitStrict()).resolves.toBeUndefined()
+      expect(order).toEqual(['click'])
+    }
 
     const { u: uBox } = makeUploader({
       waitRiskCaptchaCleared: async () => {},
-      waitUploadComplete: async () => {},
       clickSubmit: vi.fn(async () => {}),
       confirmSubmitted: async () => null,
     }, {
@@ -524,24 +530,16 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     expect(await mk({ waitAuto: false, submitting: false }, { text: '投稿成功' }).u.confirmSubmitted()).toEqual({ how: 'landed' })
   })
 
-  it('一稿一页跑 2 个视频：各自走主上传区与 1 卡片断言，第 2 个在第 1 个提交落地后导航回干净页，标题/封面各用各的', async () => {
+  it('一稿一页跑 2 个视频：各自走主上传区与 1 卡片断言，第 2 个新开独立标签页（绝不导航上一页），标题/封面各用各的', async () => {
     const order: string[] = []
     const titleArgs: string[] = []
     const coverArgs: string[] = []
     const verifyArgs: Array<number | undefined> = []
 
-    const { u } = makeUploader({
-      waitRiskCaptchaCleared: async () => {},
-      dismissDraftRecovery: async () => { order.push('dismissDraft') },
-      assertCardCount: async (n: number, stage: string) => { order.push(`assert:${n}:${stage}`) },
-      setTitleStrict: async (t: string) => { titleArgs.push(t); order.push('title') },
-      setDeclarationStrict: async () => { order.push('decl') },
-      setVisibilityStrict: async () => { order.push('vis') },
-      setCoverStrict: async (p: string) => { coverArgs.push(p); order.push('cover'); return { ratio43: null, ratio169: null } },
-      ensureFormFilled: async () => { order.push('review'); return { ratio43: null, ratio169: null } },
-      verifyBeforeSubmit: async (_t: string, cards?: number) => { verifyArgs.push(cards); order.push('verify') },
-      submitStrict: async () => { order.push('submit') },
-    }, {
+    const mkDriver = (): any => ({
+      conn: { isClosed: false },
+      screenshot: async () => null,
+      sleep: async () => {},
       ensureAgent: async () => {},
       navigate: async (url: string) => { order.push(`navigate:${url}`) },
       waitForOrThrow: async (fn: any) => fn(),
@@ -554,6 +552,20 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
         return { ok: true }
       }
     })
+    const driverB = mkDriver()
+
+    const { u } = makeUploader({
+      waitRiskCaptchaCleared: async () => {},
+      dismissDraftRecovery: async () => { order.push('dismissDraft') },
+      assertCardCount: async (n: number, stage: string) => { order.push(`assert:${n}:${stage}`) },
+      setTitleStrict: async (t: string) => { titleArgs.push(t); order.push('title') },
+      setDeclarationStrict: async () => { order.push('decl') },
+      setVisibilityStrict: async () => { order.push('vis') },
+      setCoverStrict: async (p: string) => { coverArgs.push(p); order.push('cover'); return { ratio43: null, ratio169: null } },
+      ensureFormFilled: async () => { order.push('review'); return { ratio43: null, ratio169: null } },
+      verifyBeforeSubmit: async (_t: string, cards?: number) => { verifyArgs.push(cards); order.push(`verify:${u.d === driverB ? 'B' : 'A'}`) },
+      submitStrict: async () => { order.push(`submit:${u.d === driverB ? 'B' : 'A'}`) },
+    }, mkDriver(), {}, async () => { order.push('newPage'); return driverB })
 
     const r = await u.runBatch([{ path: 'D:/a.mp4' }, { path: 'D:/b.mp4' }])
     expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
@@ -564,14 +576,18 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     expect(order).toContain('setVideo:D:/b.mp4')
     expect(order).not.toContain('setAddVideo:D:/b.mp4')
 
-    // 第 2 个在第 1 个 submit 完成之后先导航回干净投稿页再 setVideo
-    const firstSubmit = order.indexOf('submit')
-    const secondSubmit = order.lastIndexOf('submit')
-    const iNav = order.findIndex((x) => x.startsWith('navigate:'))
+    // 第 2 个在第 1 个 submit 完成之后先新开标签页再用新页 setVideo（绝不 navigate 上一页）
+    const firstSubmit = order.indexOf('submit:A')
+    const secondSubmit = order.indexOf('submit:B')
+    const iNewPage = order.indexOf('newPage')
     const iSet2 = order.indexOf('setVideo:D:/b.mp4')
-    expect(iNav).toBeGreaterThan(firstSubmit)
-    expect(iNav).toBeLessThan(iSet2)
+    expect(order.some((x) => x.startsWith('navigate:'))).toBe(false)
+    expect(iNewPage).toBeGreaterThan(firstSubmit)
+    expect(iNewPage).toBeLessThan(iSet2)
     expect(iSet2).toBeLessThan(secondSubmit)
+    expect(order.filter((x) => x === 'newPage')).toHaveLength(1)
+    // 第 2 个视频的终检在独立新页上做
+    expect(order).toContain('verify:B')
 
     // 每个视频写文件前都清草稿并断言 0 卡片，表单阶段断言 1 卡片
     expect(order.filter((x) => x === 'assert:0:上传前')).toHaveLength(2)
@@ -581,11 +597,14 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     // 标题/封面按各自视频传参，所有表单与复核步骤都在各自「投稿」之前
     expect(titleArgs).toEqual(['a', 'b'])
     expect(coverArgs).toEqual(['D:/a.mp4', 'D:/b.mp4'])
-    for (const label of ['title', 'decl', 'vis', 'cover', 'review', 'verify']) {
+    for (const label of ['title', 'decl', 'vis', 'cover', 'review']) {
       expect(order.indexOf(label)).toBeLessThan(firstSubmit)
       expect(order.lastIndexOf(label)).toBeLessThan(secondSubmit)
       expect(order.lastIndexOf(label)).toBeGreaterThan(firstSubmit)
     }
+    expect(order.indexOf('verify:A')).toBeLessThan(firstSubmit)
+    expect(order.indexOf('verify:B')).toBeGreaterThan(firstSubmit)
+    expect(order.indexOf('verify:B')).toBeLessThan(secondSubmit)
   })
 
   it('提前投稿模式：不等上传完成直接点投稿、不等落地；第 2 个视频新开独立标签页而不是导航（不打断上一页自动提交）', async () => {
@@ -609,7 +628,7 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     const driverB = mkDriver('B')
     const u: any = new BiliUploader(
       driverA,
-      { visibility: '仅自己可见', strictVerify: true, earlySubmit: true },
+      { visibility: '仅自己可见', strictVerify: true },
       () => {},
       async () => { order.push('newPage'); return driverB }
     )

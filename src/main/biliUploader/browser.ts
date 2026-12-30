@@ -245,6 +245,8 @@ interface OldTabState {
   waitAuto: boolean
   submitting: boolean
   landed: boolean
+  /** 页面有没有「点击上传 / 拖拽到此区域」这类干净上传首页文案（用于区分真空白/读不到正文） */
+  hasUploadPrompt?: boolean
   error?: string
 }
 
@@ -256,12 +258,18 @@ interface OldTabState {
  */
 const INSPECT_TAB_EXPR = `(() => {
   try {
-    var txt = (document.body && document.body.innerText) || ''
+    var body = document.body
+    var inner = (body && body.innerText) || ''
+    // 后台/被遮挡标签的 innerText 可能为空，退回到 textContent（不依赖渲染），避免把在传页面误判成"空闲"
+    var txt = inner || (body && body.textContent) || ''
+    var flat = txt.replace(/\\s+/g, '')
     var cards = document.querySelectorAll('.task')
+    if (cards.length === 0 && !flat) return { error: 'empty-body' }
     var out = {
       url: location.href || '', cards: cards.length,
       uploading: 0, waiting: 0, failed: 0,
-      waitAuto: false, submitting: false, landed: false
+      waitAuto: false, submitting: false, landed: false,
+      hasUploadPrompt: false
     }
     for (var i = 0; i < cards.length; i++) {
       var t = (cards[i].textContent || '').replace(/\\s+/g, '')
@@ -271,10 +279,13 @@ const INSPECT_TAB_EXPR = `(() => {
       else if (t.indexOf('上传中') >= 0 || pct) out.uploading++
       else if (t.indexOf('等待上传') >= 0 || t.indexOf('排队') >= 0) out.waiting++
     }
-    out.waitAuto = /等待视频上传.{0,8}自动提交/.test(txt.replace(/\\s+/g, ''))
+    out.waitAuto = /等待视频上传.{0,10}自动提交/.test(flat) || /取消自动提交/.test(flat)
     out.submitting = /投稿中|正在提交/.test(txt)
     // 成功提示判定排除「卡片仍在页面」的情况，避免卡片标题文字含「投稿成功」把在传页误判为已落地
-    out.landed = cards.length === 0 && /投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(txt)
+    out.landed = cards.length === 0 && /投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(flat)
+    // 干净上传首页的特征文案（空白页/加载中都没有）；同时排除任何在传痕迹
+    out.hasUploadPrompt = /点击上传|将视频拖拽到此区域/.test(flat) &&
+      !/上传中|等待视频|自动提交|取消自动提交|\\d{1,3}%/.test(flat)
     return out
   } catch (e) {
     return { error: String(e) }
@@ -314,22 +325,23 @@ async function inspectUploadTab(conn: CdpConnection, targetId: string): Promise<
  * 旧投稿页能不能关。
  *
  * 保守原则：只有「确定没有任何东西会因为我关掉它而丢」才关 ——
- *   - 已投稿完成（页面出现成功提示）→ 关
- *   - 没有任何视频卡片、也没在等自动提交 / 提交中 → 空闲页，关
- *   - 还在传 / 还在排队 / 还在等自动提交 / 读不到状态 → 一律保留
- * 之前一律不关（keepExistingUploadTabs=true）导致标签页跨轮次无限累积。
+ *   - 已投稿完成（页面出现成功提示且无卡片）→ 关
+ *   - 只是干净的「点击上传」首页、没有任何在传/等待/自动提交痕迹 → 关
+ *   - 还在传 / 还在排队 / 还在等自动提交 / 读不到正文 / 页面文案不像干净首页 → 一律保留
+ * 2026-12-30 事故：一个「等待视频上传完后会自动提交」页被误判成空闲关掉，直接取消了在传视频的自动投稿。
+ * 因此现在读不到正文直接返回 null（保留），「空闲」也不再作为关闭理由。
  */
 export function decideOldUploadTab(st: OldTabState | null): { close: boolean; reason: string } {
   if (!st) return { close: false, reason: '读不到页面状态，保守保留' }
-  // 先判活动/未完成任务，再看 landed：任何在传/排队/提交中/等自动提交的状态都绝不关闭
   if (st.uploading > 0 || st.waiting > 0) {
     return { close: false, reason: `还有视频在传（上传中 ${st.uploading} / 排队 ${st.waiting}）` }
   }
   if (st.submitting) return { close: false, reason: '正在提交中' }
   if (st.waitAuto) return { close: false, reason: '等待视频上传完后自动提交' }
-  if (st.landed) return { close: true, reason: '已投稿完成' }
+  if (st.landed && st.cards === 0) return { close: true, reason: '已投稿完成' }
   if (st.cards > 0) return { close: false, reason: `还有 ${st.cards} 个视频卡片未提交` }
-  return { close: true, reason: '页面空闲（无视频卡片、无待提交任务）' }
+  if (!st.hasUploadPrompt) return { close: false, reason: '正文为空或不像干净上传首页，保守保留' }
+  return { close: true, reason: '干净的「点击上传」首页' }
 }
 
 /** 建立 CDP 连接并打开/复用一个投稿页 target */

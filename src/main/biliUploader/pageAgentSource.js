@@ -864,7 +864,7 @@
      * 是伪造 change 事件让 B站 把同一个文件多入队了几份（见 driver.setFileToInput 的注释）。
      */
     findDraftResumeDialog() {
-      var text = norm(document.body.innerText || '')
+      var text = norm((document.body && document.body.innerText) || '')
       var hasPrompt = text.indexOf('未提交的视频') >= 0
       if (!hasPrompt) return { ok: false, present: false }
       var el = findExactText('不用了')
@@ -900,7 +900,7 @@
       var noForm = !document.querySelector('.bcc-upload-wrapper input[type="file"]')
       var noCards = document.querySelectorAll('.task').length === 0
       if (noForm && noCards) {
-        var t = norm(document.body.innerText || '')
+        var t = norm((document.body && document.body.innerText) || '')
         if (t.indexOf('请完成验证') >= 0 || t.indexOf('拖动滑块') >= 0 || t.indexOf('请先完成验证') >= 0) {
           return { ok: true, kind: 'page' }
         }
@@ -1394,7 +1394,7 @@
      *   2. 点完之后靠 waitAuto 确认提交请求已经被接受。
      */
     uploadStatus() {
-      var txt = norm(document.body.innerText || '')
+      var txt = norm((document.body && document.body.innerText) || '')
       var prog = txt.match(/已上传[:：]\s*[^ ]+/)
       return {
         cards: document.querySelectorAll('.task').length,
@@ -1408,7 +1408,7 @@
 
     /** 「投稿中」进度文案是否出现（提交生效信号之一） */
     submitProgressShown() {
-      var txt = document.body.innerText || ''
+      var txt = (document.body && document.body.innerText) || ''
       return /投稿中|正在提交/.test(txt)
     },
 
@@ -1422,7 +1422,7 @@
      * text 为空表示还没落地，Node 侧继续等。
      */
     submitLanded() {
-      var txt = document.body.innerText || ''
+      var txt = (document.body && document.body.innerText) || ''
       var url = location.href || ''
       if (/投稿成功|投递成功|投稿完成|投递完成|稿件已提交|提交成功/.test(txt)) {
         return { url: url, text: '页面出现投稿成功提示' }
@@ -1495,7 +1495,7 @@
      *   sync   → 「确认同步」：把 4:3 的图同步过去（补救路径，只在手动编辑也失败时才用）。
      */
     findCoverNotModified() {
-      var norm2 = norm(document.body.innerText || '')
+      var norm2 = norm((document.body && document.body.innerText) || '')
       if (norm2.indexOf('未修改') < 0 && norm2.indexOf('确认同步') < 0) return { ok: true, present: false }
 
       function pickByText(text) {
@@ -1515,7 +1515,7 @@
       var shown = findExactText('不同步，手动编辑')
       if (!shown) {
         // 给诊断用：把确认框正文抓一段
-        var body = norm(document.body.innerText || '')
+        var body = norm((document.body && document.body.innerText) || '')
         var at = body.indexOf('未修改')
         return { ok: false, present: true, manual: manual, sync: sync, text: at >= 0 ? body.slice(Math.max(0, at - 20), at + 120) : body.slice(0, 120) }
       }
@@ -1646,7 +1646,7 @@
         declaration: grab('.el-select, .bcc-select, [class*="select"]', 500),
         coverDialog: dlg ? dlg.outerHTML.replace(/\s+/g, ' ').slice(0, 900) : null,
         submit: grab('button', 200),
-        bodyText: norm(document.body.innerText).slice(0, 1200),
+        bodyText: norm((document.body && document.body.innerText) || '').slice(0, 1200),
       }
     },
   }

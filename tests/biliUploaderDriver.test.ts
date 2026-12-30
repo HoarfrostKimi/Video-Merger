@@ -95,7 +95,7 @@ describe('driver.waitFor 遇到断连必须立刻失败', () => {
 })
 
 describe('decideOldUploadTab 保守回收策略（纯函数行为）', () => {
-  const base = { url: '', cards: 1, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false }
+  const base = { url: '', cards: 1, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false, hasUploadPrompt: false }
 
   it('读不到状态 / 上传中 / 排队 / 提交中 / 等待自动提交时一律保留（即使 landed 也不误关）', () => {
     expect(decideOldUploadTab(null).close).toBe(false)
@@ -106,9 +106,10 @@ describe('decideOldUploadTab 保守回收策略（纯函数行为）', () => {
     expect(decideOldUploadTab({ ...base, cards: 2, landed: false }).close).toBe(false)
   })
 
-  it('已投稿完成且无活动任务、或纯空白空闲页可安全关闭', () => {
+  it('已投稿完成且无活动任务可关；正文为空/读不到、或不像干净上传首页时保守保留', () => {
     expect(decideOldUploadTab({ ...base, cards: 0, landed: true }).close).toBe(true)
-    expect(decideOldUploadTab({ ...base, cards: 0 }).close).toBe(true)
+    expect(decideOldUploadTab({ ...base, cards: 0 }).close).toBe(false)
+    expect(decideOldUploadTab({ ...base, cards: 0, hasUploadPrompt: true }).close).toBe(true)
   })
 
   it('validateLaunchParams 拒绝 -- 开头 startUrl 与非法端口', () => {
@@ -150,15 +151,23 @@ describe('openUploadPage 真实 CDP 命令行为（mock 连接）', () => {
       { id: 'old-busy', type: 'page', url: 'https://member.bilibili.com/platform/upload/video/frame' },
       { id: 'user-video', type: 'page', url: 'https://www.bilibili.com/video/BV1xx' },
       { id: 'old-idle', type: 'page', url: 'https://member.bilibili.com/platform/upload/video/frame' },
+      { id: 'old-waitauto', type: 'page', url: 'https://member.bilibili.com/platform/upload/video/frame' },
     ]
     vi.mocked(listTargets).mockResolvedValue(targets as any)
     const conn = makeFakeConn({
       'Runtime.evaluate': (_p: any, sid?: string) => {
-        // old-busy 标签报 1 个上传中，old-idle 标签报全空闲
+        // old-busy 报 1 个上传中；old-idle 是干净「点击上传」首页；
+        // old-waitauto 是早投后「等待视频上传完后会自动提交」页（必须保留，绝不能误关）
         if (sid === 'sess-old-busy') {
           return { result: { value: { url: '', cards: 1, uploading: 1, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false } } }
         }
-        return { result: { value: { url: '', cards: 0, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false } } }
+        if (sid === 'sess-old-waitauto') {
+          return { result: { value: { url: '', cards: 0, uploading: 0, waiting: 0, failed: 0, waitAuto: true, submitting: false, landed: false, hasUploadPrompt: false } } }
+        }
+        if (sid === 'sess-old-idle') {
+          return { result: { value: { url: '', cards: 0, uploading: 0, waiting: 0, failed: 0, waitAuto: false, submitting: false, landed: false, hasUploadPrompt: true } } }
+        }
+        return { result: { value: { error: 'empty-body' } } }
       }
     })
     vi.mocked(CdpConnection.connect).mockResolvedValue(conn as any)
@@ -176,6 +185,7 @@ describe('openUploadPage 真实 CDP 命令行为（mock 连接）', () => {
     expect(closedIds).toContain('old-blank')
     expect(closedIds).toContain('old-idle')
     expect(closedIds).not.toContain('old-busy')
+    expect(closedIds).not.toContain('old-waitauto')
     expect(closedIds).not.toContain('user-video')
     expect(closedIds).not.toContain('new-target')
 

@@ -1,8 +1,9 @@
-// uploader.ts - 投稿编排：全程一个投稿页，逐个视频填表并点「立即投稿」（B站 排队自动提交）+ 终检
+// uploader.ts - 投稿编排：不等上传完成，表单填完立刻点「立即投稿」（B站 上传完后自动提交）；每个视频独立标签页、独立稿件
 //
-// 实际策略（与代码实现保持一致）：
-//   - 第 1 个视频走主上传区，后续项点「添加视频」加入队列并点对应卡片切换编辑表单
-//   - 每个视频填完表单、终检通过后点一次「立即投稿」（不点第二次防重复），B站 排队自动提交
+// 实际策略（对齐 2026-12-30 之前旧版「填完就投」行为，并修掉同页锁定问题）：
+//   - 每个视频一个独立标签页：上一个视频点完「立即投稿」后进入「等待视频上传完后自动提交」页并保持打开，
+//     下一个视频由 newPage() 新开干净标签页（一稿一页，绝不导航/关闭上一页，否则会取消它的自动提交）
+//   - 每个视频填完表单、终检通过后点一次「立即投稿」（不点第二次防重复），拿到等待自动提交/提交中信号即算受理
 //   - 点击方式按步骤混用 Input.dispatchMouseEvent 真实坐标事件与 DOM 事件序列/element.click（按组件兼容性选择）
 //   - 标题/声明/可见范围/封面/终检失败即抛错中止当前项；加文件后失败或断连会中止后续项防串稿
 //      （旧方案「可见范围匹配不到就 log 跳过」= 稿件可能意外公开，是最严重的隐患）
@@ -25,12 +26,6 @@ export interface UploadOptions {
   strictVerify?: boolean
   /** 截图目录 */
   screenshotDir?: string
-  /**
-   * 提前投稿（默认 false）：表单填完不等上传完成就点「立即投稿」，B站 进入
-   * 「等待视频上传完后自动提交」页并保持该标签页打开；批内下一个视频由 newPage()
-   * 新开独立标签页处理（一稿一页，不再在当前页导航，避免取消上一页的自动提交）。
-   */
-  earlySubmit?: boolean
   // 已移除从未接线的 declaration / closePageOnFinish（防误用：早投未落地关页会取消自动提交）。
   // 结束后是否关标签页统一由 RunOptions.closeTab 显式控制，默认 false。
 }
@@ -82,8 +77,6 @@ export const TIMEOUTS = {
   captcha: 600000,         // 风控验证码：等人工完成，最长 10 分钟
 }
 
-const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
-
 /** B 站标题最大长度（预先收敛，保证 setTitleStrict/终检比较的是同一个期望值） */
 export const BILI_TITLE_MAX = 80
 
@@ -125,7 +118,7 @@ export class BiliUploader {
   private d: Driver
   private readonly onLog: Logger
   private readonly opts: Required<Pick<UploadOptions, 'visibility' | 'strictVerify'>> & UploadOptions
-  /** earlySubmit 模式下为下一个视频新开干净标签页并返回其 Driver */
+  /** 为下一个视频新开干净标签页并返回其 Driver（上一页保持打开等待自动提交） */
   private readonly newPage?: () => Promise<Driver>
 
   constructor(driver: Driver, opts: UploadOptions, onLog: Logger, newPage?: () => Promise<Driver>) {
@@ -140,14 +133,12 @@ export class BiliUploader {
   }
 
   /**
-   * 批量投稿：**一个视频一个独立稿件**，在当前标签页内逐个串行处理：
-   *   干净投稿页上传 → 边传边填它自己的表单 → 等上传完成 → 点「立即投稿」 → 确认落地 → 下一个。
+   * 批量投稿：**一个视频一个独立稿件**，每个视频一个独立标签页：
+   *   干净投稿页上传 → 边传边填它自己的表单 → 不等上传完成立刻点「立即投稿」
+   *   → 确认等待自动提交/提交中信号 → 新开标签页处理下一个（上一页保持打开直到 B站 自动提交）。
    *
-   * 为什么不再「早投后立刻填下一个表单」（2026-12-30 修正）：
-   *   B站 在上传未完成时点「立即投稿」会把整个主区域锁成
-   *   「等待视频上传完后会自动提交，请勿关闭当前页面」的吉祥物等待页（卡片与「添加视频」消失），
-   *   此时无法填下一个表单；而「添加视频」本质是分P 入口，会把下一个视频塞进同一个稿件。
-   *   串行「传完再投、确认落地再回干净页」既保证每个视频独立成稿，也彻底避免关页/导航取消自动投稿。
+   * 2026-12-30 用户明确要求对齐旧版（12-30 之前的代码）：表单填完就点投稿，不等上传；
+   * 同时早投后整页会被锁成「等待视频上传完后会自动提交」，因此后续视频必须新开标签页。
    */
   async runBatch(tasks: UploadTask[]): Promise<BatchResult> {
     // 实例内按路径去重（无跨实例共享 static Set）：同一批传重复路径不会重复入队投稿
@@ -176,7 +167,7 @@ export class BiliUploader {
     }
 
     this.onLog('')
-    this.onLog(`===== 本次 ${batchTasks.length} 个视频 → 同一个页面，按顺序逐个投稿 =====`)
+    this.onLog(`===== 本次 ${batchTasks.length} 个视频 → 每个视频独立标签页，填完表立刻投稿 =====`)
 
     for (let i = 0; i < batchTasks.length; i++) {
       const task = batchTasks[i]
@@ -184,10 +175,10 @@ export class BiliUploader {
       this.onLog('')
       this.onLog(`----- 第 ${i + 1}/${batchTasks.length} 个视频: ${res.name} -----`)
 
-      // 提前投稿模式：上一个视频已进入「等待上传完后自动提交」页（保持打开，绝不导航/关闭），
+      // 上一个视频已进入「等待上传完后自动提交」页（保持打开，绝不导航/关闭），
       // 这里新开一个干净标签页处理下一个独立稿件
-      if (i > 0 && this.opts.earlySubmit) {
-        if (!this.newPage) throw new Error('提前投稿模式需要为每个视频新开独立标签页（未提供 newPage）')
+      if (i > 0) {
+        if (!this.newPage) throw new Error('每个视频需要独立标签页：未提供 newPage，无法继续投下一个')
         this.onLog('新开独立标签页投下一个稿件（上一页保持打开等待自动提交）')
         this.d = await this.newPage()
       }
@@ -258,13 +249,8 @@ export class BiliUploader {
       // 风控验证码会整页接管，先等人工过验证，否则后面全是超时误报
       await this.waitRiskCaptchaCleared('上传前')
 
-      if (index > 0 && !this.opts.earlySubmit) {
-        // 上一个视频已确认落地，导航回干净投稿页（driver.navigate 会自动处理 beforeunload 对话框）
-        this.onLog('上一个稿件已提交落地，回到干净投稿页准备下一个独立稿件（一稿一页）')
-        await this.d.navigate(UPLOAD_URL)
-        await this.d.ensureAgent()
-      }
-
+      // 每个视频都在干净标签页开跑（第 2 个起由 runBatch 用 newPage 新开），绝不导航上一页
+      void index
       // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
       await this.dismissDraftRecovery()
       // 开跑前页面必须是 0 卡片：只要有一张残留卡片，投出去就会多一个视频。
@@ -328,7 +314,7 @@ export class BiliUploader {
         await this.verifyBeforeSubmit(res.title, expectedCards)
       })
 
-      // Step 6: 投稿 —— 等本稿上传完成后再点「立即投稿」，确认落地后才轮到下一个视频
+      // Step 6: 投稿 —— 不等上传完成，表单填完立刻点「立即投稿」（B站 会在传完后自动提交）
       await this.step('投稿', res, async () => {
         await this.submitStrict()
       })
@@ -969,13 +955,7 @@ export class BiliUploader {
   }
 
   /**
-   * 等视频真正传完。
-   *
-   * 为什么必须先等：上传没完成时点「立即投稿」，B站 会进入
-   * 「等待视频上传完成后自动提交，请关闭当前页面 取消自动投稿」的等待态 ——
-   * 卡片区收起、按钮消失、页面布局全变，之后所有探针都会踩空
-   * （2026-12-05 13:26 真实投稿就是这么挂的：23% 就点了投稿，然后报「点击目标不可见」）。
-   * 而且这个状态下一旦离开页面，投稿会被**取消**，所以更不能提前导航/关窗口。
+   * 等视频真正传完（仅作兜底：上传未完成时「立即投稿」按钮 15s 内始终不可点，才退回等传完再投）。
    */
   private async waitUploadComplete(): Promise<void> {
     this.onLog('等待视频上传完成...')
@@ -999,41 +979,46 @@ export class BiliUploader {
   }
 
   /**
-   * 投稿：**先等本视频上传完成，再点「立即投稿」并确认落地**。
+   * 投稿：**表单填完就点「立即投稿」，不等上传完成**（对齐 12-30 修改前的旧版提交代码，
+   * 用户 2026-12-30 明确要求「不用等上传，投稿就行」）。
    *
-   * 2026-12-30 实证：上传未完成提前点投稿会进入整页锁死的
-   * 「等待视频上传完后会自动提交，请勿关闭当前页面」状态（表单/卡片/添加视频全部收起），
-   * 既无法继续下一个独立稿件，也存在关页取消自动投稿的风险。
-   * 传完再点时提交请求即刻落地，确认 `submitLanded` 后才安全回干净页投下一个。
+   * B站 会在视频传完后自动提交（页面出现「等待视频上传完后自动提交」）。
+   * 点了之后该标签页**绝不能关页 / 导航 / 换页**，否则自动投稿会被取消；
+   * 批内下一个视频由 runBatch 用 newPage() 新开独立标签页处理。
    *
-   * 确认信号（只认正向受理信号，绝不把按钮禁用/消失单独当成功，也不盲目点第二次）：
-   *   waitAuto   页面出现「等待视频上传完后会自动提交」（兜底，正常传完再投不经过它）
+   * 确认信号（只认正向受理信号，不把按钮禁用/消失单独当成功，也不盲目点第二次）：
+   *   waitAuto   页面出现「等待视频上传完后自动提交」= 投稿请求已被接受
    *   submitting 页面出现「投稿中 / 正在提交」
-   *   landed     已离开投稿页或出现明确成功提示
+   *   landed     页面出现「投稿成功 / 稿件投递成功」等成功提示
    */
   private async submitStrict(): Promise<void> {
     // 点投稿是被风控盯得最紧的一步，最容易弹验证码
     await this.waitRiskCaptchaCleared('投稿前')
-    if (this.opts.earlySubmit) {
-      this.onLog('提前投稿模式：不等上传完成，表单填完即点「立即投稿」（B站 会在上传完成后自动提交，请保持页面打开）...')
-    } else {
-      this.onLog('准备投稿（先等本视频上传完成再投，避免进入锁页的自动提交等待态）...')
-      await this.waitUploadComplete()
-    }
+    this.onLog('准备投稿（不等上传完成，表单填完就投）...')
 
     const findBtn = async () => {
       const r = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
       return r.ok && r.enabled ? r : null
     }
 
-    const btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
-    if (!btn) {
-      const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
-      throw new Error(
-        cur.ok
-          ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
-          : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
-      )
+    // 先试「现在就点」：15s 内找到可点的「立即投稿」就立刻点（早投，B站 传完后自动提交）
+    let btn = await this.d.waitFor(findBtn, { timeoutMs: 15000, intervalMs: 500 })
+    let early = false
+    if (btn) {
+      early = true
+      this.onLog('上传未完成也先点「立即投稿」→ B站 会等视频传完后自动提交')
+    } else {
+      this.onLog('上传未完成时「立即投稿」不可点 → 退回「等上传完成再投稿」')
+      await this.waitUploadComplete()
+      btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
+      if (!btn) {
+        const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
+        throw new Error(
+          cur.ok
+            ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
+            : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
+        )
+      }
     }
 
     await this.clickSubmit(btn)
@@ -1047,12 +1032,14 @@ export class BiliUploader {
     }
 
     this.onLog(`投稿请求已被接受（信号: ${confirmed.how}）`)
-    if (this.opts.earlySubmit) {
-      // 提前投稿：B站 已进入「等待视频上传完后自动提交」页，本页保持打开直到上传完成自动提交；
-      // 不在这里等落地（大文件可能几十分钟），批内下一个视频由 newPage() 新开标签页继续。
-      this.onLog('已进入等待自动提交状态（该标签页请勿关闭）；本视频投稿请求已受理')
+
+    if (early) {
+      // 旧版行为：点完投稿不等上传完成、不等落地；该标签页保持打开，B站 传完后自动提交
+      this.onLog('已点投稿：视频传完后 B站 会自动提交。请保持该标签页打开，不要关闭浏览器')
+      await this.d.sleep(800)
       return
     }
+
     await this.waitSubmissionLanded()
   }
 
