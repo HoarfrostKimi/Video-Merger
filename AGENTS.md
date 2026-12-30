@@ -159,6 +159,13 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
   - 未明确选中目标可见范围就中止，绝不按页面默认（可能公开）投出去。
   - 点击「立即投稿」后只认 `waitAuto`/`submitting`/`submitLanded`/成功文本等正信号，未拿到正信号**绝不盲点第二次**；出现二次确认弹窗交人工。
   - 卡片只做数量断言，程序绝不替用户删除卡片；文件已进入页面队列后失败则中止后续任务防串稿。
+- **CDP 投稿流程（用户明确锁定的旧版行为，已多次推翻改动，勿再改）**（详见 `src/main/biliUploader/uploader.ts`、`index.ts`、`browser.ts`，恢复提交 `2818f6c` / `3bd3a11`）：
+  - **填完即投、不等上传**：标题 / 创作声明 / 可见范围 / 封面 / 终检完成后立刻点「立即投稿」，拿到 `waitAuto` / `submitting` 即视为受理并返回；**严禁改回“先等上传完成再点投稿”**（用户会直接看到“没点投稿”）。
+  - **多视频同一页面顺序投，绝不新开标签页**：第 1 个走主上传区 `.bcc-upload-wrapper input`；第 2 个起在当前页点「添加视频」`setFileViaAddVideo`（真 file chooser）入队 → `findTaskCard(keyword)` 找卡片并 `clickRect` 点击卡片切换表单 → 填表 → 立刻点「立即投稿」。点完进入“等待视频上传完后会自动提交”状态后，同页的「添加视频」仍可用；**禁止每视频 newPage 或重新 openUploadPage**（用户明确反对“你不需要重开一个，同一个页面有添加视频”）。B 站该页面上“添加视频”是加视频任务、与“添加分P”并列，不是加同一稿件的分 P。
+  - **旧页回收的保守原则**：`decideOldUploadTab` — 处于 uploading/waiting/submitting/waitAuto 的页必须保留（关掉会取消自动提交）；landed 且无卡片才关；`cards > 0` 保留；读不到正文 / 不像干净上传首页一律保守保留。`INSPECT_TAB_EXPR` 用 `innerText || textContent`，正文为空返回 error 而非误判空闲。探针里所有 `document.body.innerText` 必须空安全。
+  - **重复点击红线**：`submitStrict` 未拿到正信号绝不盲点第二次；不重复提交已在排队/已提交的视频。
+  - **标签页卫生**：Chrome 非正常退出后重启会恢复上一轮空白「点击上传」上传首页；这些页在正文渲染出来后属于干净 idle 首页应关闭，只留正在投稿的页面。清理空闲页只能关“正文含点击上传/拖拽且无上传/等待痕迹”的页。
+  - **安装版与源码同步**：改完 `biliUploader` 后要 `npm run check:all` 并本地提交；安装版需在**上传全部落地后**再 `npm run update:local`（会关闭运行中的 App/浏览器，上传中途装会取消自动提交）。
 - **数据安全**：
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。

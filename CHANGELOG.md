@@ -35,6 +35,7 @@
 - 新增架构依赖方向门禁 check:boundaries（shared 纯函数禁 electron/node 内置模块、renderer 禁引 main/preload、扩展独立自包含禁裸包）并接入 npm test 与 check:all；引入 @testing-library/react 补 SettingsDrawer/MergeActionBar 真实挂载交互测试
 - 移除 GitHub Actions 云端 CI 与全部 --ci 专用检查、workflow schema 校验函数；日常改代码只在本地提交与跑 check:all，文档与 AGENTS 明确默认严禁 git push / 推 tag（仅用户明确要求时才上传）
 - electron-builder.yml 设 publish: null 永久禁用发布器；npm run dist 改走纯本地 scripts/build-dist.mjs（自动清除 CI 变量、禁签名探测、不联网上传）；npm run release 默认只在本地递增版本、归档 CHANGELOG、commit 与打本地 tag（显式 --push 才上传）
+- AGENTS.md 固化用户锁定的 CDP 投稿旧版流程（填完即投不等上传、同页添加视频顺序投、不新开标签页）
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。
