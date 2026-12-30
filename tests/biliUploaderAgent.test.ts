@@ -588,6 +588,58 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     }
   })
 
+  it('提前投稿模式：不等上传完成直接点投稿、不等落地；第 2 个视频新开独立标签页而不是导航（不打断上一页自动提交）', async () => {
+    const order: string[] = []
+    const mkDriver = (tag: string): any => ({
+      conn: { isClosed: false },
+      screenshot: async () => null,
+      sleep: async () => {},
+      ensureAgent: async () => {},
+      call: async (method: string) => {
+        if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
+        if (method === 'findSubmitButton') return { ok: true, enabled: true, c: { x: 1, y: 1 } }
+        return { ok: true }
+      },
+      waitFor: async (fn: any) => (await fn()) || null,
+      waitForOrThrow: async (fn: any) => fn(),
+      setFileToInput: async (files: string[]) => { order.push(`setVideo:${tag}:${files[0]}`) },
+      navigate: async (url: string) => { order.push(`navigate:${url}`) },
+    })
+    const driverA = mkDriver('A')
+    const driverB = mkDriver('B')
+    const u: any = new BiliUploader(
+      driverA,
+      { visibility: '仅自己可见', strictVerify: true, earlySubmit: true },
+      () => {},
+      async () => { order.push('newPage'); return driverB }
+    )
+    Object.assign(u, {
+      waitRiskCaptchaCleared: async () => {},
+      dismissDraftRecovery: async () => {},
+      assertCardCount: async () => {},
+      setTitleStrict: async () => {},
+      setDeclarationStrict: async () => {},
+      setVisibilityStrict: async () => {},
+      setCoverStrict: async () => ({ ratio43: null, ratio169: null }),
+      ensureFormFilled: async () => ({ ratio43: null, ratio169: null }),
+      verifyBeforeSubmit: async () => {},
+      waitUploadComplete: async () => { order.push('waitUpload') },
+      clickSubmit: async () => { order.push(`click:${u.d === driverA ? 'A' : 'B'}`) },
+      confirmSubmitted: async () => ({ how: 'waitAuto' }),
+      waitSubmissionLanded: async () => { order.push('landed') },
+    })
+    const r = await u.runBatch([{ path: 'D:/a.mp4' }, { path: 'D:/b.mp4' }])
+    expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
+    expect(r.succeeded).toBe(2)
+    expect(order).not.toContain('waitUpload')
+    expect(order).not.toContain('landed')
+    expect(order.some((x) => x.startsWith('navigate:'))).toBe(false)
+    // 第 1 个用原页 driverA；第 2 个先 newPage 再用 driverB 上传/点投稿
+    expect(order.filter((x) => x.startsWith('click:') || x === 'newPage' || x.startsWith('setVideo:'))).toEqual([
+      'setVideo:A:D:/a.mp4', 'click:A', 'newPage', 'setVideo:B:D:/b.mp4', 'click:B',
+    ])
+  })
+
   it('dismissDraftRecovery 多轮轮询遇到草稿弹窗时点击「不用了」并等弹窗消失', async () => {
     let probes = 0
     const clicked: any[] = []

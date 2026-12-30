@@ -25,6 +25,12 @@ export interface UploadOptions {
   strictVerify?: boolean
   /** 截图目录 */
   screenshotDir?: string
+  /**
+   * 提前投稿（默认 false）：表单填完不等上传完成就点「立即投稿」，B站 进入
+   * 「等待视频上传完后自动提交」页并保持该标签页打开；批内下一个视频由 newPage()
+   * 新开独立标签页处理（一稿一页，不再在当前页导航，避免取消上一页的自动提交）。
+   */
+  earlySubmit?: boolean
   // 已移除从未接线的 declaration / closePageOnFinish（防误用：早投未落地关页会取消自动提交）。
   // 结束后是否关标签页统一由 RunOptions.closeTab 显式控制，默认 false。
 }
@@ -119,10 +125,13 @@ export class BiliUploader {
   private d: Driver
   private readonly onLog: Logger
   private readonly opts: Required<Pick<UploadOptions, 'visibility' | 'strictVerify'>> & UploadOptions
+  /** earlySubmit 模式下为下一个视频新开干净标签页并返回其 Driver */
+  private readonly newPage?: () => Promise<Driver>
 
-  constructor(driver: Driver, opts: UploadOptions, onLog: Logger) {
+  constructor(driver: Driver, opts: UploadOptions, onLog: Logger, newPage?: () => Promise<Driver>) {
     this.d = driver
     this.onLog = onLog
+    this.newPage = newPage
     this.opts = {
       visibility: opts.visibility || '仅自己可见',
       strictVerify: opts.strictVerify !== false,
@@ -174,6 +183,14 @@ export class BiliUploader {
       const res = results[i]
       this.onLog('')
       this.onLog(`----- 第 ${i + 1}/${batchTasks.length} 个视频: ${res.name} -----`)
+
+      // 提前投稿模式：上一个视频已进入「等待上传完后自动提交」页（保持打开，绝不导航/关闭），
+      // 这里新开一个干净标签页处理下一个独立稿件
+      if (i > 0 && this.opts.earlySubmit) {
+        if (!this.newPage) throw new Error('提前投稿模式需要为每个视频新开独立标签页（未提供 newPage）')
+        this.onLog('新开独立标签页投下一个稿件（上一页保持打开等待自动提交）')
+        this.d = await this.newPage()
+      }
 
       try {
         await this.runSingleVideo(task, res, i)
@@ -241,7 +258,7 @@ export class BiliUploader {
       // 风控验证码会整页接管，先等人工过验证，否则后面全是超时误报
       await this.waitRiskCaptchaCleared('上传前')
 
-      if (index > 0) {
+      if (index > 0 && !this.opts.earlySubmit) {
         // 上一个视频已确认落地，导航回干净投稿页（driver.navigate 会自动处理 beforeunload 对话框）
         this.onLog('上一个稿件已提交落地，回到干净投稿页准备下一个独立稿件（一稿一页）')
         await this.d.navigate(UPLOAD_URL)
@@ -997,14 +1014,18 @@ export class BiliUploader {
   private async submitStrict(): Promise<void> {
     // 点投稿是被风控盯得最紧的一步，最容易弹验证码
     await this.waitRiskCaptchaCleared('投稿前')
-    this.onLog('准备投稿（先等本视频上传完成再投，避免进入锁页的自动提交等待态）...')
+    if (this.opts.earlySubmit) {
+      this.onLog('提前投稿模式：不等上传完成，表单填完即点「立即投稿」（B站 会在上传完成后自动提交，请保持页面打开）...')
+    } else {
+      this.onLog('准备投稿（先等本视频上传完成再投，避免进入锁页的自动提交等待态）...')
+      await this.waitUploadComplete()
+    }
 
     const findBtn = async () => {
       const r = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
       return r.ok && r.enabled ? r : null
     }
 
-    await this.waitUploadComplete()
     const btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
     if (!btn) {
       const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
@@ -1026,6 +1047,12 @@ export class BiliUploader {
     }
 
     this.onLog(`投稿请求已被接受（信号: ${confirmed.how}）`)
+    if (this.opts.earlySubmit) {
+      // 提前投稿：B站 已进入「等待视频上传完后自动提交」页，本页保持打开直到上传完成自动提交；
+      // 不在这里等落地（大文件可能几十分钟），批内下一个视频由 newPage() 新开标签页继续。
+      this.onLog('已进入等待自动提交状态（该标签页请勿关闭）；本视频投稿请求已受理')
+      return
+    }
     await this.waitSubmissionLanded()
   }
 

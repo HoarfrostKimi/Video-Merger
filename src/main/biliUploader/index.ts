@@ -148,6 +148,7 @@ export async function runBiliUpload(
   // openUploadPage 内部已对失败做连接/新标签回收；放在 try 内以便后续阶段统一取证与收尾
   let first: { conn: CdpConnection; sessionId: string; targetId: string } | null = null
   let driver: Driver | null = null
+  const extraConns: CdpConnection[] = []
 
   try {
     first = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
@@ -157,7 +158,16 @@ export async function runBiliUpload(
 
     await waitPageReady(driver, onLog)
 
-    const uploader = new BiliUploader(driver, opts, onLog)
+    // 提前投稿模式下，下一个视频新开独立标签页（旧页保持打开等待自动提交，绝不导航/关闭）
+    const newPage = async (): Promise<Driver> => {
+      const p = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
+      extraConns.push(p.conn)
+      const nd = new Driver(p.conn, p.sessionId, onLog)
+      await waitPageReady(nd, onLog)
+      return nd
+    }
+
+    const uploader = new BiliUploader(driver, opts, onLog, opts.earlySubmit ? newPage : undefined)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 
@@ -182,12 +192,12 @@ export async function runBiliUpload(
     }
     throw err
   } finally {
-    if (first) {
-      if (opts.closeTab) {
-        // 注意：早投排队场景下关页会取消自动提交，closeTab 默认 false 仅由显式调用方开启
-        try { await first.conn.send('Target.closeTarget', { targetId: first.targetId }) } catch { /* ignore */ }
-      }
-      first.conn.close()
+    if (first && opts.closeTab) {
+      // 注意：早投排队场景下关页会取消自动提交，closeTab 默认 false 仅由显式调用方开启
+      try { await first.conn.send('Target.closeTarget', { targetId: first.targetId }) } catch { /* ignore */ }
     }
+    if (first) { first.conn.close() }
+    // 只关闭 CDP 连接，不关标签页（提前投稿的等待自动提交页必须保持打开）
+    for (const c of extraConns) { try { c.close() } catch { /* ignore */ } }
   }
 }

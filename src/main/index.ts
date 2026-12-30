@@ -1199,6 +1199,7 @@ async function runCdpUploadInner(filePaths: string[]): Promise<{ ok: boolean; re
       debugPort: opts.debugPort,
       appUserDataRoot: app.getPath('userData'),
       screenshotDir: join(app.getPath('userData'), 'bili-cdp-logs'),
+      earlySubmit: true,
     }, logToRenderer)
     const errorSummary = result.ok
       ? undefined
