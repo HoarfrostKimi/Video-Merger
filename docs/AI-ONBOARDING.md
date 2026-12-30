@@ -18,7 +18,8 @@
 | **Preload 桥** | `src/preload/index.ts` | `contextIsolation: true` 下只通过 `contextBridge` 暴露一个受控对象 `window.api`，内部走 `ipcRenderer.invoke` 并自动解包 `{ success, data, message }`。类型声明在 `src/renderer/src/env.d.ts` |
 | **渲染层（React）** | `src/renderer/src/` | 桌面 UI。主页面 `src/renderer/src/pages/Home.tsx`（持有大量状态、轮询与合并后动作）；设置抽屉 `src/renderer/src/pages/SettingsDrawer.tsx`；表格与各弹窗在 `src/renderer/src/components/` |
 | **Chrome 扩展（MV3）** | `bilibili-extension/` | **独立 npm 包（有自己的 `package.json` 和 `node_modules`）**，源码在 `bilibili-extension/src/content/`，用 esbuild 打包成单文件 `bilibili-extension/dist/content.js`（**该产物被 git 跟踪**）。不随安装包分发，用户手动在 `chrome://extensions` 加载目录 |
-| **本地 HTTP 服务 ×2** | `src/main/controlServer.ts`、`src/main/fileServer.ts` | ① 手机控制服务（默认端口 9820，`controlEnabled` 开启时监听 `0.0.0.0`）；② 文件服务（随机回环端口 `127.0.0.1`，仅供扩展下载待投稿视频与回报完成信号） |
+| **手机控制 HTTP 服务 ×2** | `src/main/controlServer.ts`、`src/main/fileServer.ts` | ① 手机控制服务（默认端口 9820，`controlEnabled` 开启时监听 `0.0.0.0`）；② 文件服务（随机回环端口 `127.0.0.1`，仅供扩展下载待投稿视频与回报完成信号） |
+| **内置录播监控** | `recording-console/` + `src/main/recordingService.ts` + `src/renderer/src/components/RecordingConsoleView.tsx` | 主进程用独立 Node 子进程托管录播控制台（只监听 `127.0.0.1` 随机端口），左侧「录播」通过 `?embed=1` 加载；录制引擎仍是外部 biliLive-tools（18010），本服务退出不结束它 |
 
 ### 1.2 两种投稿引擎对比（最容易改错的地方）
 
@@ -62,6 +63,13 @@
 
 ---
 
+### 数据流 D：内置录播监控（左侧「录播」）
+
+1. `src/main/index.ts` 应用就绪后调用 `startRecordingConsole()`；`src/main/recordingService.ts` 把录制/输出目录从合并 App 配置写入 `userData/recording-console/config.json`，用带 `ELECTRON_RUN_AS_NODE=1` 的 Electron 可执行文件 fork `recording-console/server.js`，只监听 `127.0.0.1` 随机端口。
+2. 子进程 stdout 输出 `__RECORDING_CONSOLE_READY__ {"port":...}`，主进程解析并校验为 `http://127.0.0.1:<port>/?embed=1` 后通过 `recording:getStatus` 返回渲染层；`RecordingConsoleView.tsx` 用 iframe 加载并每 5 秒探测状态与 biliLive-tools 18010。
+3. 内嵌模式隐藏原控制台侧栏和「合并」页，合并反代关闭；`recording-console/src/blt.js` 继续通过 18010 控制 biliLive-tools，`library.js`/`media.js` 负责场次归并和 HLS/转封装。
+4. 失败时渲染层显示「重启录播监控」调用 `recording:retry`；关闭 App 只停子进程，biliLive-tools 录制继续。打包由 `electron-builder.yml` 的 `recording-console/**` + `asarUnpack` 带入，`verify:pack` 校验入口和静态资源。
+
 ## 3. 「我想改 X」去哪里改 + 跑哪组测试（速查表）
 
 > 表内测试文件都可直接通过 `npm run test:unit -- <测试文件路径>` 单独快速跑；全部改完仍要跑 `npm run check:all`。
@@ -91,6 +99,7 @@
 | 扩展注入面板 UI / 样式 | `bilibili-extension/src/content/ui/panel.js`、`bilibili-extension/content.css` | 改完执行 `npm run build:extension` 并检查面板版本标记 `BUILD_TAG`（顺手递增如 `v9`） | `panel.js` 同时是扩展版本标记唯一可见处，改了扩展代码建议同步升 `BUILD_TAG` 方便确认浏览器已重载 |
 | 扩展存储、错误报告脱敏 | `bilibili-extension/src/content/core/storage.js`、`bilibili-extension/src/content/core/errorReport.js` | `tests/extensionModules.test.ts` | 配置与报告存 `chrome.storage.local`，URL 记录去 query 防泄露 token |
 | 扩展权限与入口清单 | `bilibili-extension/manifest.json` | `tests/extensionModules.test.ts`（内含权限最小化断言） | 不加回 `activeTab`；`host_permissions` 只保留 `http://127.0.0.1/*` |
+| 内置录播页、托管子进程、内嵌模式 | `src/main/recordingService.ts`、`src/renderer/src/components/RecordingConsoleView.tsx`、`recording-console/server.js`、`recording-console/public/app.js` | `tests/recordingService.test.ts`、`npm run test:recording` | 只监听回环随机端口；内嵌隐藏合并页；退出不结束 biliLive-tools |
 | 安装包包含哪些文件、打包脚本 | `electron-builder.yml`、打包脚本 `scripts/install-local.mjs` | `npm run check:all -- --pack`（会连跑 NSIS 打包与 `verify:pack`） | `electron-builder.yml` 是正向白名单，别改回全收；图标走 `resources/` 不能删白名单 |
 | 质量门禁、测试入口（纯本地门禁，无云端 CI） | `scripts/check-all.mjs`、`scripts/check-docs.mjs`、`scripts/check-boundaries.mjs`、`vitest.config.ts`、`scripts/run-vitest.mjs` | `tests/aiTooling.test.ts` + `npm run check:all` | 不要往单测里写嵌套调用全套 Vitest 的代码（会无限递归）；所有门禁本地完成，不依赖也不主动 `git push` |
 

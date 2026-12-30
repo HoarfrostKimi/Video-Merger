@@ -14,7 +14,7 @@
 
 1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
-3. **一条命令全自检**：`npm run check:all`（约 20 秒跑完扩展 dist、文档/CODEMAP、架构依赖边界、双 strict tsc、全量 Vitest、生产构建 7 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、双 strict tsc、全量 Vitest、内置录播回归、生产构建 8 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
    - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
@@ -64,7 +64,9 @@
 ## 1. 项目是什么
 
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
-把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎）。
+把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎），以及内置「录播」页（直播录制控制、监控室、录像回放、快捷添加直播间）。
+
+录播页由主进程托管的 `recording-console/` 子进程提供，只监听 `127.0.0.1` 随机端口。真实录制引擎仍是外部 biliLive-tools（本机 18010）：视频合并 App 退出不结束它，已开始的录制继续；内嵌页隐藏原控制台的独立侧栏和「合并」页，只保留直播/视频/设置。
 
 配套一个 Chrome MV3 扩展 `bilibili-extension/`（用户在浏览器里以「加载已解压扩展」方式加载该目录，**扩展目录刻意不打进安装包**）。
 
@@ -110,7 +112,12 @@ bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 ├── manifest.json / content.css / popup.html / popup.js
 └── esbuild.config.mjs           # 导出 buildOptions（与一致性检查脚本共用同一份配置）
 
-tests/                           # Vitest 测试（35 个测试文件，直接测真实模块与实例行为）
+tests/                           # Vitest 测试（直接测真实模块与实例行为）
+recording-console/               # 内置录播监控模块（原 lan-dashboard，零 npm 依赖，由主进程用独立 Node 子进程托管）
+├── server.js                    # 录播 HTTP 服务：房间控制、录像库、HLS/转封装、内嵌模式
+├── src/                         # blt.js(18010 客户端)、library.js(扫描归并)、media.js(转封装/HLS)、config.js 等
+├── public/                      # 录播前端（原生 HTML/CSS/JS + hls.js；?embed=1 走内嵌布局）
+└── test/                        # node:test 回归测试（npm run test:recording）
 scripts/check-extension-dist.mjs # 校验扩展 dist/content.js 与源码一致（接在 npm test 里）
 electron-builder.yml             # 唯一的 electron-builder 配置（NSIS 打包；旧的 .pack.yml 已删除）
 build.bat / build.sh             # 一键打包脚本（动态读 package.json version；build.bat 为 UTF-8 BOM）
@@ -125,12 +132,13 @@ npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
 npm run check:docs     # 纯本地文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针 + 路径有效性，不碰 git 远端）
 npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
-npm run check:all      # AI 一站式 7 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
+npm run check:all      # AI 一站式 8 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
 npm run ai:context     # 给外部任意 AI 生成自包含交接包（默认核心全文，--lite 速览，--out 指定输出路径）
 npm run mcp:server     # 启动本项目的 MCP 维护服务器（stdio，供 AI 客户端接入只读探针/定向测试等工具）
 npm run test:unit      # 只跑 Vitest（vitest run）
+npm run test:recording # 只跑内置录播控制台 node:test 回归测试
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
 npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
@@ -191,6 +199,11 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
   - **重复点击红线**：`submitStrict` 未拿到正信号绝不盲点第二次；不重复提交已在排队/已提交的视频。
   - **标签页卫生**：Chrome 非正常退出后重启会恢复上一轮空白「点击上传」上传首页；这些页在正文渲染出来后属于干净 idle 首页应关闭，只留正在投稿的页面。清理空闲页只能关“正文含点击上传/拖拽且无上传/等待痕迹”的页。
   - **安装版与源码同步**：改完 `biliUploader` 后要 `npm run check:all` 并本地提交；安装版需在**上传全部落地后**再 `npm run update:local`（会关闭运行中的 App/浏览器，上传中途装会取消自动提交）。
+- **录播监控模块（`recording-console/`，改这块先看 `src/main/recordingService.ts` 与 `recording-console/README.md`）**：
+  - 录制引擎仍是外部 biliLive-tools；主进程只托管控制台子进程，退出时只停子进程，绝不结束 biliLive-tools。
+  - 子进程只监听 `127.0.0.1` 随机端口；运行配置、房间头像缓存、MP4/HLS/封面缓存全部写 `userData/recording-console/`，不写安装目录，不携带原独立目录的 `cache/logs/config`。
+  - 内嵌页必须保持 `?embed=1` 隐藏第二套侧栏与「合并」页，合并反代固定关闭；不要恢复 8080/8081 固定端口抢占。
+  - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**` 白名单 + asarUnpack，`verify:pack` 必须继续校验服务入口和静态页存在。
 - **数据安全**：
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。

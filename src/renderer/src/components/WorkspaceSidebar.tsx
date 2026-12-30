@@ -5,12 +5,15 @@ import {
   BulbOutlined,
   ClearOutlined,
   CloudUploadOutlined,
-  SettingOutlined
+  SettingOutlined,
+  VideoCameraOutlined
 } from '@ant-design/icons'
 import appIcon from '../../../../resources/icon.png'
 
 interface WorkspaceSidebarProps {
   darkMode: boolean
+  activeView: 'merge' | 'recording'
+  onSelectView: (view: 'merge' | 'recording') => void
   onToggleDarkMode: (value: boolean) => void
   ffmpegReady: boolean | null
   onRefreshFfmpeg: () => void
@@ -23,6 +26,8 @@ interface WorkspaceSidebarProps {
 
 const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(({
   darkMode,
+  activeView,
+  onSelectView,
   onToggleDarkMode,
   ffmpegReady,
   onRefreshFfmpeg,
@@ -46,9 +51,23 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(({
       </div>
 
       <nav className="vm-nav" aria-label="主导航">
-        <button type="button" className="vm-nav-item is-active" aria-current="page">
+        <button
+          type="button"
+          className={`vm-nav-item ${activeView === 'merge' ? 'is-active' : ''}`}
+          aria-current={activeView === 'merge' ? 'page' : undefined}
+          onClick={() => onSelectView('merge')}
+        >
           <AppstoreOutlined />
           <span className="vm-nav-label">工作台</span>
+        </button>
+        <button
+          type="button"
+          className={`vm-nav-item ${activeView === 'recording' ? 'is-active' : ''}`}
+          aria-current={activeView === 'recording' ? 'page' : undefined}
+          onClick={() => onSelectView('recording')}
+        >
+          <VideoCameraOutlined />
+          <span className="vm-nav-label">录播</span>
         </button>
         <button type="button" className="vm-nav-item" onClick={onOpenUpload}>
           <CloudUploadOutlined />

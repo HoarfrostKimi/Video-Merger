@@ -11,6 +11,11 @@ files:
   - 'out/preload/**'
   - 'out/renderer/**'
   - 'resources/**'
+  - 'recording-console/**'
+  - '!recording-console/test/**'
+  - '!recording-console/README.md'
+  - '!recording-console/config.example.json'
+  - '!recording-console/package.json'
   - 'package.json'
   # 双保险：即便未来白名单放宽，私钥/证书包也绝不进包
   - '!**/*.pem'
@@ -18,6 +23,7 @@ files:
   - '!**/*.key'
 asarUnpack:
   - resources/**
+  - recording-console/**
   - node_modules/@ffmpeg-installer/**
 win:
   executableName: video-merger

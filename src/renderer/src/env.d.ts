@@ -18,6 +18,14 @@ interface DiagnosticReport {
   summary: DiagnosticSummary
 }
 
+interface RecordingConsoleStatus {
+  state: 'starting' | 'ready' | 'error'
+  url: string
+  port: number
+  bltOnline: boolean
+  message: string
+}
+
 interface Window {
   api: {
     // 配置
@@ -39,6 +47,8 @@ interface Window {
     checkFfmpeg: () => Promise<{ ok: boolean }>
     getBiliStatus: () => Promise<{ running: boolean; message: string; startedAt: number }>
     getBuildInfo: () => Promise<{ version: string; commit: string; branch: string; builtAt: string; appVersion: string; electron: string; chrome: string; node: string; packaged: boolean }>
+    getRecordingConsoleStatus: () => Promise<RecordingConsoleStatus>
+    retryRecordingConsole: () => Promise<RecordingConsoleStatus>
     exportDiagnostics: () => Promise<{ canceled: boolean; filePath?: string; screenshots?: number }>
     // 每日故障报告 / 首页健康通知
     getDiagnosticSummary: () => Promise<DiagnosticSummary>

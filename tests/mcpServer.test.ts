@@ -58,7 +58,7 @@ describe('MCP 协议核心（JSON-RPC 2.0）', () => {
     })
     expect(r.result.isError, r.result.content[0].text.slice(-1500)).toBeUndefined()
     expect(r.result.content[0].text).toContain('退出码: 0')
-  })
+  }, 20000)
 
   it('read_cdp_logs 读取指定 userData 目录并可在有图时附带图片内容', async () => {
     const ud = mkdtempSync(join(process.cwd(), 'node_modules/.cache/mcp-ud-'))

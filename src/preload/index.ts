@@ -53,6 +53,8 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   checkFfmpeg: () => invokeApi('app:checkFfmpeg'),
   getBiliStatus: () => invokeApi('bili:getStatus'),
   getBuildInfo: () => invokeApi('app:getBuildInfo'),
+  getRecordingConsoleStatus: () => invokeApi('recording:getStatus'),
+  retryRecordingConsole: () => invokeApi('recording:retry'),
   exportDiagnostics: () => invokeApi('app:exportDiagnostics'),
 
   // 每日故障报告 / 首页健康通知

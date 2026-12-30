@@ -41,6 +41,12 @@ function main() {
   const unpackedRequired = [
     'resources/icon.png',
     'resources/tray.png',
+    'recording-console/server.js',
+    'recording-console/src/config.js',
+    'recording-console/src/media.js',
+    'recording-console/public/index.html',
+    'recording-console/public/app.js',
+    'recording-console/public/vendor/hls.min.js',
     'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe',
   ]
   const missingUnpacked = unpackedRequired.filter((rel) => !existsSync(join(unpackedRoot, rel)))

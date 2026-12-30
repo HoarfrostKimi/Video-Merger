@@ -24,6 +24,7 @@ import MergeActionBar from '../components/MergeActionBar'
 import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
 import HealthBanner from '../components/HealthBanner'
+import RecordingConsoleView from '../components/RecordingConsoleView'
 import { formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
 import { normalizeInputFolders } from '../../../shared/inputFolders'
@@ -102,6 +103,13 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const [autoMergeTime, setAutoMergeTime] = useState('03:00')
   const [autoMergeUpload, setAutoMergeUpload] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [workspaceView, setWorkspaceView] = useState<'merge' | 'recording'>('merge')
+  const [recordingVisited, setRecordingVisited] = useState(false)
+  const handleSelectWorkspaceView = useCallback((view: 'merge' | 'recording') => {
+    setWorkspaceView(view)
+    // 首次进入才挂载录播 iframe；之后切回工作台只隐藏不卸载，播放器和房间列表不重建。
+    if (view === 'recording') setRecordingVisited(true)
+  }, [])
   const [mergedFiles, setMergedFiles] = useState<Array<{ index: number; name: string; path: string; mtime: number; size?: number }>>([])
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [cleanupOpen, setCleanupOpen] = useState(false)
@@ -794,6 +802,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
       <WorkspaceSidebar
         darkMode={darkMode}
+        activeView={workspaceView}
+        onSelectView={handleSelectWorkspaceView}
         onToggleDarkMode={onToggleDarkMode}
         ffmpegReady={ffmpegReady}
         onRefreshFfmpeg={() => { void refreshFfmpegStatus() }}
@@ -804,7 +814,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      <main className="vm-main">
+      <main className="vm-main" style={{ display: workspaceView === 'merge' ? undefined : 'none' }}>
         <header className="vm-topbar">
           <div>
             <p className="vm-topbar-eyebrow">Local Workspace · Aurora Glass</p>
@@ -988,6 +998,15 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           onOpenCleanup={handleOpenCleanup}
         />
       </main>
+
+      {recordingVisited && (
+        <div
+          className="vm-recording-stage"
+          style={{ display: workspaceView === 'recording' ? undefined : 'none' }}
+        >
+          <RecordingConsoleView />
+        </div>
+      )}
 
       <SettingsDrawer
         visible={showSettings}

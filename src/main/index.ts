@@ -51,6 +51,12 @@ import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
+import {
+  startRecordingConsole,
+  restartRecordingConsole,
+  getRecordingConsoleStatus,
+  stopRecordingConsole
+} from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
@@ -1381,6 +1387,32 @@ ipcMain.handle('bili:getStatus', () => {
   }
 })
 
+function getRecordingRuntimePaths(): { appPath: string; resourcesPath: string; packaged: boolean; userDataDir: string } {
+  return {
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    packaged: app.isPackaged,
+    userDataDir: app.getPath('userData'),
+  }
+}
+
+ipcMain.handle('recording:getStatus', async () => {
+  try {
+    return { success: true, data: await getRecordingConsoleStatus() }
+  } catch (e: any) {
+    return { success: false, message: e?.message || '读取录播监控状态失败' }
+  }
+})
+
+ipcMain.handle('recording:retry', async () => {
+  try {
+    const data = await restartRecordingConsole(getRecordingRuntimePaths(), loadConfig())
+    return { success: true, data }
+  } catch (e: any) {
+    return { success: false, message: e?.message || '重启录播监控失败' }
+  }
+})
+
 // 设置用户数据目录（开发模式用项目内目录，打包后用系统默认目录）
 if (is.dev) {
   app.setPath('userData', join(__dirname, '../../user-data'))
@@ -1493,6 +1525,10 @@ app.whenReady().then(() => {
 
   // 启动手机控制服务器
   const config = loadConfig()
+  // 托管内置录播控制台（独立进程；biliLive-tools 录制引擎不由这里启停）
+  void startRecordingConsole(getRecordingRuntimePaths(), config).catch((e) => {
+    console.error('[App] 录播监控启动失败:', e)
+  })
   // 根据配置设置原生主题（窗口标题栏颜色跟随深色模式）
   nativeTheme.themeSource = config.darkMode ? 'dark' : 'light'
   setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
@@ -1592,6 +1628,7 @@ app.on('before-quit', () => {
   // 退出前终止仍在跑的 ffmpeg 子进程，避免残留进程继续写临时文件
   try { cancelAllMerges() } catch { /* ignore */ }
   stopControlServer()
+  void stopRecordingConsole()
   destroyTray()
   // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O
   stopConfigWatcher()

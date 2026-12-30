@@ -1,0 +1,37 @@
+{
+  "port": 8080,
+  "host": "0.0.0.0",
+  "auth": {
+    "token": ""
+  },
+  "blt": {
+    "base": "http://127.0.0.1:18010",
+    "timeoutMs": 20000
+  },
+  "recordRoots": [
+    "D:\\抖音",
+    "D:\\Bilibili"
+  ],
+  "mergedDir": "D:\\抖音\\合并完成视频",
+  "merger": {
+    "base": "http://127.0.0.1:9820"
+  },
+  "mergerProxy": {
+    "enabled": true,
+    "port": 8081
+  },
+  "scanIntervalMs": 20000,
+  "historyIntervalMs": 120000,
+  "hls": {
+    "idleTimeoutMs": 90000,
+    "listSize": 12,
+    "segmentSeconds": 3,
+    "copyOnly": true,
+    "transcodeFallback": false,
+    "maxSessions": 4
+  },
+  "cache": {
+    "mp4MaxBytes": 21474836480
+  },
+  "remuxConcurrency": 2
+}

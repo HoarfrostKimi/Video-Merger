@@ -1,0 +1,19 @@
+{
+  "name": "录播控制台",
+  "short_name": "录播台",
+  "description": "biliLive-tools 录播手机端控制台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f2f2f7",
+  "theme_color": "#f2f2f7",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "直播间", "url": "/#rooms" },
+    { "name": "视频库", "url": "/#videos" }
+  ]
+}
