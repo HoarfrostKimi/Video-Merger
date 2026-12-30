@@ -764,6 +764,24 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
     setShowUploadModal(true)
   }, [loadMergedFiles])
 
+  const folderToolbar = (
+    <FolderToolbar
+      inputFolders={inputFolders}
+      outputFolder={outputFolder}
+      scanning={scanning}
+      hiddenFolderCount={hiddenFolders.length}
+      showHidden={showHidden}
+      onSelectInput={(index) => { void handleSelectInputFolderAt(index) }}
+      onAddInput={handleAddInputFolder}
+      onRemoveInput={(index) => { void handleRemoveInputFolder(index) }}
+      onSelectOutput={handleSelectOutputFolder}
+      onScan={handleScan}
+      onOpenInput={(path) => { void handleOpenInputPath(path) }}
+      onOpenOutput={handleOpenOutputDirectory}
+      onToggleHidden={handleToggleHidden}
+    />
+  )
+
   return (
     <div className="vm-app">
       <div className="vm-ambient" aria-hidden="true">
@@ -891,25 +909,10 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
 
         <div className="vm-workspace-grid">
           <div className="vm-col-main">
-            <FolderToolbar
-              inputFolders={inputFolders}
-              outputFolder={outputFolder}
-              scanning={scanning}
-              hiddenFolderCount={hiddenFolders.length}
-              showHidden={showHidden}
-              onSelectInput={(index) => { void handleSelectInputFolderAt(index) }}
-              onAddInput={handleAddInputFolder}
-              onRemoveInput={(index) => { void handleRemoveInputFolder(index) }}
-              onSelectOutput={handleSelectOutputFolder}
-              onScan={handleScan}
-              onOpenInput={(path) => { void handleOpenInputPath(path) }}
-              onOpenOutput={handleOpenOutputDirectory}
-              onToggleHidden={handleToggleHidden}
-            />
-
             {folders.length > 0 ? (
               <MergeTable
                 folders={folders}
+                headerActions={folderToolbar}
                 selectedRowKeys={selectedRowKeys}
                 selectedFolderKey={selectedFolder?.key || null}
                 onSelectAll={handleSelectAllKeys}
@@ -925,6 +928,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
             ) : (
               !scanning && !processing && (
                 <section className="vm-glass-card vm-empty-card">
+                  <div className="vm-empty-scope">{folderToolbar}</div>
                   <div className="vm-empty-icon"><ScanOutlined /></div>
                   <h2 className="vm-empty-title">
                     {inputFolder

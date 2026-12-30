@@ -18,6 +18,7 @@ interface MergeTableProps {
   onRowClick: (record: FolderGroup) => void
   onSelectionChange: (keys: React.Key[]) => void
   genMergeFileName: (folder: FolderGroup) => string
+  headerActions?: React.ReactNode
 }
 
 export const filterMergeFolders = filterByTitleOrDate
@@ -46,7 +47,8 @@ const MergeTable: React.FC<MergeTableProps> = React.memo(({
   onToggleHidden,
   onRowClick,
   onSelectionChange,
-  genMergeFileName
+  genMergeFileName,
+  headerActions
 }) => {
   const [searchText, setSearchText] = useState('')
   const [sortBy, setSortBy] = useState<string>(() => {
@@ -145,6 +147,7 @@ const MergeTable: React.FC<MergeTableProps> = React.memo(({
             <span className="vm-pill-badge">发现 {folders.length} 组 · {totalSegments} 个片段</span>
           </div>
         </div>
+        {headerActions ? <div className="vm-card-actions vm-table-head-actions">{headerActions}</div> : null}
       </div>
 
       <div className="vm-table-toolbar">

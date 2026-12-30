@@ -1,6 +1,8 @@
 import React from 'react'
+import { Popover } from 'antd'
 import {
   CloseOutlined,
+  DownOutlined,
   FolderOpenOutlined,
   FolderOutlined,
   PlusOutlined,
@@ -39,37 +41,34 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
   onOpenOutput,
   onToggleHidden
 }) => {
-  return (
-    <section className="vm-glass-card vm-folders-card">
-      <div className="vm-card-head">
+  const triggerTitle = [
+    ...inputFolders.map((p, i) => `输入 ${i + 1}: ${p}`),
+    outputFolder ? `输出: ${outputFolder}` : ''
+  ].filter(Boolean).join('\n')
+
+  const panel = (
+    <div className="vm-path-panel">
+      <div className="vm-path-panel-head">
         <div>
-          <p className="vm-card-eyebrow">Source & Destination</p>
-          <h2 className="vm-card-title">路径与输出</h2>
+          <p className="vm-card-eyebrow">Scan Scope</p>
+          <div className="vm-path-panel-title-row">
+            <h3 className="vm-path-panel-title">扫描范围</h3>
+            <span className="vm-pill-badge">
+              {inputFolders.length > 0 ? `${inputFolders.length} 个输入目录` : '尚未设置'}
+            </span>
+          </div>
         </div>
-        <div className="vm-card-actions">
-          {hiddenFolderCount > 0 && onToggleHidden && (
-            <button type="button" className="vm-ghost-btn" onClick={onToggleHidden}>
-              {showHidden ? '收起' : '查看'}已排除（{hiddenFolderCount}）
-            </button>
-          )}
-          <button type="button" className="vm-ghost-btn" onClick={onAddInput}>
-            <PlusOutlined /> 添加目录
-          </button>
-          <button type="button" className="vm-primary-pill" onClick={onScan} disabled={scanning}>
-            {scanning ? <SyncOutlined spin /> : <ScanOutlined />}
-            {scanning ? '扫描中…' : '扫描视频'}
-          </button>
-        </div>
+        <button type="button" className="vm-mini-btn vm-panel-add" onClick={onAddInput}>
+          <PlusOutlined /> 添加目录
+        </button>
+      </div>
+
+      <div className="vm-path-panel-label">
+        <span>输入目录 · 录制文件</span>
+        {inputFolders.length > 1 && <span className="vm-path-panel-note">同时扫描全部目录</span>}
       </div>
 
       <div className="vm-input-list">
-        <div className="vm-input-list-head">
-          <span>输入目录 · 录制文件</span>
-          <span className="vm-pill-badge">
-            {inputFolders.length > 0 ? `同时扫描 ${inputFolders.length} 个文件夹` : '尚未添加目录'}
-          </span>
-        </div>
-
         {inputFolders.length === 0 ? (
           <div className="vm-path-tile is-empty">
             <span className="vm-path-icon is-input"><FolderOpenOutlined /></span>
@@ -119,11 +118,14 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
         )}
       </div>
 
+      <div className="vm-path-panel-divider" />
+
+      <div className="vm-path-panel-label"><span>输出目录 · 合并产物</span></div>
       <div className="vm-path-grid">
         <div className="vm-path-tile">
           <span className="vm-path-icon is-output"><FolderOutlined /></span>
           <div className="vm-path-body">
-            <span className="vm-path-label">输出目录 · 合并产物</span>
+            <span className="vm-path-label">合并完成的视频保存在这里</span>
             <span className={`vm-path-value ${!outputFolder ? 'is-empty' : ''}`} title={outputFolder || undefined}>
               {outputFolder || '尚未选择输出目录'}
             </span>
@@ -140,7 +142,37 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
           </div>
         </div>
       </div>
-    </section>
+
+      <div className="vm-path-panel-foot">
+        <span className="vm-path-panel-hint">路径不常改，设好一次即可；平时直接点「扫描视频」。</span>
+        {hiddenFolderCount > 0 && onToggleHidden && (
+          <button type="button" className="vm-path-panel-link" onClick={onToggleHidden}>
+            {showHidden ? '收起已排除' : `查看已排除（${hiddenFolderCount}）`}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="vm-scope-actions">
+      <Popover
+        content={panel}
+        trigger="click"
+        placement="bottomRight"
+        overlayClassName="vm-path-popover"
+      >
+        <button type="button" className="vm-scope-trigger" title={triggerTitle || undefined}>
+          <FolderOpenOutlined />
+          <span>{inputFolders.length > 0 ? `${inputFolders.length} 个目录` : '选择目录'}</span>
+          <DownOutlined className="vm-scope-caret" />
+        </button>
+      </Popover>
+      <button type="button" className="vm-primary-pill vm-scope-scan" onClick={onScan} disabled={scanning}>
+        {scanning ? <SyncOutlined spin /> : <ScanOutlined />}
+        {scanning ? '扫描中…' : '扫描视频'}
+      </button>
+    </div>
   )
 })
 

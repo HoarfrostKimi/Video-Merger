@@ -1528,6 +1528,217 @@ button {
   background: rgba(255, 255, 255, 0.14);
 }
 
+/* 扫描范围：平时收成待合并场次卡头部的轻量胶囊，点击才展开路径面板 */
+.vm-scope-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vm-scope-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--vm-hairline);
+  border-radius: 999px;
+  background: var(--vm-glass-soft);
+  color: var(--vm-text-2);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.vm-scope-trigger:hover {
+  border-color: var(--vm-glass-border);
+  background: var(--vm-glass-strong);
+  color: var(--vm-text);
+  transform: translateY(-1px);
+}
+
+.vm-scope-trigger > .anticon {
+  font-size: 13px;
+  color: var(--vm-accent);
+}
+
+.vm-scope-trigger .vm-scope-caret {
+  font-size: 9px;
+  color: var(--vm-text-3);
+  transition: transform 0.2s ease;
+}
+
+.vm-scope-trigger:hover .vm-scope-caret {
+  transform: translateY(1px);
+}
+
+.vm-scope-scan {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+}
+
+.vm-table-card .vm-card-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.vm-table-head-actions {
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.vm-path-popover {
+  z-index: 1200;
+  opacity: 1 !important;
+}
+
+.vm-path-popover .ant-popover-content {
+  opacity: 1 !important;
+}
+
+.vm-path-popover .ant-popover-inner {
+  padding: 0 !important;
+  overflow: hidden;
+  border: 1px solid var(--vm-glass-border) !important;
+  border-radius: 22px !important;
+  background: var(--vm-glass-strong) !important;
+  box-shadow: 0 28px 70px -24px rgba(15, 23, 42, 0.36), inset 0 1px 0 var(--vm-glass-inner) !important;
+  backdrop-filter: blur(34px) saturate(185%);
+  -webkit-backdrop-filter: blur(34px) saturate(185%);
+}
+
+[data-theme='dark'] .vm-path-popover .ant-popover-inner {
+  background: rgba(22, 28, 48, 0.92) !important;
+  box-shadow: 0 30px 76px -24px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+.vm-path-popover .ant-popover-arrow {
+  display: none !important;
+}
+
+.vm-path-panel {
+  width: min(440px, calc(100vw - 36px));
+  max-height: min(560px, calc(100vh - 110px));
+  padding: 16px 16px 13px;
+  overflow-y: auto;
+}
+
+.vm-path-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.vm-path-panel-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vm-path-panel-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--vm-text);
+}
+
+.vm-panel-add {
+  height: 30px;
+  padding: 0 11px;
+  background: var(--vm-glass-strong);
+  color: var(--vm-text);
+}
+
+.vm-path-panel-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--vm-text-3);
+}
+
+.vm-path-panel-note {
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--vm-accent);
+}
+
+.vm-path-panel-divider {
+  height: 1px;
+  margin: 13px 2px;
+  background: var(--vm-hairline);
+}
+
+.vm-path-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 13px;
+  padding-top: 10px;
+  border-top: 1px solid var(--vm-hairline);
+}
+
+.vm-path-panel-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--vm-text-3);
+}
+
+.vm-path-panel-link {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--vm-accent);
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.vm-path-panel-link:hover {
+  text-decoration: underline;
+}
+
+.vm-path-panel .vm-path-tile {
+  padding: 8px 10px;
+  background: var(--vm-glass-soft);
+}
+
+.vm-path-panel .vm-path-actions .vm-mini-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.vm-path-panel .vm-mini-btn.is-remove {
+  width: 28px;
+  padding: 0;
+}
+
+.vm-empty-card {
+  position: relative;
+}
+
+.vm-empty-scope {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  z-index: 1;
+}
+
 .vm-extra-path {
   display: flex;
   align-items: center;
