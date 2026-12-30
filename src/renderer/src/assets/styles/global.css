@@ -314,10 +314,12 @@ button {
 }
 
 .vm-brand-mark {
+  display: block;
   flex-shrink: 0;
   width: 42px;
   height: 42px;
-  border-radius: 14px;
+  object-fit: contain;
+  border-radius: 11px;
   box-shadow: 0 12px 26px -8px rgba(10, 132, 255, 0.52);
 }
 
@@ -1591,40 +1593,111 @@ button {
   margin-left: auto;
 }
 
-.vm-path-popover {
-  z-index: 1200;
-  opacity: 1 !important;
+/* 扫描范围弹窗：固定居中，随窗口大小缩放并限制最大高度，避免边缘被裁掉 */
+.vm-scope-modal-wrap {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: auto;
 }
 
-.vm-path-popover .ant-popover-content {
+.vm-scope-modal-wrap .ant-modal-mask {
+  background: rgba(15, 23, 42, 0.28) !important;
   opacity: 1 !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
-.vm-path-popover .ant-popover-inner {
+[data-theme='dark'] .vm-scope-modal-wrap .ant-modal-mask {
+  background: rgba(2, 6, 23, 0.55) !important;
+}
+
+.vm-scope-modal {
+  top: 0;
+  width: min(460px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 0;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+.vm-scope-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 24px);
   padding: 0 !important;
   overflow: hidden;
   border: 1px solid var(--vm-glass-border) !important;
-  border-radius: 22px !important;
+  border-radius: 24px !important;
   background: var(--vm-glass-strong) !important;
   box-shadow: 0 28px 70px -24px rgba(15, 23, 42, 0.36), inset 0 1px 0 var(--vm-glass-inner) !important;
   backdrop-filter: blur(34px) saturate(185%);
   -webkit-backdrop-filter: blur(34px) saturate(185%);
 }
 
-[data-theme='dark'] .vm-path-popover .ant-popover-inner {
-  background: rgba(22, 28, 48, 0.92) !important;
+[data-theme='dark'] .vm-scope-modal .ant-modal-content {
+  background: rgba(22, 28, 48, 0.94) !important;
   box-shadow: 0 30px 76px -24px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
 }
 
-.vm-path-popover .ant-popover-arrow {
-  display: none !important;
+.vm-scope-modal .ant-modal-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0 !important;
+  overflow: hidden;
 }
 
 .vm-path-panel {
-  width: min(440px, calc(100vw - 36px));
-  max-height: min(560px, calc(100vh - 110px));
+  width: 100%;
+  max-height: min(560px, calc(100vh - 26px));
   padding: 16px 16px 13px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.vm-path-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vm-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--vm-hairline);
+  border-radius: 999px;
+  background: var(--vm-glass-soft);
+  color: var(--vm-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.vm-panel-close:hover {
+  border-color: var(--vm-glass-border);
+  background: var(--vm-glass-strong);
+  color: var(--vm-text);
+}
+
+.vm-path-panel-foot-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.vm-panel-scan {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 .vm-path-panel-head {
@@ -1684,6 +1757,7 @@ button {
 .vm-path-panel-foot {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
   margin-top: 13px;

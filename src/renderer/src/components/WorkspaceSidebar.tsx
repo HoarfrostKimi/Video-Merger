@@ -7,6 +7,7 @@ import {
   CloudUploadOutlined,
   SettingOutlined
 } from '@ant-design/icons'
+import appIcon from '../../../../resources/icon.png'
 
 interface WorkspaceSidebarProps {
   darkMode: boolean
@@ -37,19 +38,7 @@ const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = React.memo(({
   return (
     <aside className="vm-sidebar">
       <div className="vm-brand">
-        <svg className="vm-brand-mark" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <defs>
-            <linearGradient id="vmBrandGrad" x1="0" y1="0" x2="42" y2="42" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#64D2FF" />
-              <stop offset="0.55" stopColor="#0A84FF" />
-              <stop offset="1" stopColor="#5E5CE6" />
-            </linearGradient>
-          </defs>
-          <rect width="42" height="42" rx="13" fill="url(#vmBrandGrad)" />
-          <rect x="10.5" y="11.5" width="12" height="19" rx="5" stroke="white" strokeWidth="2.2" opacity="0.92" />
-          <rect x="19.5" y="11.5" width="12" height="19" rx="5" stroke="white" strokeWidth="2.2" opacity="0.92" />
-          <circle cx="21" cy="21" r="2.2" fill="white" />
-        </svg>
+        <img className="vm-brand-mark" src={appIcon} alt="视频合并" draggable={false} />
         <div className="vm-brand-copy">
           <div className="vm-brand-name">视频合并</div>
           <div className="vm-brand-sub">Aurora Workspace</div>

@@ -1,8 +1,7 @@
-import React from 'react'
-import { Popover } from 'antd'
+import React, { useState } from 'react'
+import { Modal } from 'antd'
 import {
   CloseOutlined,
-  DownOutlined,
   FolderOpenOutlined,
   FolderOutlined,
   PlusOutlined,
@@ -41,6 +40,8 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
   onOpenOutput,
   onToggleHidden
 }) => {
+  const [scopeOpen, setScopeOpen] = useState(false)
+
   const triggerTitle = [
     ...inputFolders.map((p, i) => `输入 ${i + 1}: ${p}`),
     outputFolder ? `输出: ${outputFolder}` : ''
@@ -58,9 +59,20 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
             </span>
           </div>
         </div>
-        <button type="button" className="vm-mini-btn vm-panel-add" onClick={onAddInput}>
-          <PlusOutlined /> 添加目录
-        </button>
+        <div className="vm-path-panel-tools">
+          <button type="button" className="vm-mini-btn vm-panel-add" onClick={onAddInput}>
+            <PlusOutlined /> 添加目录
+          </button>
+          <button
+            type="button"
+            className="vm-panel-close"
+            onClick={() => setScopeOpen(false)}
+            aria-label="关闭扫描范围"
+            title="关闭"
+          >
+            <CloseOutlined />
+          </button>
+        </div>
       </div>
 
       <div className="vm-path-panel-label">
@@ -145,33 +157,57 @@ const FolderToolbar: React.FC<FolderToolbarProps> = React.memo(({
 
       <div className="vm-path-panel-foot">
         <span className="vm-path-panel-hint">路径不常改，设好一次即可；平时直接点「扫描视频」。</span>
-        {hiddenFolderCount > 0 && onToggleHidden && (
-          <button type="button" className="vm-path-panel-link" onClick={onToggleHidden}>
-            {showHidden ? '收起已排除' : `查看已排除（${hiddenFolderCount}）`}
+        <div className="vm-path-panel-foot-actions">
+          {hiddenFolderCount > 0 && onToggleHidden && (
+            <button type="button" className="vm-path-panel-link" onClick={onToggleHidden}>
+              {showHidden ? '收起已排除' : `查看已排除（${hiddenFolderCount}）`}
+            </button>
+          )}
+          <button
+            type="button"
+            className="vm-primary-pill vm-panel-scan"
+            onClick={() => {
+              setScopeOpen(false)
+              onScan()
+            }}
+            disabled={scanning}
+          >
+            {scanning ? <SyncOutlined spin /> : <ScanOutlined />}
+            {scanning ? '扫描中…' : '扫描视频'}
           </button>
-        )}
+        </div>
       </div>
     </div>
   )
 
   return (
     <div className="vm-scope-actions">
-      <Popover
-        content={panel}
-        trigger="click"
-        placement="bottomRight"
-        overlayClassName="vm-path-popover"
+      <button
+        type="button"
+        className="vm-scope-trigger"
+        title={triggerTitle || undefined}
+        onClick={() => setScopeOpen(true)}
       >
-        <button type="button" className="vm-scope-trigger" title={triggerTitle || undefined}>
-          <FolderOpenOutlined />
-          <span>{inputFolders.length > 0 ? `${inputFolders.length} 个目录` : '选择目录'}</span>
-          <DownOutlined className="vm-scope-caret" />
-        </button>
-      </Popover>
+        <FolderOpenOutlined />
+        <span>{inputFolders.length > 0 ? `${inputFolders.length} 个目录` : '选择目录'}</span>
+      </button>
       <button type="button" className="vm-primary-pill vm-scope-scan" onClick={onScan} disabled={scanning}>
         {scanning ? <SyncOutlined spin /> : <ScanOutlined />}
         {scanning ? '扫描中…' : '扫描视频'}
       </button>
+      <Modal
+        open={scopeOpen}
+        onCancel={() => setScopeOpen(false)}
+        footer={null}
+        closable={false}
+        centered
+        width={460}
+        className="vm-scope-modal"
+        wrapClassName="vm-scope-modal-wrap"
+        destroyOnClose
+      >
+        {panel}
+      </Modal>
     </div>
   )
 })
