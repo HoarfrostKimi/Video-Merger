@@ -452,12 +452,15 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     await expect(u.verifyBeforeSubmit('期望标题', 1)).rejects.toThrow(/未处于选中状态/)
   })
 
-  it('submitStrict 拿不到提交正信号绝不盲点第二次，区分二次确认弹窗与无信号报错', async () => {
+  it('submitStrict 先等上传完成再点投稿并确认落地；拿不到提交正信号绝不盲点第二次', async () => {
     let clickCount = 0
+    const order: string[] = []
     const { u } = makeUploader({
       waitRiskCaptchaCleared: async () => {},
-      clickSubmit: async () => { clickCount++ },
+      waitUploadComplete: async () => { order.push('waitUpload') },
+      clickSubmit: async () => { clickCount++; order.push('click') },
       confirmSubmitted: async () => null,
+      waitSubmissionLanded: async () => { order.push('landed') },
     }, {
       waitFor: async (fn: any) => (await fn()) || null,
       call: async (method: string) => {
@@ -468,9 +471,28 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     })
     await expect(u.submitStrict()).rejects.toThrow(/未拿到明确提交信号/)
     expect(clickCount).toBe(1)
+    expect(order.indexOf('waitUpload')).toBeLessThan(order.indexOf('click'))
+    expect(order).not.toContain('landed')
+
+    // 正信号拿到后必须等 submitLanded 落地才返回
+    order.length = 0
+    const { u: uOk } = makeUploader({
+      waitRiskCaptchaCleared: async () => {},
+      waitUploadComplete: async () => { order.push('waitUpload') },
+      clickSubmit: async () => { order.push('click') },
+      confirmSubmitted: async () => ({ how: 'submitting' }),
+      waitSubmissionLanded: async () => { order.push('landed') },
+    }, {
+      waitFor: async (fn: any) => (await fn()) || null,
+      call: async (method: string) => method === 'findSubmitButton' ? { ok: true, enabled: true } : { ok: false },
+      sleep: async () => {},
+    })
+    await expect(uOk.submitStrict()).resolves.toBeUndefined()
+    expect(order).toEqual(['waitUpload', 'click', 'landed'])
 
     const { u: uBox } = makeUploader({
       waitRiskCaptchaCleared: async () => {},
+      waitUploadComplete: async () => {},
       clickSubmit: vi.fn(async () => {}),
       confirmSubmitted: async () => null,
     }, {
@@ -484,6 +506,13 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     await expect(uBox.submitStrict()).rejects.toThrow(/二次确认弹窗/)
   })
 
+  it('waitSubmissionLanded 120s 未落地时抛错阻止换页，不把未确认提交当成功', async () => {
+    const { u } = makeUploader({}, {
+      waitFor: async () => null,
+    })
+    await expect(u.waitSubmissionLanded()).rejects.toThrow(/120s 内未确认/)
+  })
+
   it('confirmSubmitted 只认 waitAuto/submitting/submitLanded 正信号', async () => {
     const mk = (status: any, landed: any) => makeUploader({}, {
       waitFor: async (fn: any) => (await fn()) || null,
@@ -495,12 +524,11 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     expect(await mk({ waitAuto: false, submitting: false }, { text: '投稿成功' }).u.confirmSubmitted()).toEqual({ how: 'landed' })
   })
 
-  it('全程同一页面跑 2 个视频：草稿清理与卡片断言在写文件前，第 2 个按位置点自己的卡片，封面/标题各用各的，复核在投稿前', async () => {
+  it('一稿一页跑 2 个视频：各自走主上传区与 1 卡片断言，第 2 个在第 1 个提交落地后导航回干净页，标题/封面各用各的', async () => {
     const order: string[] = []
     const titleArgs: string[] = []
     const coverArgs: string[] = []
     const verifyArgs: Array<number | undefined> = []
-    const cardCalls: any[][] = []
 
     const { u } = makeUploader({
       waitRiskCaptchaCleared: async () => {},
@@ -515,14 +543,13 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
       submitStrict: async () => { order.push('submit') },
     }, {
       ensureAgent: async () => {},
+      navigate: async (url: string) => { order.push(`navigate:${url}`) },
       waitForOrThrow: async (fn: any) => fn(),
-      clickRect: async () => { order.push('clickCard') },
       setFileToInput: async (files: string[]) => { order.push(`setVideo:${files[0]}`) },
       setFileViaAddVideo: async (files: string[]) => { order.push(`setAddVideo:${files[0]}`) },
-      call: async (method: string, ...args: any[]) => {
+      call: async (method: string) => {
         if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
         if (method === 'findTitleInput') return { ok: true }
-        if (method === 'findTaskCard') { cardCalls.push(args); return { ok: true, index: 1, c: { x: 10, y: 10 } } }
         if (method === 'countTaskCards') return { count: 1, texts: ['a'] }
         return { ok: true }
       }
@@ -532,24 +559,28 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
     expect(r.succeeded).toBe(2)
 
-    // 第 1 个：草稿清理与 0 卡片断言都在 setFile 之前
-    const iSet1 = order.indexOf('setVideo:D:/a.mp4')
-    expect(order.indexOf('dismissDraft')).toBeLessThan(iSet1)
-    expect(order.indexOf('assert:0:上传前')).toBeLessThan(iSet1)
-    expect(order).toContain('assert:1:上传视频后')
+    // 两个视频都走主上传区（一个视频一个稿件，绝不走「添加视频」分P），不再点卡片
+    expect(order).toContain('setVideo:D:/a.mp4')
+    expect(order).toContain('setVideo:D:/b.mp4')
+    expect(order).not.toContain('setAddVideo:D:/b.mp4')
 
-    // 第 2 个：走「添加视频」不换页，按 index=1 查自己的卡片并点击后才填表
-    expect(order).toContain('setAddVideo:D:/b.mp4')
-    expect(cardCalls).toEqual([['b', 1]])
-    const iClick2 = order.indexOf('clickCard')
-    expect(iClick2).toBeLessThan(order.lastIndexOf('title'))
-    expect(verifyArgs).toEqual([1, undefined])
-
-    // 标题/封面按各自视频传参，所有表单与复核步骤都在各自「投稿」之前
-    expect(titleArgs.length).toBe(2)
-    expect(coverArgs).toEqual(['D:/a.mp4', 'D:/b.mp4'])
+    // 第 2 个在第 1 个 submit 完成之后先导航回干净投稿页再 setVideo
     const firstSubmit = order.indexOf('submit')
     const secondSubmit = order.lastIndexOf('submit')
+    const iNav = order.findIndex((x) => x.startsWith('navigate:'))
+    const iSet2 = order.indexOf('setVideo:D:/b.mp4')
+    expect(iNav).toBeGreaterThan(firstSubmit)
+    expect(iNav).toBeLessThan(iSet2)
+    expect(iSet2).toBeLessThan(secondSubmit)
+
+    // 每个视频写文件前都清草稿并断言 0 卡片，表单阶段断言 1 卡片
+    expect(order.filter((x) => x === 'assert:0:上传前')).toHaveLength(2)
+    expect(order.filter((x) => x === 'assert:1:上传视频后')).toHaveLength(2)
+    expect(verifyArgs).toEqual([1, 1])
+
+    // 标题/封面按各自视频传参，所有表单与复核步骤都在各自「投稿」之前
+    expect(titleArgs).toEqual(['a', 'b'])
+    expect(coverArgs).toEqual(['D:/a.mp4', 'D:/b.mp4'])
     for (const label of ['title', 'decl', 'vis', 'cover', 'review', 'verify']) {
       expect(order.indexOf(label)).toBeLessThan(firstSubmit)
       expect(order.lastIndexOf(label)).toBeLessThan(secondSubmit)

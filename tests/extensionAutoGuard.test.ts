@@ -98,6 +98,8 @@ describe('扩展提交正信号判定（disabled/进度文案不算成功）', (
   it('识别等待自动提交、投稿中与跳转离开投稿页', () => {
     setPage('https://member.bilibili.com/platform/upload/video/frame', '等待视频上传完成后自动提交，请关闭当前页面取消自动投稿')
     expect(checkSubmitEvidence()?.how).toBe('waitAuto')
+    setPage('https://member.bilibili.com/platform/upload/video/frame', '等待视频上传完后会自动提交，请勿关闭当前页面 取消自动提交 ..')
+    expect(checkSubmitEvidence()?.how).toBe('waitAuto')
     setPage('https://member.bilibili.com/platform/upload/video/frame', '正在提交')
     expect(checkSubmitEvidence()?.how).toBe('submittingText')
     setPage('https://member.bilibili.com/platform/upload/video/list', '')

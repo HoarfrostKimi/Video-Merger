@@ -271,7 +271,7 @@ const INSPECT_TAB_EXPR = `(() => {
       else if (t.indexOf('上传中') >= 0 || pct) out.uploading++
       else if (t.indexOf('等待上传') >= 0 || t.indexOf('排队') >= 0) out.waiting++
     }
-    out.waitAuto = txt.indexOf('等待视频上传完成后自动提交') >= 0
+    out.waitAuto = /等待视频上传.{0,8}自动提交/.test(txt.replace(/\\s+/g, ''))
     out.submitting = /投稿中|正在提交/.test(txt)
     // 成功提示判定排除「卡片仍在页面」的情况，避免卡片标题文字含「投稿成功」把在传页误判为已落地
     out.landed = cards.length === 0 && /投稿成功|投稿完成|稿件已提交|提交成功/.test(txt)
@@ -326,7 +326,7 @@ export function decideOldUploadTab(st: OldTabState | null): { close: boolean; re
     return { close: false, reason: `还有视频在传（上传中 ${st.uploading} / 排队 ${st.waiting}）` }
   }
   if (st.submitting) return { close: false, reason: '正在提交中' }
-  if (st.waitAuto) return { close: false, reason: '等待视频上传完成后自动提交' }
+  if (st.waitAuto) return { close: false, reason: '等待视频上传完后自动提交' }
   if (st.landed) return { close: true, reason: '已投稿完成' }
   if (st.cards > 0) return { close: false, reason: `还有 ${st.cards} 个视频卡片未提交` }
   return { close: true, reason: '页面空闲（无视频卡片、无待提交任务）' }

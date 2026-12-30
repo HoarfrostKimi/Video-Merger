@@ -76,6 +76,8 @@ export const TIMEOUTS = {
   captcha: 600000,         // 风控验证码：等人工完成，最长 10 分钟
 }
 
+const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
+
 /** B 站标题最大长度（预先收敛，保证 setTitleStrict/终检比较的是同一个期望值） */
 export const BILI_TITLE_MAX = 80
 
@@ -129,18 +131,14 @@ export class BiliUploader {
   }
 
   /**
-   * 批量投稿：**全程同一个页面**，逐个视频「上传 → 填它自己的表单 → 点投稿」，点完就走。
+   * 批量投稿：**一个视频一个独立稿件**，在当前标签页内逐个串行处理：
+   *   干净投稿页上传 → 边传边填它自己的表单 → 等上传完成 → 点「立即投稿」 → 确认落地 → 下一个。
    *
-   * 2026-12-05 用户最终定调（沿用插件 `bilibili-extension/src/content/flow.js`）：
-   *   - 「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」
-   *   - 「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
-   *   - 「不需要等上传完成再投稿，表单填完就行」
-   *
-   * 插件流程（flow.js batchUpload）：
-   *   第 1 个：主上传区上传 → 等表单 → 标题/声明/可见范围/封面 → 点「立即投稿」
-   *   第 2~N 个：「添加视频」加进队列 → 等卡片 → **点那张卡片**进它的编辑表单
-   *              → 声明/可见范围/封面 → 点「立即投稿」（点完不等待，继续下一个）
-   * B站 会按顺序自动提交，所以不换页、也不等上传完成。
+   * 为什么不再「早投后立刻填下一个表单」（2026-12-30 修正）：
+   *   B站 在上传未完成时点「立即投稿」会把整个主区域锁成
+   *   「等待视频上传完后会自动提交，请勿关闭当前页面」的吉祥物等待页（卡片与「添加视频」消失），
+   *   此时无法填下一个表单；而「添加视频」本质是分P 入口，会把下一个视频塞进同一个稿件。
+   *   串行「传完再投、确认落地再回干净页」既保证每个视频独立成稿，也彻底避免关页/导航取消自动投稿。
    */
   async runBatch(tasks: UploadTask[]): Promise<BatchResult> {
     // 实例内按路径去重（无跨实例共享 static Set）：同一批传重复路径不会重复入队投稿
@@ -211,15 +209,13 @@ export class BiliUploader {
     }
 
     this.onLog('')
-    const okNow = results.filter((r) => r.ok).length
-    if (okNow < results.length) {
-      this.onLog(`本批未全部完成：成功 ${okNow}/${results.length}，失败或未执行 ${results.length - okNow} 个。`)
-    } else {
-      this.onLog('全部视频都已按流程提交 —— 视频传完后 B站 会按顺序自动提交。')
-    }
-    this.onLog('⚠ 在所有视频传完之前，不要关闭投稿页面（关页会取消自动投稿）')
-
     const succeeded = results.filter((r) => r.ok).length
+    if (succeeded < results.length) {
+      this.onLog(`本批未全部完成：成功 ${succeeded}/${results.length}，失败或未执行 ${results.length - succeeded} 个。`)
+      this.onLog('⚠ 批次未全部完成：未确认落地的页面请保持打开人工核对，不要直接关闭或重投疑似已受理的稿件')
+    } else {
+      this.onLog('全部视频都已确认投稿提交完成。')
+    }
     return {
       ok: succeeded === results.length,
       total: results.length,
@@ -230,75 +226,46 @@ export class BiliUploader {
   }
 
   /**
-   * 单个视频走完整流程：加进队列 → （第 2 个起）点它自己的卡片 → 等表单
-   * → 填标题/声明/可见范围/封面 → 复核 → 终检 → 点投稿（不等上传完成）。
+   * 单个视频走完整流程（每个视频都是独立稿件，不共用分P 卡片）：
+   * 第 2 个起先导航回干净投稿页 → 主上传区传文件 → 等表单（硬断言只有 1 张卡片）
+   * → 填标题/声明/可见范围/封面 → 复核 → 终检 → 等上传完成后点投稿并确认落地。
    *
-   * 2026-12-05 用户最终定调：
-   *   - 「不需要开新的页面，你就直接填下个表单就行，会按顺序投稿的」
-   *   - 「第二个不是 P，就是单纯第二个视频，用对应视频的封面就行」
-   *   - 「每个 P 填完都点投稿」「声明每 P 都设，分区不动」
-   *   - 「不需要等上传完成再投稿，表单填完就行」
-   *
-   * 全程同一个页面：第 1 个走主上传区；第 2 个起点「添加视频」加进队列，
-   * 再**点那张卡片**把「基本设置」切到它自己（B站 的表单是跟着当前选中卡片走的），
-   * 然后填它自己的标题 / 封面（ffmpeg 从它自己截帧）/ 声明 / 可见范围，最后点投稿。
-   *
-   * @param index 这个视频在本批里的序号（0 起），用来判断走主上传区还是「添加视频」
+   * @param index 这个视频在本批里的序号（0 起），0 用入口已就绪的当前页，>0 先导航回干净投稿页
    */
   private async runSingleVideo(task: UploadTask, res: TaskResult, index: number): Promise<void> {
-    const expectedCards = index + 1
+    const expectedCards = 1
 
-    // Step 1: 把这个视频加进页面
+    // Step 1: 在干净页面把这个视频加进主上传区
     await this.step('上传文件', res, async () => {
       await this.d.ensureAgent()
       // 风控验证码会整页接管，先等人工过验证，否则后面全是超时误报
       await this.waitRiskCaptchaCleared('上传前')
 
-      if (index === 0) {
-        // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
-        await this.dismissDraftRecovery()
-        // 开跑前页面必须是 0 卡片：只要有一张残留卡片，投出去就会多一个视频。
-        // 这里只做**断言**，不替用户删东西。
-        await this.assertCardCount(0, '上传前')
-        const input = await this.d.waitForOrThrow(
-          async () => {
-            const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
-            return r.ok && r.primary ? r : null
-          },
-          { timeoutMs: TIMEOUTS.pageReady, intervalMs: 400, timeoutMessage: '未找到主上传入口 .bcc-upload-wrapper' }
-        )
-        this.onLog(`找到上传入口: ${input.selector}`)
-        await this.d.setFileToInput([task.path], 'video')
-      } else {
-        // 第 2 个起：不换页，点任务列表右上角的「添加视频」把文件加进队列
-        this.onLog('点「添加视频」把这个视频加进队列（不换页）')
-        await this.d.setFileViaAddVideo([task.path])
+      if (index > 0) {
+        // 上一个视频已确认落地，导航回干净投稿页（driver.navigate 会自动处理 beforeunload 对话框）
+        this.onLog('上一个稿件已提交落地，回到干净投稿页准备下一个独立稿件（一稿一页）')
+        await this.d.navigate(UPLOAD_URL)
+        await this.d.ensureAgent()
       }
+
+      // 必须在设置文件之前处理草稿询问框，否则会上传出「旧草稿 + 本次」两个视频
+      await this.dismissDraftRecovery()
+      // 开跑前页面必须是 0 卡片：只要有一张残留卡片，投出去就会多一个视频。
+      // 这里只做**断言**，不替用户删东西。
+      await this.assertCardCount(0, '上传前')
+      const input = await this.d.waitForOrThrow(
+        async () => {
+          const r = await this.d.call<{ ok: boolean; primary?: boolean; selector?: string }>('findVideoInput', true)
+          return r.ok && r.primary ? r : null
+        },
+        { timeoutMs: TIMEOUTS.pageReady, intervalMs: 400, timeoutMessage: '未找到主上传入口 .bcc-upload-wrapper' }
+      )
+      this.onLog(`找到上传入口: ${input.selector}`)
+      await this.d.setFileToInput([task.path], 'video')
       this.onLog('文件已交给浏览器（走磁盘路径，未进内存）')
     })
 
-    // Step 1.5: 第 2 个起必须**点这张卡片**，否则「基本设置」还是上一个视频的
-    // （用户截图：选中第 2 个卡片时标题/分区才变成它自己的）
-    if (index > 0) {
-      await this.step('选中该视频卡片', res, async () => {
-        const keyword = res.name.replace(/\.[^.]+$/, '')
-        const card = await this.d.waitForOrThrow(
-          async () => {
-            const r = await this.d.call<{ ok: boolean; c?: Rect; index?: number; reason?: string }>('findTaskCard', keyword, index)
-            return r.ok && r.c ? r : null
-          },
-          {
-            timeoutMs: TIMEOUTS.cardAppear,
-            intervalMs: 500,
-            timeoutMessage: `等卡片「${keyword}」出现超时（120s）`,
-          }
-        )
-        await this.d.clickRect(card.c as Rect)
-        this.onLog(`已点中第 ${(card.index ?? 0) + 1} 张卡片 → 表单切换到《${res.title}》`)
-      })
-    }
-
-    // Step 2: 等表单（视频卡片渲染出来）
+    // Step 2: 等表单（视频卡片渲染出来）且全页只有这 1 张卡片
     await this.step('等待表单', res, async () => {
       await this.d.waitForOrThrow(
         async () => {
@@ -308,18 +275,7 @@ export class BiliUploader {
         { timeoutMs: TIMEOUTS.formReady, intervalMs: 500, timeoutMessage: '等待投稿表单超时（600s）' }
       )
       this.onLog('表单已就绪')
-      if (index === 0) {
-        // 第 1 个视频：硬断言只有 1 张卡片（历史上重复投稿就是这里漏掉的）
-        await this.assertCardCount(expectedCards, '上传视频后')
-      } else {
-        // 第 2 个起：上一个视频点完投稿后，B站 可能把卡片区收起 / 重排，
-        // 硬断言「卡片数 = 序号 + 1」会误杀整批。这里只记日志，
-        // 真正保证不出错的是上一步「已点中自己的卡片」。
-        const cards = await this.d.call<{ count: number; texts: string[] }>('countTaskCards')
-        if (cards.count !== expectedCards) {
-          this.onLog(`⚠ 页面有 ${cards.count} 张卡片（${cards.texts.join(' / ')}），期望 ${expectedCards} 张 —— 继续（已点中自己的卡片）`)
-        }
-      }
+      await this.assertCardCount(expectedCards, '上传视频后')
     })
 
     // Step 3: 趁视频还在上传，先把这个视频的表单填完
@@ -348,19 +304,14 @@ export class BiliUploader {
         framesRef.value = await this.ensureFormFilled(res.title, task.path, res.name, framesRef.value)
       })
 
-      // Step 5: 终检 —— 第 1 个视频硬断言卡片数；第 2 个起核对表单四项（不伪做恒真的卡片数核对）
+      // Step 5: 终检 —— 每个独立稿件都硬断言只有 1 张卡片并核对表单四项
       await this.step('终检', res, async () => {
-        if (index === 0) {
-          await this.dismissDraftRecovery()
-          await this.assertCardCount(expectedCards, '投稿前')
-          await this.verifyBeforeSubmit(res.title, expectedCards)
-        } else {
-          await this.verifyBeforeSubmit(res.title, undefined)
-        }
+        await this.dismissDraftRecovery()
+        await this.assertCardCount(expectedCards, '投稿前')
+        await this.verifyBeforeSubmit(res.title, expectedCards)
       })
 
-      // Step 6: 投稿 —— **不等上传完成**，表单填完就点「立即投稿」，
-      // 点完直接回去填下一个视频的表单；B站 会按顺序自动提交
+      // Step 6: 投稿 —— 等本稿上传完成后再点「立即投稿」，确认落地后才轮到下一个视频
       await this.step('投稿', res, async () => {
         await this.submitStrict()
       })
@@ -1031,47 +982,37 @@ export class BiliUploader {
   }
 
   /**
-   * 投稿：**表单填完就点「立即投稿」，不等上传完成**（2026-12-05 用户要求）。
+   * 投稿：**先等本视频上传完成，再点「立即投稿」并确认落地**。
    *
-   * B站 会在视频传完后自动提交（页面出现「等待视频上传完成后自动提交」）。
-   * 关键约束：点了之后**绝不能关页 / 导航 / 换页**，否则自动投稿会被取消 ——
-   * 所以全程只用这一个页面，点完立刻回去填下一个视频的表单（用户：「点击投稿后就能填下一个的表单了」）。
-   *
-   * 兜底：如果上传未完成时按钮不可点，就退回「等上传完成再点」，并在日志里说清楚。
+   * 2026-12-30 实证：上传未完成提前点投稿会进入整页锁死的
+   * 「等待视频上传完后会自动提交，请勿关闭当前页面」状态（表单/卡片/添加视频全部收起），
+   * 既无法继续下一个独立稿件，也存在关页取消自动投稿的风险。
+   * 传完再点时提交请求即刻落地，确认 `submitLanded` 后才安全回干净页投下一个。
    *
    * 确认信号（只认正向受理信号，绝不把按钮禁用/消失单独当成功，也不盲目点第二次）：
-   *   waitAuto   页面出现「等待视频上传完成后自动提交」
+   *   waitAuto   页面出现「等待视频上传完后会自动提交」（兜底，正常传完再投不经过它）
    *   submitting 页面出现「投稿中 / 正在提交」
    *   landed     已离开投稿页或出现明确成功提示
    */
   private async submitStrict(): Promise<void> {
     // 点投稿是被风控盯得最紧的一步，最容易弹验证码
     await this.waitRiskCaptchaCleared('投稿前')
-    this.onLog('准备投稿（不等上传完成，表单填完就投）...')
+    this.onLog('准备投稿（先等本视频上传完成再投，避免进入锁页的自动提交等待态）...')
 
     const findBtn = async () => {
       const r = await this.d.call<{ ok: boolean; enabled: boolean; c?: Rect; inViewport?: boolean }>('findSubmitButton')
       return r.ok && r.enabled ? r : null
     }
 
-    // 先试「现在就点」：给 15s 找可点的按钮
-    let btn = await this.d.waitFor(findBtn, { timeoutMs: 15000, intervalMs: 500 })
-    let early = false
-    if (btn) {
-      early = true
-      this.onLog('上传未完成也先点「立即投稿」→ B站 会等视频传完后自动提交')
-    } else {
-      this.onLog('上传未完成时「立即投稿」不可点 → 退回「等上传完成再投稿」')
-      await this.waitUploadComplete()
-      btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
-      if (!btn) {
-        const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
-        throw new Error(
-          cur.ok
-            ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
-            : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
-        )
-      }
+    await this.waitUploadComplete()
+    const btn = await this.d.waitFor(findBtn, { timeoutMs: TIMEOUTS.submitBtnReady, intervalMs: 1000 })
+    if (!btn) {
+      const cur = await this.d.call<{ ok: boolean; enabled?: boolean; reason?: string }>('findSubmitButton')
+      throw new Error(
+        cur.ok
+          ? `「立即投稿」按钮 ${TIMEOUTS.submitBtnReady / 1000}s 内始终禁用（上传或封面未完成）。旧方案此时只 warn 后继续，会造成假成功`
+          : `未找到「立即投稿」按钮（${cur.reason || '未知'}）`
+      )
     }
 
     await this.clickSubmit(btn)
@@ -1085,25 +1026,15 @@ export class BiliUploader {
     }
 
     this.onLog(`投稿请求已被接受（信号: ${confirmed.how}）`)
-
-    // 2026-12-05 用户要求：**点完投稿就继续填下一个视频的表单，不等上传完成、不换页**。
-    // B站 会按顺序自动提交 —— 但这个投稿页面必须**保持打开**（关页/导航会取消自动投稿）。
-    if (early) {
-      this.onLog('已点投稿：视频传完后 B站 会自动提交。请保持投稿页面打开，不要关闭浏览器')
-      await this.d.sleep(800)
-      return
-    }
-
     await this.waitSubmissionLanded()
   }
 
   /**
-   * 等提交真正落地（仅用于「等上传完成才点投稿」的兜底路径）。
+   * 等提交真正落地。
    *
-   * 判据：出现「投稿成功 / 投稿完成」、或页面已离开投稿页（跳到稿件管理）。
-   * 拿不到明确信号也不抛错 —— 请求已被 B站 受理，如实打日志即可。
-   *
-   * 提前点投稿的正常路径**不等**这个（2026-12-05 用户要求：点完投稿就继续下一个视频）。
+   * 判据：出现「投稿成功 / 投稿完成 / 提交成功」、或页面已离开投稿页（跳到稿件管理）。
+   * 120s 内拿不到落地信号时**抛错并停止后续任务**，绝不导航离开未确认落地的页面
+   * （调用方 runBatch 会在上传后失败时中止整批，页面保持原样供人工核对）。
    */
   private async waitSubmissionLanded(): Promise<void> {
     const landed = await this.d.waitFor(
@@ -1113,13 +1044,12 @@ export class BiliUploader {
       },
       { timeoutMs: 120000, intervalMs: 1000 }
     )
-    if (landed) {
-      this.onLog(`投稿已提交完成（${landed.how}）`)
-      // 给提交请求一点落地时间，避免下一个视频紧接着换页把它打断
-      await this.d.sleep(2000)
-      return
+    if (!landed) {
+      throw new Error('点击「立即投稿」后 120s 内未确认「投稿成功/落地」，页面保持打开未继续下一个；请到稿件管理核对本条，勿直接重投以防重复')
     }
-    this.onLog('⚠ 120s 内没等到明确的「投稿成功」信号（请求已被 B站 受理），继续下一个视频')
+    this.onLog(`投稿已提交完成（${landed.how}）`)
+    // 给提交请求一点落地时间，避免紧接着导航回投稿页把它打断
+    await this.d.sleep(2000)
   }
 
   /** 等提交生效信号（见 submitStrict 的注释） */

@@ -30,6 +30,11 @@ function loadSnapshot(file: string, opts: { innerHeight?: number } = {}) {
       toJSON: () => ({}),
     })
   })
+  // jsdom 默认未实现 innerText，探针用 innerText 读可见正文，这里映射到 textContent
+  Object.defineProperty(window.HTMLElement.prototype, 'innerText', {
+    configurable: true,
+    get(this: any) { return this.textContent || '' },
+  })
   window.eval(PAGE_AGENT_SOURCE)
   return {
     win: window,
@@ -102,6 +107,30 @@ describe('封面快照回放：真实 DOM 上的画布状态与出图判定', ()
       expect(agent.findVisibility('公开可见')).toMatchObject({ ok: true, active: false })
       expect(agent.findVisibility('仅自己可见')).toMatchObject({ ok: true, active: true })
       expect(agent.findVisibility('仅互关可见')).toMatchObject({ ok: true, active: false })
+    } finally { close() }
+  })
+})
+
+describe('提交状态快照回放：B站「等待视频上传完后会自动提交」文案识别', () => {
+  it('submit-wait-auto：uploadStatus 与 submitLanded 的 waitAuto 都为 true，未误判为已落地成功', () => {
+    const { agent, close } = loadSnapshot('submit-wait-auto.html')
+    try {
+      expect(agent.uploadStatus().waitAuto).toBe(true)
+      expect(agent.submitLanded().waitAuto).toBe(true)
+      expect(agent.submitLanded().text).toBe('')
+    } finally { close() }
+  })
+
+  it('普通上传中表单页不误判为 waitAuto；出现投稿成功文案时 submitLanded 给出落地信号', () => {
+    const { doc, agent, close } = loadSnapshot('submit-wait-auto.html')
+    try {
+      const tip = doc.querySelector('.waiting-tip')!
+      tip.textContent = '视频上传中 42%'
+      expect(agent.uploadStatus().waitAuto).toBe(false)
+      expect(agent.submitLanded().text).toBe('')
+
+      tip.textContent = '投稿成功，稿件审核中'
+      expect(agent.submitLanded().text).toBeTruthy()
     } finally { close() }
   })
 })

@@ -30,7 +30,7 @@
 | 浏览器 profile | 默认独立 profile `AppData/Roaming/video-merger/bili-profile`（首次需扫码登录一次） | 用户系统默认浏览器日常 profile（装扩展的那个浏览器） |
 | 文件怎么进页面 | CDP `DOM.setFileInputFiles` 走真 `Page.fileChooserOpened`（`isTrusted=true`） | 扩展 content script 内 `fetch` 下载 Blob 后 `DataTransfer` 写入 `input.files` 派发 `change` |
 | 封面 | FFmpeg 先截好 4:3 与 16:9 两张 JPG（`src/main/biliUploader/frame.ts`），再走**点画布激活 + 上传封面真 chooser** 老方案 | 扩展内 WebCodecs 或 `<video>` 截帧（`bilibili-extension/src/content/steps/cover.js`） |
-| 完成判定与关 App | 正信号（`waitAuto`/`submitting`/`submitLanded`）后 `runBatch` 返回成功；CDP 成功且 `autoCloseApp=true` 才 `forceQuit` | 扩展只有 `summary.failed === 0` 才发一次性 `doneToken`；App 轮询 `checkUploadDone` 为真才按开关处理 |
+| 完成判定与关 App | 每个视频传完再点投稿、确认落地（`submitLanded` 成功/离开投稿页；`waitAuto` 兼容「完后会/完成后」两种文案）后 `runBatch` 返回成功；CDP 成功且 `autoCloseApp=true` 才 `forceQuit` | 扩展只有 `summary.failed === 0` 才发一次性 `doneToken`；App 轮询 `checkUploadDone` 为真才按开关处理 |
 
 ---
 
@@ -57,7 +57,7 @@
 1. `src/main/biliUploader/browser.ts` 校验端口与 profile，`launchBrowser` 拉起/接管带 `--remote-debugging-port=9333` 的 Chrome/Edge（写自有 profile 的 `Local State` 开 `background_mode`）。
 2. `openUploadPage` 先建新标签再按 `decideOldUploadTab` 保守回收空闲旧标签，最后 `Page.navigate` 到投稿页。
 3. `src/main/biliUploader/driver.ts` 的 `Driver` 通过 `Page.createIsolatedWorld` 在**隔离世界**注入 `src/main/biliUploader/pageAgentSource.js`（网页自己的脚本读不到 `__biliAgent`）。
-4. `src/main/biliUploader/uploader.ts` 的 `BiliUploader.runBatch` → `runSingleVideo`：真 file chooser 传视频 → 填标题（`parseTitle` 剥日期与合并版后缀，80 字上限）/创作声明/可见范围 → **封面走老方案 `fillCoverSlot`**（`fillCoverSlot` 内部通过 `Driver.setCoverSlot` 切激活 + chooser 上传 + `coverPanelFilled` 逐块核对出图）→ `verifyBeforeSubmit` 终检 → `submitStrict`（只认提交正信号，绝不盲点第二次，出二次确认弹窗报错交人工）。
+4. `src/main/biliUploader/uploader.ts` 的 `BiliUploader.runBatch` → `runSingleVideo`（一稿一页串行：第 2 个起先 `navigate` 回干净投稿页，全程只用主上传区，硬断言 1 张卡片，不走分P「添加视频」）：真 file chooser 传视频 → 填标题（`parseTitle` 剥日期与合并版后缀，80 字上限）/创作声明/可见范围 → **封面走老方案 `fillCoverSlot`** → `verifyBeforeSubmit` 终检 → `submitStrict`（**先 `waitUploadComplete` 等本视频传完再点「立即投稿」**，避免 B站 进入整页锁死的「等待视频上传完后会自动提交」等待态；点后只认正信号且 `waitSubmissionLanded` 确认落地才继续下一个，未落地抛错中止换页，绝不盲点第二次，出二次确认弹窗报错交人工）。
 5. 失败策略：文件已进入页面队列后失败（或断连）**立即中止后续任务防串稿**；失败时截图存到 `userData/bili-cdp-logs/` 并写日志到 `userData/bili-cdp.log`（首行带构建 commit 信息）。
 
 ---

@@ -17,7 +17,7 @@ const isDisabled = (btn) => {
  */
 export function checkSubmitEvidence() {
   const txt = (typeof document !== 'undefined' && document.body && document.body.innerText) || ''
-  if (txt.indexOf('等待视频上传完成后自动提交') >= 0) return { how: 'waitAuto' }
+  if (/等待视频上传.{0,8}自动提交/.test(txt.replace(/\s+/g, ''))) return { how: 'waitAuto' }
   if (typeof location !== 'undefined' && location.href && location.href.indexOf('/platform/upload/video/frame') < 0) {
     return { how: 'urlChanged' }
   }
