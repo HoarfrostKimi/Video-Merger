@@ -193,6 +193,32 @@ export function hasLegacyMergedVideo(date: string, title: string, mergedFileName
   return false
 }
 
+/**
+ * 新格式（标题_日期_HHMMSS.mp4）精确兜底匹配：按「日期 + 标题 + 场次开始时间(±容差)」判断。
+ * 用于 mergedSessions 记录缺失（如开发版/安装版配置目录不同步、配置被覆盖）但合并产物
+ * 仍在输出目录的情况：只命中同一场，不会误伤同一天同主播的其他场次。
+ */
+export function hasTimestampedMergedVideo(
+  date: string,
+  title: string,
+  startTs: number,
+  mergedFileNames: Set<string>,
+  toleranceMs: number = SESSION_TOLERANCE_MS
+): boolean {
+  const titleLower = title.toLowerCase()
+  for (const entry of mergedFileNames) {
+    // 新格式：95老阿姨_2026-07-12_104016.mp4（标题贪婪匹配，可含下划线）
+    const m = entry.match(/^(.+)_(\d{4}-\d{2}-\d{2})_(\d{2})(\d{2})(\d{2})\.mp4$/i)
+    if (!m) continue
+    if (m[2] !== date) continue
+    if (m[1].toLowerCase() !== titleLower) continue
+    const fileStartTs = new Date(`${m[2]}T${m[3]}:${m[4]}:${m[5]}`).getTime()
+    if (Number.isNaN(fileStartTs)) continue
+    if (Math.abs(fileStartTs - startTs) <= toleranceMs) return true
+  }
+  return false
+}
+
 /** 缓存 TTL：12 秒（状态轮询精度无需很高） */
 const MERGED_FILES_CACHE_TTL = 12_000
 

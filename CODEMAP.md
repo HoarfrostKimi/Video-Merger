@@ -34,7 +34,7 @@
 - `src/main/ipc/systemInfoIpc.ts` — ipc/systemInfoIpc.ts - 系统健康、构建版本信息与一键导出脱敏诊断包 IPC
   导出: `getBuildInfoPayload`、`registerSystemInfoIpc`
 - `src/main/mergedFiles.ts` — 扫描输出文件夹中的 MP4 文件
-  导出: `parseSessionFromFilePaths`、`upsertMergedSessions`、`removeMergedSessionsByGroup`、`removeMergedSessionsByDateTitle`、`removeMergedSessionsForDeletedMp4`、`hasMergedSessionForGroup`、`isSessionMerged`、`parseMergedFileName`、`hasLegacyMergedVideo`、`invalidateCache`、`scanFolderAsync`、`scanFolder`、`findByNames`
+  导出: `parseSessionFromFilePaths`、`upsertMergedSessions`、`removeMergedSessionsByGroup`、`removeMergedSessionsByDateTitle`、`removeMergedSessionsForDeletedMp4`、`hasMergedSessionForGroup`、`isSessionMerged`、`parseMergedFileName`、`hasLegacyMergedVideo`、`hasTimestampedMergedVideo`、`invalidateCache`、`scanFolderAsync`、`scanFolder`、`findByNames`
 - `src/main/mergeState.ts` — 合并互斥锁：桌面端 IPC、手机端 HTTP、定时自动合并共用同一把锁，
   导出: `getIsMerging`、`setIsMerging`
 - `src/main/mobilePanel.client.js`

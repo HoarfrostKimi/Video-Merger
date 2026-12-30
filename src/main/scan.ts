@@ -4,7 +4,7 @@
 import { join, dirname, basename } from 'path'
 import { readdir, stat } from 'fs/promises'
 import { loadConfig } from './config'
-import { hasMergedSessionForGroup, isSessionMerged, hasLegacyMergedVideo } from './mergedFiles'
+import { hasMergedSessionForGroup, isSessionMerged, hasLegacyMergedVideo, hasTimestampedMergedVideo } from './mergedFiles'
 import type { ScanGroup } from './scanUtils'
 import { isGroupRecording } from './scanUtils'
 export { isGroupRecording, RECORDING_IDLE_MS } from './scanUtils'
@@ -303,14 +303,17 @@ export async function performScan(
   const mergedSessions = loadConfig().mergedSessions || []
 
   const filteredGroups = nonRecordingGroups.filter((group) => {
+    const startTs = Math.min(...group.files.map((f) => (f as FileInfo).timestamp))
+    const endTs = group.lastTimestamp
+    const hasTimestampedMp4 = hasTimestampedMergedVideo(group.date, group.title, startTs, mergedFilesSet)
     if (hasMergedSessionForGroup(mergedSessions, group.date, group.title)) {
       // 该主播当天已有精确场次记录 → 按时间区间精确匹配，同一主播当天其他场次不被误伤
-      const startTs = Math.min(...group.files.map((f) => (f as FileInfo).timestamp))
-      const endTs = group.lastTimestamp
-      return !isSessionMerged(mergedSessions, group.date, group.title, startTs, endTs)
+      if (isSessionMerged(mergedSessions, group.date, group.title, startTs, endTs)) return false
+      // 场次记录缺失（如开发版/安装版配置目录不同步）时，用输出目录带开始时间的新格式 MP4 精确兜底
+      return !hasTimestampedMp4
     }
-    // 升级前合并的旧数据（无场次记录）→ 保持旧行为兜底
-    return !hasLegacyMergedVideo(group.date, group.title, mergedFilesSet)
+    // 升级前合并的旧数据（无场次记录）→ 旧格式粗匹配兜底；带时间的新格式 MP4 同样精确兜底
+    return !hasLegacyMergedVideo(group.date, group.title, mergedFilesSet) && !hasTimestampedMp4
   })
 
   // 写入扫描缓存

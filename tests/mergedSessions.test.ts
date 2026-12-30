@@ -8,6 +8,7 @@ import {
   hasMergedSessionForGroup,
   isSessionMerged,
   hasLegacyMergedVideo,
+  hasTimestampedMergedVideo,
   parseMergedFileName,
   type MergedSession
 } from '../src/main/mergedFiles'
@@ -181,5 +182,37 @@ describe('hasLegacyMergedVideo（升级前旧数据兜底）', () => {
   it('同一天其他主播 / 其他日期不命中', () => {
     expect(hasLegacyMergedVideo('2026-07-12', '另一个人', set)).toBe(false)
     expect(hasLegacyMergedVideo('2026-07-13', '95老阿姨', set)).toBe(false)
+  })
+})
+
+describe('hasTimestampedMergedVideo（新格式带场次时间的精确兜底）', () => {
+  const set = new Set([
+    '已老实_2026-12-30_005757.mp4',
+    '女主播_名字_2026-12-30_120358.mp4',
+    '2026-12-30_旧格式标题_2026-12-30_083000_合并版.mp4'
+  ])
+
+  it('日期+标题+开始时间一致 → 命中（即使 mergedSessions 记录缺失）', () => {
+    expect(hasTimestampedMergedVideo('2026-12-30', '已老实', ts('2026-12-30', '00:57:57'), set)).toBe(true)
+  })
+
+  it('标题含下划线也能精确命中', () => {
+    expect(hasTimestampedMergedVideo('2026-12-30', '女主播_名字', ts('2026-12-30', '12:03:58'), set)).toBe(true)
+  })
+
+  it('开始时间在 5 分钟容差内命中，超出不命中', () => {
+    expect(hasTimestampedMergedVideo('2026-12-30', '已老实', ts('2026-12-30', '01:02:00'), set)).toBe(true)
+    expect(hasTimestampedMergedVideo('2026-12-30', '已老实', ts('2026-12-30', '03:00:00'), set)).toBe(false)
+  })
+
+  it('同一天同主播的另一场不命中（不误伤）', () => {
+    expect(hasTimestampedMergedVideo('2026-12-30', '已老实', ts('2026-12-30', '20:00:00'), set)).toBe(false)
+  })
+
+  it('日期/标题不同或旧格式/无时间新格式不命中', () => {
+    expect(hasTimestampedMergedVideo('2026-12-31', '已老实', ts('2026-12-30', '00:57:57'), set)).toBe(false)
+    expect(hasTimestampedMergedVideo('2026-12-30', '别人', ts('2026-12-30', '00:57:57'), set)).toBe(false)
+    expect(hasTimestampedMergedVideo('2026-12-30', '旧格式标题', ts('2026-12-30', '08:30:00'), set)).toBe(false)
+    expect(hasTimestampedMergedVideo('2026-12-30', '已老实', ts('2026-12-30', '00:57:57'), new Set(['已老实_2026-12-30.mp4']))).toBe(false)
   })
 })
