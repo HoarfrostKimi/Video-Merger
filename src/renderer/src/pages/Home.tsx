@@ -23,6 +23,7 @@ import HiddenFoldersPanel from '../components/HiddenFoldersPanel'
 import MergeActionBar from '../components/MergeActionBar'
 import UploadModal from '../components/UploadModal'
 import FileCleanupModal from '../components/FileCleanupModal'
+import HealthBanner from '../components/HealthBanner'
 import { formatTime } from '../utils/format'
 import { genSessionBaseName, computeHiddenKeysAfterRestore } from '../../../shared/naming'
 import { normalizeInputFolders } from '../../../shared/inputFolders'
@@ -830,6 +831,8 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
             </button>
           </div>
         </header>
+
+        <HealthBanner />
 
         <HeroConsole
           folders={folders}

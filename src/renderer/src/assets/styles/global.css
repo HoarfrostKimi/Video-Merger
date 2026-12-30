@@ -1123,6 +1123,156 @@ button {
   color: var(--vm-text-2);
 }
 
+/* 首页健康通知：当天出现报错或卡顿时提示，可一键复制每日报告给 AI */
+.vm-health-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding: 14px 16px 14px 18px;
+  border: 1px solid rgba(255, 159, 10, 0.34);
+  border-radius: 22px;
+  background:
+    linear-gradient(135deg, rgba(255, 159, 10, 0.15), rgba(255, 214, 10, 0.05) 55%, transparent),
+    var(--vm-glass);
+  box-shadow: 0 18px 40px -24px rgba(255, 140, 0, 0.55), inset 0 1px 0 var(--vm-glass-inner);
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  animation: vm-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+[data-theme='dark'] .vm-health-banner {
+  border-color: rgba(255, 159, 10, 0.3);
+  background:
+    linear-gradient(135deg, rgba(255, 159, 10, 0.13), rgba(255, 159, 10, 0.03) 60%, transparent),
+    var(--vm-glass);
+}
+
+.vm-health-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(255, 159, 10, 0.28), rgba(255, 159, 10, 0.1));
+  color: var(--vm-warning);
+  font-size: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.vm-health-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.vm-health-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--vm-text);
+}
+
+.vm-health-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 159, 10, 0.16);
+  color: #a86200;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+[data-theme='dark'] .vm-health-tag {
+  color: #ffbe55;
+}
+
+.vm-health-detail {
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--vm-text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-health-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--vm-text-3);
+}
+
+.vm-health-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.vm-health-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--vm-hairline);
+  border-radius: 999px;
+  background: var(--vm-glass-soft);
+  color: var(--vm-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.vm-health-btn:hover:not(:disabled) {
+  background: var(--vm-glass-strong);
+  color: var(--vm-text);
+  transform: translateY(-1px);
+}
+
+.vm-health-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.vm-health-btn.is-primary {
+  border-color: transparent;
+  background: linear-gradient(135deg, #ff9f0a, #ff7a00);
+  color: #fff;
+  box-shadow: 0 10px 24px -12px rgba(255, 140, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.vm-health-btn.is-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ffaa29, #ff8514);
+  color: #fff;
+}
+
+.vm-health-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--vm-text-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.vm-health-close:hover {
+  background: var(--vm-glass-soft);
+  color: var(--vm-text);
+}
+
 .vm-result-card {
   position: relative;
   margin-bottom: 16px;
@@ -3171,6 +3321,20 @@ button {
   .vm-dock-primary {
     flex: 1;
     margin-left: 0;
+  }
+
+  .vm-health-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .vm-health-actions {
+    width: 100%;
+    padding-left: 56px;
+  }
+
+  .vm-health-actions .vm-health-btn.is-primary {
+    flex: 1;
   }
 
   .vm-path-tile {

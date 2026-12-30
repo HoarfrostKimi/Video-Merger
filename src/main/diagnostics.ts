@@ -70,7 +70,22 @@ export function buildDiagnosticsZip(input: DiagnosticsBuildInput): {
     entries['logs/bili-cdp.log'] = enc.encode(tail)
   }
 
-  // 2. 最近失败截图（按 mtime 倒序取最多 5 张，总量不超 12MB）
+  // 2. 最近每日故障报告 Markdown（最多 7 份，供 AI 直接阅读）
+  const dailyDir = join(input.userDataDir, 'diagnostics', 'daily')
+  if (existsSync(dailyDir)) {
+    const reports = readdirSync(dailyDir)
+      .filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n))
+      .sort()
+      .slice(-7)
+    for (const name of reports) {
+      try {
+        const text = readFileSync(join(dailyDir, name), 'utf-8')
+        entries[`maintenance/${name}`] = enc.encode(text)
+      } catch { /* 单个文件读不了跳过 */ }
+    }
+  }
+
+  // 3. 最近失败截图（按 mtime 倒序取最多 5 张，总量不超 12MB）
   const shotDir = join(input.userDataDir, 'bili-cdp-logs')
   let includedScreenshots = 0
   let shotBytes = 0

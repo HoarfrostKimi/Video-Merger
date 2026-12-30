@@ -44,6 +44,7 @@
 - 移除 GitHub Actions 云端 CI 与全部 --ci 专用检查、workflow schema 校验函数；日常改代码只在本地提交与跑 check:all，文档与 AGENTS 明确默认严禁 git push / 推 tag（仅用户明确要求时才上传）
 - electron-builder.yml 设 publish: null 永久禁用发布器；npm run dist 改走纯本地 scripts/build-dist.mjs（自动清除 CI 变量、禁签名探测、不联网上传）；npm run release 默认只在本地递增版本、归档 CHANGELOG、commit 与打本地 tag（显式 --push 才上传）
 - AGENTS.md 固化用户锁定的 CDP 投稿旧版流程（填完即投不等上传、同页添加视频顺序投、不新开标签页）
+- 新增 AI 故障维护工作流文档与 npm run maintenance:report 命令，诊断包附带最近每日故障报告，并补充 DiagnosticsStore 单元测试
 
 ### 功能
 - 设置页新增「导出诊断包」按钮：一键打包版本信息、脱敏后的配置（所有 password/token/secret/cookie/passkey 字段替换 `***`）、近期 CDP 日志尾部和最近 5 张失败截图为 zip（`d39d3f9`）。
@@ -54,6 +55,7 @@
 - CDP批量投稿改为「一稿一页」串行：传完再点投稿并确认落地后回干净页投下一个，去掉早投锁页与「添加视频」分P路径
 - UI 全面改版为 Aurora Glass 工作台（Apple Liquid Glass 风格）：新增悬浮玻璃侧栏与聚变核心主控焦点，重绘路径/场次/详情/底部 Dock/设置弹窗/手机面板，并让深色主题变量覆盖 Portal 弹层
 - 支持同时添加多个输入目录（B站/抖音等）：新增 inputFolders 数组并兼容旧 inputFolder/inputFolder2，扫描、定时合并、清理与手机控制端统一扫描全部目录
+- 新增每日故障报告与首页健康通知：自动记录未捕获报错、窗口无响应、主/渲染线程卡顿、进程崩溃与异常退出，生成脱敏 Markdown 报告并支持首页一键复制给 AI / 导出，安装版下次启动可补记上次异常退出
 
 ## 2026-12-29（安全/稳定性大修与仓库整理 · 已推送 master 至 `0e3e227`）
 

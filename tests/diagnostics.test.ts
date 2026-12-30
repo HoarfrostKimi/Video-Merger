@@ -40,6 +40,8 @@ describe('诊断包配置脱敏', () => {
 describe('诊断包 zip 构建与内容完整性', () => {
   it('生成有效 zip：含版本摘要/脱敏配置/日志尾部/最近 5 张截图，且全文不出现原始密码或 token', () => {
     mkdirSync(join(dir, 'bili-cdp-logs'), { recursive: true })
+    mkdirSync(join(dir, 'diagnostics', 'daily'), { recursive: true })
+    writeFileSync(join(dir, 'diagnostics', 'daily', '2026-12-29.md'), '# 每日故障报告\n- 示例：窗口无响应')
     // 构造超长日志，前面塞一个旧的秘密 token 字符串（如果在被截掉的前部则验证截断；另外把秘密放配置里）
     writeFileSync(join(dir, 'bili-cdp.log'), 'OLD-HEADER-LINE\n' + 'x'.repeat(200000) + '\nLATEST-ERROR-LINE: 封面失败\n')
     for (let i = 1; i <= 7; i++) {
@@ -63,6 +65,8 @@ describe('诊断包 zip 构建与内容完整性', () => {
     expect(names).toContain('summary.json')
     expect(names).toContain('config.sanitized.json')
     expect(names).toContain('logs/bili-cdp.log')
+    expect(names).toContain('maintenance/2026-12-29.md')
+    expect(Buffer.from(files['maintenance/2026-12-29.md']).toString('utf-8')).toContain('窗口无响应')
     expect(names.filter((n) => n.startsWith('screenshots/')).length).toBe(5)
     // 最新 5 张应为 shot-3 ~ shot-7
     expect(names).toContain('screenshots/shot-7.jpg')

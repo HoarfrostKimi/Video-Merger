@@ -1,5 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+interface DiagnosticSummaryPayload {
+  date: string
+  total: number
+  errors: number
+  hangs: number
+  latestAt: number | null
+  latestMessage: string
+  latestKind: string
+  reportPath: string
+}
+
 /**
  * 调用 IPC 接口并自动解包返回结果
  * 后端统一返回 { success, data?, message? } 格式
@@ -43,6 +54,19 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getBiliStatus: () => invokeApi('bili:getStatus'),
   getBuildInfo: () => invokeApi('app:getBuildInfo'),
   exportDiagnostics: () => invokeApi('app:exportDiagnostics'),
+
+  // 每日故障报告 / 首页健康通知
+  getDiagnosticSummary: () => invokeApi('diagnostics:getSummary'),
+  getDiagnosticReport: (date?: string) => invokeApi('diagnostics:getReport', date),
+  exportDiagnosticReport: (date?: string) => invokeApi('diagnostics:exportReport', date),
+  reportDiagnosticEvent: (payload: { kind: string; message: string; stack?: string; task?: string; durationMs?: number }) =>
+    invokeApi('diagnostics:report-client', payload),
+  /** 监听今日健康摘要变化（主进程/渲染进程新增报错或卡顿后推送） */
+  onDiagnosticUpdated: (callback: (summary: DiagnosticSummaryPayload) => void) => {
+    const handler = (_e: unknown, summary: DiagnosticSummaryPayload) => callback(summary)
+    ipcRenderer.on('diagnostics:updated', handler)
+    return () => ipcRenderer.removeListener('diagnostics:updated', handler)
+  },
 
   // 批量并行合并
   batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) =>

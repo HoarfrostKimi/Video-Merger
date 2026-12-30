@@ -36,6 +36,31 @@
 
 本仓库对多种 AI 客户端的入口做了统一：`CLAUDE.md`、`GEMINI.md`、`.cursorrules`、`.github/copilot-instructions.md` 都只是指向本文件的指针（由 `check:docs` 保证不漂移）。
 
+## 0.1 日常报错 / 卡死自愈（首页健康通知 → 交给 AI）
+
+应用内置了每日故障报告与健康监测，**用户不需要手工翻日志**：
+
+- **首页健康通知**：当天出现报错、窗口无响应、主/渲染线程卡顿、进程崩溃、上次异常退出时，首页顶部会自动出现琥珀色通知卡，显示异常数量与最近一次摘要。
+  - 「复制报告给 AI」：把当天 Markdown 报告（已脱敏）复制到剪贴板，用户直接粘贴给任意 AI 即可开始排障；
+  - 「导出」：选择位置保存当天报告 `.md`；
+  - 点关闭后，有新异常（latestAt 更新）会再次提醒。
+- **报告落盘位置**（按用户本地日期切分，只保留最近 14 天）：
+  - 开发版（`userData` 在项目内）：`user-data/diagnostics/daily/YYYY-MM-DD.md`
+  - 安装版：`%APPDATA%\video-merger\diagnostics\daily\YYYY-MM-DD.md`
+  - 原始事件 JSONL：同目录上级 `diagnostics/history/YYYY-MM-DD.jsonl`（供精确复现/统计）
+  - 运行心跳：`diagnostics/runtime.json`；正常退出由 `before-quit` 写入 `clean:true`。安装版下次启动若上次只留下 `running:true` 心跳，会自动补记一条 `unclean-exit` 异常退出事件（开发模式关闭此推断，避免热重启误报）。
+  - 一键打印最近报告给终端里的 AI：`npm run maintenance:report`（也可加日期参数 `-- 2026-12-30`）。
+- **实现入口**（改这块先读这三处）：
+  - `src/main/diagnosticsStore.ts`：每日报告生成、脱敏（`redactDiagnosticText`）、事件上限/截断、异常退出检测（纯 Node，已由 `tests/diagnosticsStore.test.ts` 覆盖）；
+  - `src/main/ipc/diagnosticsIpc.ts`：IPC `diagnostics:*`（渲染层上报、首页摘要、复制/导出报告）；
+  - `src/main/index.ts`：`process` 未捕获异常、`BrowserWindow` 的 `unresponsive/responsive`、`render-process-gone`、`did-fail-load`、主进程事件循环看门狗（阻塞 ≥3 秒且 60 秒冷却）与 30 秒心跳；`src/renderer/src/App.tsx` 上报渲染层 `error/unhandledrejection` 与渲染线程卡顿（≥2.5 秒且 60 秒冷却）；`src/renderer/src/components/HealthBanner.tsx` 是首页通知卡。
+- **AI 收到故障报告后的标准维护流程**：
+  1. 先读报告顶部「构建与环境」和「事件明细」，确认 commit 是否对应当前仓库；优先处理 `hang / jank / crash / unclean-exit` 与重复出现的 `error`。
+  2. 本仓库内直接读 `user-data/diagnostics/daily/<日期>.md`（或让用户粘贴报告/运行 `npm run maintenance:report`），用 `CODEMAP.md` 定位相关文件；先复现或补测试（`tests/diagnosticsStore.test.ts` 是这块的回归测试）。
+  3. 做最小必要修复；不要为了日志报警去改业务行为或删掉告警。若新增诊断类型，同步更新 `DiagnosticKind` 注释/标签与测试。
+  4. 按硬规则跑 `npm run change -- 修复 "..."`（或功能）、需要时 `npm run map`，然后 `npm run check:all` 全通过，再本地 `git commit`（**绝不 push**）。
+  5. 报告保持脱敏，不把用户密码/token/cookie 写进报告或贴到公开渠道；不要把诊断报告目录（`user-data/diagnostics/`）提交进 git。
+
 ## 1. 项目是什么
 
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：

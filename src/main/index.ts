@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor } from 'electron'
 import { join, basename, resolve } from 'path'
 import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
@@ -48,6 +48,8 @@ import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
+import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
+import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
@@ -255,6 +257,89 @@ function destroyTray(): void {
   }
 }
 
+/**
+ * 记录主进程侧故障并即时推送给首页健康通知。
+ * 诊断存储自身失败会被吞掉，不影响业务主流程。
+ */
+function reportMainIncident(input: DiagnosticIncidentInput): void {
+  try {
+    const inc = diagnosticsStore.append(input)
+    if (inc) pushDiagnosticsSummary(mainWindow, diagnosticsStore)
+  } catch {
+    // ignore
+  }
+}
+
+/** 绑定窗口级健康检测：无响应、渲染进程崩溃、页面加载失败 */
+function attachWindowHealth(win: BrowserWindow): void {
+  let hangStartedAt = 0
+  let hangLogged = false
+  let hangTimer: NodeJS.Timeout | null = null
+
+  win.on('unresponsive', () => {
+    if (hangStartedAt) return
+    hangStartedAt = Date.now()
+    hangLogged = false
+    hangTimer = setTimeout(() => {
+      if (!hangStartedAt || hangLogged) return
+      const durationMs = Date.now() - hangStartedAt
+      hangLogged = true
+      reportMainIncident({
+        kind: 'hang',
+        source: 'window',
+        message: `应用窗口无响应超过 ${Math.max(1, Math.round(durationMs / 1000))} 秒（尚未恢复）`,
+        durationMs,
+        context: { windowTitle: win.getTitle() },
+      })
+    }, 5000)
+    hangTimer.unref?.()
+  })
+
+  win.on('responsive', () => {
+    if (!hangStartedAt) return
+    const durationMs = Date.now() - hangStartedAt
+    if (hangTimer) {
+      clearTimeout(hangTimer)
+      hangTimer = null
+    }
+    if (!hangLogged && durationMs >= 500) {
+      reportMainIncident({
+        kind: 'hang',
+        source: 'window',
+        message: `应用窗口无响应 ${(durationMs / 1000).toFixed(1)} 秒后恢复`,
+        durationMs,
+        context: { windowTitle: win.getTitle() },
+      })
+    }
+    hangStartedAt = 0
+    hangLogged = false
+  })
+
+  win.on('closed', () => {
+    if (hangTimer) clearTimeout(hangTimer)
+  })
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return
+    reportMainIncident({
+      kind: 'crash',
+      source: 'window',
+      message: `渲染进程异常退出（${details.reason}）`,
+      context: { reason: details.reason, exitCode: details.exitCode },
+    })
+  })
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return
+    reportMainIncident({
+      kind: 'error',
+      source: 'window',
+      message: `页面加载失败（${errorCode} ${errorDescription}）`,
+      context: { errorCode, errorDescription, url: validatedURL },
+    })
+  })
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1100,
@@ -270,6 +355,7 @@ function createWindow(): void {
       sandbox: false
     }
   })
+  attachWindowHealth(mainWindow)
 
   mainWindow.on('ready-to-show', () => {
     mainWindow!.show()
@@ -1313,12 +1399,82 @@ app.on('second-instance', () => {
   }
 })
 
-// 全局未捕获异常处理
+// ============ 每日故障报告 / 健康监测 ============
+// 放在单实例锁之后初始化：第二个实例直接退出，不会覆盖运行心跳或污染故障记录。
+const diagnosticsStore = new DiagnosticsStore(app.getPath('userData'), {
+  // 开发模式经常热重启主进程，关闭“异常退出”推断避免误报；安装版完整开启
+  detectUncleanExit: !is.dev,
+  getMeta: () => ({
+    buildInfo: {
+      ...__APP_BUILD_INFO__,
+      appVersion: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: `${process.platform} ${process.arch}`,
+    },
+    runtime: {
+      isMerging: getIsMerging(),
+      activeMerges: getActiveMergeCount(),
+      cdpUploadRunning,
+      cdpStatusText,
+      windowVisible: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible(),
+    },
+  }),
+})
+registerDiagnosticsIpc({ store: diagnosticsStore, getMainWindow: () => mainWindow })
+diagnosticsStore.beginSession()
+
+let healthWatchdogTimer: NodeJS.Timeout | null = null
+let sessionHeartbeatTimer: NodeJS.Timeout | null = null
+
+/** 主进程事件循环卡顿看门狗 + 30 秒存活心跳（用于发现卡死、异常退出与跨天切报告） */
+function startHealthWatchdog(): void {
+  let lastTick = Date.now()
+  let lastJankLogAt = 0
+  healthWatchdogTimer = setInterval(() => {
+    const now = Date.now()
+    const driftMs = now - lastTick - 2000
+    lastTick = now
+    if (driftMs >= 3000 && now - lastJankLogAt > 60000) {
+      lastJankLogAt = now
+      reportMainIncident({
+        kind: 'jank',
+        source: 'watchdog',
+        message: `主进程事件循环阻塞约 ${(driftMs / 1000).toFixed(1)} 秒`,
+        durationMs: driftMs,
+      })
+    }
+  }, 2000)
+  healthWatchdogTimer.unref?.()
+
+  sessionHeartbeatTimer = setInterval(() => diagnosticsStore.heartbeat(), 30000)
+  sessionHeartbeatTimer.unref?.()
+
+  powerMonitor.on('suspend', () => { lastTick = Date.now() })
+  powerMonitor.on('resume', () => { lastTick = Date.now() })
+}
+
+// 全局未捕获异常处理：既保留控制台输出，也进入每日故障报告，首页可一键复制给 AI
 process.on('uncaughtException', (error) => {
   console.error('[App] 未捕获的异常:', error)
+  reportMainIncident({
+    kind: 'error',
+    source: 'main',
+    message: error?.message || String(error),
+    stack: error?.stack,
+    context: { name: error?.name },
+  })
 })
 process.on('unhandledRejection', (reason) => {
   console.error('[App] 未处理的 Promise 拒绝:', reason)
+  const err = reason instanceof Error ? reason : null
+  reportMainIncident({
+    kind: 'unhandled-rejection',
+    source: 'main',
+    message: err ? err.message : typeof reason === 'string' ? reason : JSON.stringify(reason),
+    stack: err?.stack,
+  })
 })
 
 // 应用启动
@@ -1333,6 +1489,7 @@ app.whenReady().then(() => {
   })
 
   createWindow()
+  startHealthWatchdog()
 
   // 启动手机控制服务器
   const config = loadConfig()
@@ -1428,6 +1585,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   forceQuit = true
+  // 标记本次为正常退出，避免下次启动误报“异常退出”
+  try { diagnosticsStore.endSession() } catch { /* ignore */ }
+  if (healthWatchdogTimer) { clearInterval(healthWatchdogTimer); healthWatchdogTimer = null }
+  if (sessionHeartbeatTimer) { clearInterval(sessionHeartbeatTimer); sessionHeartbeatTimer = null }
   // 退出前终止仍在跑的 ffmpeg 子进程，避免残留进程继续写临时文件
   try { cancelAllMerges() } catch { /* ignore */ }
   stopControlServer()

@@ -25,6 +25,7 @@
     "change": "node scripts/add-change.mjs",
     "map": "node scripts/gen-codemap.mjs",
     "ai:context": "node scripts/ai-context.mjs",
+    "maintenance:report": "node scripts/daily-diagnostics.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "mcp:server": "node scripts/mcp-server.mjs"
   },

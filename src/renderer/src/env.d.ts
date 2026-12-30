@@ -1,5 +1,23 @@
 /// <reference types="vite/client" />
 
+interface DiagnosticSummary {
+  date: string
+  total: number
+  errors: number
+  hangs: number
+  latestAt: number | null
+  latestMessage: string
+  latestKind: string
+  reportPath: string
+}
+
+interface DiagnosticReport {
+  date: string
+  path: string
+  markdown: string
+  summary: DiagnosticSummary
+}
+
 interface Window {
   api: {
     // 配置
@@ -22,6 +40,12 @@ interface Window {
     getBiliStatus: () => Promise<{ running: boolean; message: string; startedAt: number }>
     getBuildInfo: () => Promise<{ version: string; commit: string; branch: string; builtAt: string; appVersion: string; electron: string; chrome: string; node: string; packaged: boolean }>
     exportDiagnostics: () => Promise<{ canceled: boolean; filePath?: string; screenshots?: number }>
+    // 每日故障报告 / 首页健康通知
+    getDiagnosticSummary: () => Promise<DiagnosticSummary>
+    getDiagnosticReport: (date?: string) => Promise<DiagnosticReport>
+    exportDiagnosticReport: (date?: string) => Promise<{ canceled: boolean; filePath?: string; date?: string }>
+    reportDiagnosticEvent: (payload: { kind: string; message: string; stack?: string; task?: string; durationMs?: number }) => Promise<void>
+    onDiagnosticUpdated: (callback: (summary: DiagnosticSummary) => void) => () => void
     // 批量并行合并
     batchMergeVideos: (tasks: Array<{ taskId: string; filePaths: string[]; outputPath: string; folderName: string }>, concurrency?: number) => Promise<Array<{ taskId: string; folderName: string; success: boolean; warning?: string; error?: string; skippedCount?: number }>>
     // 进度（轮询获取）

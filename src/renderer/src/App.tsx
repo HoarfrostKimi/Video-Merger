@@ -39,6 +39,70 @@ function App(): JSX.Element {
     }
   }
 
+  // 渲染层错误上报 + 主线程卡顿看门狗：异常写入每日故障报告，首页健康通知会提示
+  useEffect(() => {
+    if (!window.api?.reportDiagnosticEvent) return
+    const report = (payload: { kind: string; message: string; stack?: string; task?: string; durationMs?: number }): void => {
+      try {
+        void window.api.reportDiagnosticEvent(payload).catch(() => { /* 上报失败不影响界面 */ })
+      } catch {
+        // ignore
+      }
+    }
+
+    const onError = (event: ErrorEvent): void => {
+      const msg = event.message || '渲染进程脚本错误'
+      report({
+        kind: 'error',
+        message: msg,
+        stack: event.error?.stack,
+        task: `renderer@${event.filename || 'unknown'}:${event.lineno || 0}:${event.colno || 0}`
+      })
+    }
+    const onRejection = (event: PromiseRejectionEvent): void => {
+      const reason = event.reason
+      const err = reason instanceof Error ? reason : null
+      report({
+        kind: 'unhandled-rejection',
+        message: err ? err.message : typeof reason === 'string' ? reason : JSON.stringify(reason),
+        stack: err?.stack,
+        task: 'renderer-promise'
+      })
+    }
+
+    let lastTick = performance.now()
+    let lastJankAt = 0
+    const onVisibilityChange = (): void => {
+      // 页面隐藏/切回时计时器会被节流或暂停，重置基准避免误报
+      lastTick = performance.now()
+    }
+    const jankTimer = window.setInterval(() => {
+      const now = performance.now()
+      const delta = now - lastTick
+      lastTick = now
+      if (document.visibilityState !== 'visible') return
+      if (delta >= 2500 && now - lastJankAt >= 60000) {
+        lastJankAt = now
+        report({
+          kind: 'jank',
+          message: `页面渲染卡顿约 ${(delta / 1000).toFixed(1)} 秒`,
+          durationMs: Math.round(delta),
+          task: 'renderer-main-thread'
+        })
+      }
+    }, 1000)
+
+    window.addEventListener('error', onError)
+    window.addEventListener('unhandledrejection', onRejection)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(jankTimer)
+      window.removeEventListener('error', onError)
+      window.removeEventListener('unhandledrejection', onRejection)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
   const themeConfig = useMemo(() => ({
     algorithm: darkMode ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
