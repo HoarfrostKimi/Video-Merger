@@ -145,7 +145,6 @@ export async function runBiliUpload(
   // 读不到状态一律保守保留（见 openUploadPage / decideOldUploadTab）。
   let first: { conn: CdpConnection; sessionId: string; targetId: string } | null = null
   let driver: Driver | null = null
-  const extraConns: CdpConnection[] = []
 
   try {
     first = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
@@ -155,16 +154,8 @@ export async function runBiliUpload(
 
     await waitPageReady(driver, onLog)
 
-    // 每个视频独立标签页（旧页保持打开等待自动提交，绝不导航/关闭）
-    const newPage = async (): Promise<Driver> => {
-      const p = await openUploadPage(browser.port, UPLOAD_URL, onLog, true)
-      extraConns.push(p.conn)
-      const nd = new Driver(p.conn, p.sessionId, onLog)
-      await waitPageReady(nd, onLog)
-      return nd
-    }
-
-    const uploader = new BiliUploader(driver, opts, onLog, newPage)
+    // 同一页面按顺序投完本批所有视频（恢复 12-30 之前旧版流程：第 2 个起用「添加视频」+ 点卡片切表单）
+    const uploader = new BiliUploader(driver, opts, onLog)
     const tasks: UploadTask[] = filePaths.map((p) => ({ path: p }))
     const result = await uploader.runBatch(tasks)
 
@@ -194,7 +185,5 @@ export async function runBiliUpload(
       try { await first.conn.send('Target.closeTarget', { targetId: first.targetId }) } catch { /* ignore */ }
     }
     if (first) { first.conn.close() }
-    // 只关闭 CDP 连接，不关标签页（提前投稿的等待自动提交页必须保持打开）
-    for (const c of extraConns) { try { c.close() } catch { /* ignore */ } }
   }
 }

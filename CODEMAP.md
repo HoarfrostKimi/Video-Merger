@@ -61,7 +61,7 @@
 - `src/main/biliUploader/pageAgent.ts` — 页面探针注入源码入口（实现见同目录 pageAgentSource.js，经 Vite ?raw 原样内联）
   导出: `PAGE_AGENT_SOURCE`、`AGENT_GLOBAL`
 - `src/main/biliUploader/pageAgentSource.js`
-- `src/main/biliUploader/uploader.ts` — 投稿编排：不等上传完成，表单填完立刻点「立即投稿」（B站 上传完后自动提交）；每个视频独立标签页、独立稿件
+- `src/main/biliUploader/uploader.ts` — 投稿编排：同一页面按顺序逐个填表，表单填完立刻点「立即投稿」（不等上传，B站 排队自动提交）
   导出: `limitBiliTitle`、`parseTitle`、`cleanTitle`、`BiliUploader`、`TIMEOUTS`、`BILI_TITLE_MAX`
 
 ## src/preload

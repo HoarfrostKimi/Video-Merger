@@ -388,8 +388,7 @@ describe('封面「完成」按钮探针（被窗口下沿截断场景）', () =
 function makeUploader(
   overrides: Record<string, any> = {},
   driverOverrides: Record<string, any> = {},
-  opts: any = {},
-  newPage?: () => Promise<any>
+  opts: any = {}
 ) {
   const calls: Array<{ method: string; args: any[] }> = []
   const fakeDriver: any = {
@@ -408,7 +407,7 @@ function makeUploader(
     waitForOrThrow: async (fn: any) => fn(),
     ...driverOverrides,
   }
-  const u: any = new BiliUploader(fakeDriver, { visibility: '仅自己可见', strictVerify: true, ...opts }, () => {}, newPage)
+  const u: any = new BiliUploader(fakeDriver, { visibility: '仅自己可见', strictVerify: true, ...opts }, () => {})
   Object.assign(u, overrides)
   return { u, calls, fakeDriver }
 }
@@ -530,29 +529,13 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
     expect(await mk({ waitAuto: false, submitting: false }, { text: '投稿成功' }).u.confirmSubmitted()).toEqual({ how: 'landed' })
   })
 
-  it('一稿一页跑 2 个视频：各自走主上传区与 1 卡片断言，第 2 个新开独立标签页（绝不导航上一页），标题/封面各用各的', async () => {
+  it('同页按顺序投 2 个视频（恢复旧版流程）：第 1 个走主上传区，第 2 个点「添加视频」并点卡片切表单；全程不换页/不导航', async () => {
     const order: string[] = []
     const titleArgs: string[] = []
     const coverArgs: string[] = []
     const verifyArgs: Array<number | undefined> = []
-
-    const mkDriver = (): any => ({
-      conn: { isClosed: false },
-      screenshot: async () => null,
-      sleep: async () => {},
-      ensureAgent: async () => {},
-      navigate: async (url: string) => { order.push(`navigate:${url}`) },
-      waitForOrThrow: async (fn: any) => fn(),
-      setFileToInput: async (files: string[]) => { order.push(`setVideo:${files[0]}`) },
-      setFileViaAddVideo: async (files: string[]) => { order.push(`setAddVideo:${files[0]}`) },
-      call: async (method: string) => {
-        if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
-        if (method === 'findTitleInput') return { ok: true }
-        if (method === 'countTaskCards') return { count: 1, texts: ['a'] }
-        return { ok: true }
-      }
-    })
-    const driverB = mkDriver()
+    const cardClicks: any[] = []
+    let cardCount = 1
 
     const { u } = makeUploader({
       waitRiskCaptchaCleared: async () => {},
@@ -563,100 +546,53 @@ describe('BiliUploader 实例行为契约（真实方法执行）', () => {
       setVisibilityStrict: async () => { order.push('vis') },
       setCoverStrict: async (p: string) => { coverArgs.push(p); order.push('cover'); return { ratio43: null, ratio169: null } },
       ensureFormFilled: async () => { order.push('review'); return { ratio43: null, ratio169: null } },
-      verifyBeforeSubmit: async (_t: string, cards?: number) => { verifyArgs.push(cards); order.push(`verify:${u.d === driverB ? 'B' : 'A'}`) },
-      submitStrict: async () => { order.push(`submit:${u.d === driverB ? 'B' : 'A'}`) },
-    }, mkDriver(), {}, async () => { order.push('newPage'); return driverB })
+      verifyBeforeSubmit: async (_t: string, cards?: number) => { verifyArgs.push(cards); order.push('verify') },
+      submitStrict: async () => { order.push('submit') },
+    }, {
+      ensureAgent: async () => {},
+      navigate: async (url: string) => { order.push(`navigate:${url}`) },
+      waitForOrThrow: async (fn: any) => fn(),
+      clickRect: async (c: any) => { cardClicks.push(c); order.push('clickCard') },
+      setFileToInput: async (files: string[]) => { order.push(`setVideo:${files[0]}`) },
+      setFileViaAddVideo: async (files: string[]) => { order.push(`setAddVideo:${files[0]}`); cardCount++ },
+      call: async (method: string) => {
+        if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
+        if (method === 'findTitleInput') return { ok: true }
+        if (method === 'findTaskCard') return { ok: true, c: { x: 10, y: 20 }, index: 1 }
+        if (method === 'countTaskCards') return { count: cardCount, texts: cardCount === 2 ? ['a', 'b'] : ['a'] }
+        return { ok: true }
+      }
+    })
 
     const r = await u.runBatch([{ path: 'D:/a.mp4' }, { path: 'D:/b.mp4' }])
     expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
     expect(r.succeeded).toBe(2)
 
-    // 两个视频都走主上传区（一个视频一个稿件，绝不走「添加视频」分P），不再点卡片
+    // 第 1 个走主上传区，第 2 个用「添加视频」加进同一页面并点它的卡片，绝不导航/新开页
     expect(order).toContain('setVideo:D:/a.mp4')
-    expect(order).toContain('setVideo:D:/b.mp4')
-    expect(order).not.toContain('setAddVideo:D:/b.mp4')
-
-    // 第 2 个在第 1 个 submit 完成之后先新开标签页再用新页 setVideo（绝不 navigate 上一页）
-    const firstSubmit = order.indexOf('submit:A')
-    const secondSubmit = order.indexOf('submit:B')
-    const iNewPage = order.indexOf('newPage')
-    const iSet2 = order.indexOf('setVideo:D:/b.mp4')
+    expect(order).toContain('setAddVideo:D:/b.mp4')
     expect(order.some((x) => x.startsWith('navigate:'))).toBe(false)
-    expect(iNewPage).toBeGreaterThan(firstSubmit)
-    expect(iNewPage).toBeLessThan(iSet2)
-    expect(iSet2).toBeLessThan(secondSubmit)
-    expect(order.filter((x) => x === 'newPage')).toHaveLength(1)
-    // 第 2 个视频的终检在独立新页上做
-    expect(order).toContain('verify:B')
+    expect(cardClicks).toEqual([{ x: 10, y: 20 }])
 
-    // 每个视频写文件前都清草稿并断言 0 卡片，表单阶段断言 1 卡片
-    expect(order.filter((x) => x === 'assert:0:上传前')).toHaveLength(2)
-    expect(order.filter((x) => x === 'assert:1:上传视频后')).toHaveLength(2)
-    expect(verifyArgs).toEqual([1, 1])
+    const firstSubmit = order.indexOf('submit')
+    const secondSubmit = order.lastIndexOf('submit')
+    expect(order.indexOf('setAddVideo:D:/b.mp4')).toBeGreaterThan(firstSubmit)
+    expect(order.indexOf('clickCard')).toBeGreaterThan(firstSubmit)
+    expect(order.indexOf('clickCard')).toBeLessThan(secondSubmit)
 
-    // 标题/封面按各自视频传参，所有表单与复核步骤都在各自「投稿」之前
+    // 第 1 个硬断言 2 次（上传后 + 投稿前，均为 1 张），第 2 个起不再硬断言卡片数，但终检仍核对表单并传入实际卡片数
+    expect(order.filter((x) => x === 'assert:0:上传前')).toHaveLength(1)
+    expect(order.filter((x) => x === 'assert:1:上传视频后')).toHaveLength(1)
+    expect(order.filter((x) => x === 'assert:1:投稿前')).toHaveLength(1)
+    expect(verifyArgs).toEqual([1, 2])
+
     expect(titleArgs).toEqual(['a', 'b'])
     expect(coverArgs).toEqual(['D:/a.mp4', 'D:/b.mp4'])
-    for (const label of ['title', 'decl', 'vis', 'cover', 'review']) {
+    for (const label of ['title', 'decl', 'vis', 'cover', 'review', 'verify']) {
       expect(order.indexOf(label)).toBeLessThan(firstSubmit)
       expect(order.lastIndexOf(label)).toBeLessThan(secondSubmit)
       expect(order.lastIndexOf(label)).toBeGreaterThan(firstSubmit)
     }
-    expect(order.indexOf('verify:A')).toBeLessThan(firstSubmit)
-    expect(order.indexOf('verify:B')).toBeGreaterThan(firstSubmit)
-    expect(order.indexOf('verify:B')).toBeLessThan(secondSubmit)
-  })
-
-  it('提前投稿模式：不等上传完成直接点投稿、不等落地；第 2 个视频新开独立标签页而不是导航（不打断上一页自动提交）', async () => {
-    const order: string[] = []
-    const mkDriver = (tag: string): any => ({
-      conn: { isClosed: false },
-      screenshot: async () => null,
-      sleep: async () => {},
-      ensureAgent: async () => {},
-      call: async (method: string) => {
-        if (method === 'findVideoInput') return { ok: true, primary: true, selector: '.bcc-upload-wrapper input' }
-        if (method === 'findSubmitButton') return { ok: true, enabled: true, c: { x: 1, y: 1 } }
-        return { ok: true }
-      },
-      waitFor: async (fn: any) => (await fn()) || null,
-      waitForOrThrow: async (fn: any) => fn(),
-      setFileToInput: async (files: string[]) => { order.push(`setVideo:${tag}:${files[0]}`) },
-      navigate: async (url: string) => { order.push(`navigate:${url}`) },
-    })
-    const driverA = mkDriver('A')
-    const driverB = mkDriver('B')
-    const u: any = new BiliUploader(
-      driverA,
-      { visibility: '仅自己可见', strictVerify: true },
-      () => {},
-      async () => { order.push('newPage'); return driverB }
-    )
-    Object.assign(u, {
-      waitRiskCaptchaCleared: async () => {},
-      dismissDraftRecovery: async () => {},
-      assertCardCount: async () => {},
-      setTitleStrict: async () => {},
-      setDeclarationStrict: async () => {},
-      setVisibilityStrict: async () => {},
-      setCoverStrict: async () => ({ ratio43: null, ratio169: null }),
-      ensureFormFilled: async () => ({ ratio43: null, ratio169: null }),
-      verifyBeforeSubmit: async () => {},
-      waitUploadComplete: async () => { order.push('waitUpload') },
-      clickSubmit: async () => { order.push(`click:${u.d === driverA ? 'A' : 'B'}`) },
-      confirmSubmitted: async () => ({ how: 'waitAuto' }),
-      waitSubmissionLanded: async () => { order.push('landed') },
-    })
-    const r = await u.runBatch([{ path: 'D:/a.mp4' }, { path: 'D:/b.mp4' }])
-    expect(r.ok, JSON.stringify(r.results.map((x: any) => x.error))).toBe(true)
-    expect(r.succeeded).toBe(2)
-    expect(order).not.toContain('waitUpload')
-    expect(order).not.toContain('landed')
-    expect(order.some((x) => x.startsWith('navigate:'))).toBe(false)
-    // 第 1 个用原页 driverA；第 2 个先 newPage 再用 driverB 上传/点投稿
-    expect(order.filter((x) => x.startsWith('click:') || x === 'newPage' || x.startsWith('setVideo:'))).toEqual([
-      'setVideo:A:D:/a.mp4', 'click:A', 'newPage', 'setVideo:B:D:/b.mp4', 'click:B',
-    ])
   })
 
   it('dismissDraftRecovery 多轮轮询遇到草稿弹窗时点击「不用了」并等弹窗消失', async () => {
