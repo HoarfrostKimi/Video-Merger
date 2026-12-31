@@ -14,7 +14,7 @@
 
 1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
-3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、双 strict tsc、全量 Vitest、内置录播回归、生产构建 8 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、ESLint、双 strict tsc、全量 Vitest、内置录播回归、生产构建 9 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
    - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
@@ -95,13 +95,14 @@ src/
 │       ├── browserState.ts      # 仅对自有 bili-profile 的 Local State 原子开启 background_mode
 │       ├── cdp.ts               # WebSocket CDP 连接、回环 URL 白名单、超时 terminate
 │       ├── driver.ts            # 隔离世界探针注入、真 file chooser 视频注入、封面双比例槽位
-│       ├── uploader.ts          # BiliUploader 批量/单视频步骤、终检、提交正信号、标题解析
+│       ├── uploader.ts          # BiliUploader 批量/单视频步骤、终检、提交正信号（标题解析/超时常量从 title.ts 重导出）
+│       ├── title.ts             # parseTitle/cleanTitle/limitBiliTitle 与 TIMEOUTS（纯函数，无 DOM/Electron 依赖）
 │       ├── pageAgent.ts         # 通过 ?raw 原样导入探针字符串
 │       ├── pageAgentSource.js   # 页面内同步探针（必须纯同步：禁止 setTimeout/Promise/await）
 │       └── frame.ts             # FFmpeg 截帧（4:3 / 16:9）
 ├── preload/index.ts             # contextBridge 仅暴露受控 window.api（无 electronAPI，不透传事件对象）
 ├── shared/                      # 主进程与渲染进程共享纯逻辑（配置范围 configRules、命名 naming、筛选 groupFilter）
-└── renderer/src/                # React UI（pages/Home.tsx + hooks/ useAppConfig/useScanWorkspace/useUploadFlow/useMergeController；pages/SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板）
+└── renderer/src/                # React UI（pages/Home.tsx + hooks/ useAppConfig/useScanWorkspace/useUploadFlow/useMergeController；pages/SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板；assets/styles/global.css 为仅含 @import 的样式入口，分节样式在 assets/styles/global/01~09-*.css，顺序即层叠顺序）
 
 bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 ├── src/content/                 # 源码（模块化 ES module）
@@ -133,7 +134,10 @@ npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
 npm run check:docs     # 纯本地文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针 + 路径有效性，不碰 git 远端）
 npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
-npm run check:all      # AI 一站式 8 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
+npm run check:all      # AI 一站式 9 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
+npm run lint           # ESLint 静态检查（src + tests；含 @typescript-eslint 推荐规则、禁显式 any、react-hooks 规则）
+npm run lint:fix       # ESLint 自动修复可修项
+npm run format         # Prettier 格式化指定文件：npm run format -- <文件...>（未全仓强制，避免无关大 diff）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
 npm run logs:app       # 打印主进程运行日志尾部（userData/logs；可加日期与行数，如 -- 2026-12-31 200）

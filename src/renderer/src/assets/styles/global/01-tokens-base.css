@@ -1,0 +1,145 @@
+/* ==========================================================================
+   Video Merger · Aurora Glass 工作台
+   Apple Liquid Glass inspired design system (light / dark)
+   ========================================================================== */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+:root {
+  --vm-font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --vm-mono: 'SF Mono', 'Cascadia Code', 'Consolas', 'Menlo', monospace;
+
+  --vm-bg: #eef2fb;
+  --vm-text: #0b1220;
+  --vm-text-2: #5b667a;
+  --vm-text-3: #8b95a8;
+
+  --vm-accent: #0a84ff;
+  --vm-accent-strong: #0071e3;
+  --vm-accent-2: #5e5ce6;
+  --vm-accent-3: #64d2ff;
+  --vm-success: #30c759;
+  --vm-warning: #ff9f0a;
+  --vm-danger: #ff453a;
+
+  --vm-glass: rgba(255, 255, 255, 0.56);
+  --vm-glass-strong: rgba(255, 255, 255, 0.76);
+  --vm-glass-soft: rgba(255, 255, 255, 0.34);
+  --vm-glass-border: rgba(255, 255, 255, 0.72);
+  --vm-glass-inner: rgba(255, 255, 255, 0.9);
+  --vm-hairline: rgba(15, 23, 42, 0.08);
+  --vm-hover: rgba(10, 132, 255, 0.07);
+
+  --vm-shadow-card: 0 24px 64px -26px rgba(30, 52, 110, 0.36), 0 2px 8px rgba(30, 52, 110, 0.05);
+  --vm-shadow-soft: 0 12px 34px -16px rgba(30, 52, 110, 0.24), 0 1px 2px rgba(30, 52, 110, 0.04);
+  --vm-shadow-pop: 0 28px 70px -18px rgba(20, 40, 95, 0.42);
+
+  --vm-radius-xl: 30px;
+  --vm-radius-lg: 22px;
+  --vm-radius-md: 16px;
+  --vm-radius-sm: 12px;
+
+  --vm-blob-1: #8ec5ff;
+  --vm-blob-2: #c4b5fd;
+  --vm-blob-3: #ffd6e7;
+  --vm-blob-4: #ffe8b5;
+
+  /* Legacy tokens used by existing components */
+  --color-bg-layout: #eef2fb;
+  --color-bg-header: transparent;
+  --color-bg-card: rgba(255, 255, 255, 0.62);
+  --color-bg-info: rgba(10, 132, 255, 0.1);
+  --color-bg-hover: rgba(255, 255, 255, 0.55);
+  --color-bg-row-hover: rgba(10, 132, 255, 0.07);
+  --color-border-base: rgba(15, 23, 42, 0.08);
+  --color-border-card: rgba(15, 23, 42, 0.16);
+  --color-border-info: rgba(10, 132, 255, 0.25);
+  --color-text-primary: #0b1220;
+  --color-text-secondary: #5b667a;
+  --color-success: #30c759;
+  --color-primary: #0a84ff;
+  --color-warning: #ff9f0a;
+  --color-danger: #ff453a;
+  --shadow-card: var(--vm-shadow-soft);
+  --shadow-card-hover: var(--vm-shadow-card);
+  --shadow-header: none;
+}
+
+[data-theme='dark'] {
+  --vm-bg: #070b18;
+  --vm-text: #f3f6fe;
+  --vm-text-2: #9ba7c2;
+  --vm-text-3: #6f7b96;
+
+  --vm-accent: #0a84ff;
+  --vm-accent-strong: #409cff;
+  --vm-accent-2: #7d7aff;
+  --vm-accent-3: #64d2ff;
+  --vm-success: #30d158;
+  --vm-warning: #ff9f0a;
+  --vm-danger: #ff453a;
+
+  --vm-glass: rgba(18, 25, 46, 0.58);
+  --vm-glass-strong: rgba(24, 33, 58, 0.78);
+  --vm-glass-soft: rgba(255, 255, 255, 0.055);
+  --vm-glass-border: rgba(255, 255, 255, 0.13);
+  --vm-glass-inner: rgba(255, 255, 255, 0.16);
+  --vm-hairline: rgba(255, 255, 255, 0.08);
+  --vm-hover: rgba(10, 132, 255, 0.14);
+
+  --vm-shadow-card: 0 30px 80px -24px rgba(0, 0, 0, 0.75), 0 2px 10px rgba(0, 0, 0, 0.35);
+  --vm-shadow-soft: 0 16px 42px -18px rgba(0, 0, 0, 0.55), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --vm-shadow-pop: 0 34px 90px -18px rgba(0, 0, 0, 0.8);
+
+  --vm-blob-1: #1d4ed8;
+  --vm-blob-2: #6d28d9;
+  --vm-blob-3: #0e7490;
+  --vm-blob-4: #be185d;
+
+  --color-bg-layout: #070b18;
+  --color-bg-header: transparent;
+  --color-bg-card: rgba(18, 25, 46, 0.58);
+  --color-bg-info: rgba(10, 132, 255, 0.12);
+  --color-bg-hover: rgba(255, 255, 255, 0.06);
+  --color-bg-row-hover: rgba(10, 132, 255, 0.14);
+  --color-border-base: rgba(255, 255, 255, 0.08);
+  --color-border-card: rgba(255, 255, 255, 0.16);
+  --color-border-info: rgba(10, 132, 255, 0.35);
+  --color-text-primary: #f3f6fe;
+  --color-text-secondary: #9ba7c2;
+  --color-success: #30d158;
+  --color-primary: #0a84ff;
+  --color-warning: #ff9f0a;
+  --color-danger: #ff453a;
+  --shadow-card: var(--vm-shadow-soft);
+  --shadow-card-hover: var(--vm-shadow-card);
+  --shadow-header: none;
+}
+
+body {
+  font-family: var(--vm-font);
+  color: var(--vm-text);
+  background: var(--vm-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+  transition: background-color 0.4s ease, color 0.4s ease;
+}
+
+button {
+  font-family: inherit;
+}
+
+::selection {
+  background: rgba(10, 132, 255, 0.22);
+}

@@ -10,7 +10,7 @@
 //   2) 类名找不到时退到标题文案（首页推荐封面（4:3）/ 个人空间封面（16:9）），再退到顺序；
 //   3) 任何情况下都不许抛异常，失败必须带诊断信息。
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { PAGE_AGENT_SOURCE } from '../src/main/biliUploader/pageAgent'
 import { Driver } from '../src/main/biliUploader/driver'
 import { BiliUploader } from '../src/main/biliUploader/uploader'
@@ -391,7 +391,7 @@ describe('封面探针：按比例直接写各自的 image input（对齐插件 
         slotCalls++
         return slotOk
       },
-      waitFor: async (fn: any, opts: any) => {
+      waitFor: async (fn: any, _opts: any) => {
         for (let i = 0; i < 5; i++) {
           const r = await fn()
           if (r) return r

@@ -4,6 +4,7 @@
 export function sanitizeFileNamePart(input: unknown, maxLen = 100): string {
   const raw = typeof input === 'string' ? input : ''
   const cleaned = raw
+    // eslint-disable-next-line no-control-regex -- 刻意匹配 Windows 文件名不允许的控制字符
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
     .replace(/[. ]+$/g, '')
     .trim()

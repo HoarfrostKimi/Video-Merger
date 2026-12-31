@@ -15,6 +15,7 @@ export function buildCheckSteps({ pack = false } = {}) {
     { name: '扩展 dist 与源码一致性', command: node, args: ['scripts/check-extension-dist.mjs'] },
     { name: '文档与 CHANGELOG 一致性', command: node, args: ['scripts/check-docs.mjs'] },
     { name: '架构依赖方向检查', command: node, args: ['scripts/check-boundaries.mjs'] },
+    { name: 'ESLint 静态检查（any / React Hooks）', command: node, args: ['node_modules/eslint/bin/eslint.js', 'src', 'tests'] },
     { name: 'strict 类型检查 (tsconfig.node)', command: node, args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.node.json'] },
     { name: 'strict 类型检查 (tsconfig.web)', command: node, args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.web.json'] },
     { name: 'Vitest 全量单元与集成测试', command: node, args: ['scripts/run-vitest.mjs', 'run'] },

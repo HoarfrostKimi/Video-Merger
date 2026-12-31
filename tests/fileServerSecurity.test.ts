@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => testEnv.dir }
 }))
 
-const { saveConfig, loadConfig, invalidateConfigCache } = await import('../src/main/config')
+const { loadConfig, invalidateConfigCache } = await import('../src/main/config')
 const {
   registerFilesForServe, getUploadDone, resetUploadDone, stopFileServer
 } = await import('../src/main/fileServer')

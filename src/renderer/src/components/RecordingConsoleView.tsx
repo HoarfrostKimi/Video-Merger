@@ -71,8 +71,7 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
       if (!mountedRef.current || seq !== requestSeqRef.current) return
       if (!silent) setLoadError(formatApiError(e, '读取直播间数据失败'))
     } finally {
-      if (!mountedRef.current) return
-      if (!silent || tabRef.current === 'rooms') setLoading(false)
+      if (mountedRef.current && (!silent || tabRef.current === 'rooms')) setLoading(false)
     }
   }, [])
 

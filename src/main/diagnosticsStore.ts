@@ -257,7 +257,7 @@ export class DiagnosticsStore {
   }
 
   private buildMarkdown(date: string, incidents: DiagnosticIncident[]): string {
-    let meta: DiagnosticMeta = {}
+    let meta: DiagnosticMeta
     try {
       meta = this.getMeta() || {}
     } catch {

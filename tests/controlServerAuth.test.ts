@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs'
-import { join } from 'path'
 import { verifyPassword, isPasswordHash } from '../src/main/authUtils'
 
 const testEnv = vi.hoisted(() => ({

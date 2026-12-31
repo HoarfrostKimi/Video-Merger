@@ -66,7 +66,7 @@ describe('封面快照回放：真实 DOM 上的画布状态与出图判定', ()
   })
 
   it('封面「完成」按钮是 div.button.submit：findCoverConfirm 能定位，clickCoverConfirmDom 只触发一次真实监听', () => {
-    const { doc, agent, win, close } = loadSnapshot('cover-both-filled.html', { innerHeight: 874 })
+    const { doc, agent, close } = loadSnapshot('cover-both-filled.html', { innerHeight: 874 })
     try {
       const found = agent.findCoverConfirm()
       expect(found.ok).toBe(true)

@@ -84,7 +84,7 @@ export function pruneOldLogs(dir: string, today: Date, retentionDays: number): s
   const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (keep - 1))
   const cutoffKey = formatDateKey(cutoff)
   const removed: string[] = []
-  let names: string[] = []
+  let names: string[]
   try {
     names = readdirSync(dir)
   } catch {

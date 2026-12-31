@@ -360,6 +360,7 @@ const MAX_RECORDING_API_BODY = 64 * 1024
 export function buildRecordingApiUrl(base: string, rawPath: string): string | null {
   if (typeof rawPath !== 'string' || rawPath.length > 512) return null
   if (!rawPath.startsWith('/api/') || rawPath.startsWith('//')) return null
+  // eslint-disable-next-line no-control-regex -- 拒绝 URL 路径里的反斜杠与控制字符
   if (/[\\\u0000-\u001f]/.test(rawPath) || rawPath.includes('..')) return null
   try {
     const target = new URL(rawPath, base.endsWith('/') ? base : `${base}/`)

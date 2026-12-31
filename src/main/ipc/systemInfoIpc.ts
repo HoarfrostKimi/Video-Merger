@@ -2,9 +2,8 @@
 import { ipcMain, app, dialog, type BrowserWindow, type SaveDialogOptions } from 'electron'
 import { join } from 'path'
 import { writeFileSync } from 'fs'
-import { isFfmpegAvailable, getActiveMergeCount } from '../ffmpeg'
+import { isFfmpegAvailable } from '../ffmpeg'
 import { loadConfig } from '../config'
-import { getIsMerging } from '../mergeState'
 import { buildDiagnosticsZip } from '../diagnostics'
 import { getErrorMessage } from '../../shared/errorMessage'
 

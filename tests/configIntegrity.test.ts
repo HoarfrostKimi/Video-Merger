@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest'
 import { writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'fs'
-import { join } from 'path'
 
 const testEnv = vi.hoisted(() => ({
   dir: `${process.env.TEMP || '/tmp'}/vm-config-integrity-${process.pid}-${Math.random().toString(36).slice(2)}`

@@ -76,7 +76,8 @@ export function useScanWorkspace({ config, folderOpenedRef, websiteOpenedRef }: 
         }
       }
     })()
-    // 仅首次挂载执行：读取配置并用其中的目录完成首扫
+    // 仅首次挂载执行：读取配置并用其中的目录完成首扫（applyConfig 为稳定 useCallback，故意不列入依赖）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // 手机端/外部改配置后（config:updated 事件已修正频道名）完整同步配置与列表

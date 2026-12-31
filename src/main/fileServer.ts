@@ -192,7 +192,7 @@ async function handleFileRequest(req: IncomingMessage, res: ServerResponse): Pro
     sendText(404, 'File not found')
     return
   }
-  const { fileId, entry } = found
+  const { entry } = found
   entry.lastAccess = Date.now()
   const batch = activeBatches.get(entry.doneToken)
   if (batch) batch.lastAccess = Date.now()

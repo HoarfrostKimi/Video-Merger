@@ -10,7 +10,6 @@ import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
 import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { genSessionBaseName } from '../shared/naming'
-import { CONFIG_LIMITS } from '../shared/configRules'
 import { getInputFolders } from '../shared/inputFolders'
 import { getMobileHtml } from './mobilePanelHtml'
 export { getMobileHtml } from './mobilePanelHtml'
@@ -937,10 +936,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
           let outputName = genSessionBaseName(group) + '.mp4'
           if (claimedNames.has(outputName) || existsOnDisk(outputFolder, outputName)) {
             let n = 2
-            let altName = ''
-            do {
+            let altName = `${genSessionBaseName({ ...group, title: `${group.title}-${n++}` })}.mp4`
+            while (claimedNames.has(altName) || existsOnDisk(outputFolder, altName)) {
               altName = `${genSessionBaseName({ ...group, title: `${group.title}-${n++}` })}.mp4`
-            } while (claimedNames.has(altName) || existsOnDisk(outputFolder, altName))
+            }
             outputName = altName
           }
           claimedNames.add(outputName)

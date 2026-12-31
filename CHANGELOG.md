@@ -23,6 +23,9 @@
 - 新增 recordingApi 纯函数（parseQuickAddInputs、formatBytes/Duration/DateTime/Relative、resolveMediaUrl、formatApiError）单测；mobilePanel 空 catch 补充原因注释
 - Home.tsx 拆分出 useAppConfig / useScanWorkspace / useUploadFlow / useMergeController 四个 hooks，新增 shared/errorMessage 统一异常文案
 - 录播 VideosPanel / RoomsPanel 拆出预览 hooks、展示子组件与纯函数模型，全仓 catch-any 与 unknown 类型收口并补单测
+- 接入 ESLint（TS/TSX 推荐规则 + react-hooks + no-explicit-any，tests 对测试桩放宽）与 Prettier 配置，npm run lint 并入 check:all 成为第 9 道门禁；新增 lint:fix/format 脚本，暂不对全仓强制格式化
+- 新增 tests/recordingPanels.test.tsx（8 条 jsdom 交互测试），覆盖 VideosPanel 加载/点播/跟录回退/主播目录/搜索防抖与 RoomsPanel 统计筛选和主操作按钮
+- 拆分大文件：global.css 按原有分节拆到 assets/styles/global/ 下 9 个样式分片（global.css 仅保留 @import 聚合，层叠顺序不变）；uploader.ts 的标题解析与 TIMEOUTS 抽到 biliUploader/title.ts 并从 uploader.ts 重导出
 
 ### 修复
 

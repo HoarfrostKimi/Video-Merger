@@ -86,14 +86,16 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   }, [refreshFfmpegStatus])
 
   // 手机端删除文件等外部变化：刷新扫描与已合并列表
+  const { refreshScan } = scan
+  const { loadMergedFiles } = upload
   useEffect(() => {
     if (!window.api) return
     const unsubscribe = window.api.onFilesChanged(() => {
-      void scan.refreshScan(false)
-      void upload.loadMergedFiles()
+      void refreshScan(false)
+      void loadMergedFiles()
     })
     return unsubscribe
-  }, [scan.refreshScan, upload.loadMergedFiles])
+  }, [refreshScan, loadMergedFiles])
 
   const handleOpenCleanup = useCallback(() => setCleanupOpen(true), [])
 

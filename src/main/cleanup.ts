@@ -389,7 +389,7 @@ export async function cleanupStaleMergeTemps(outputFolder: string | undefined): 
   } catch { /* 目录不存在 */ }
 }
 
-let autoCleanupTimers: { startup: NodeJS.Timeout | null; interval: NodeJS.Timeout | null } = { startup: null, interval: null }
+const autoCleanupTimers: { startup: NodeJS.Timeout | null; interval: NodeJS.Timeout | null } = { startup: null, interval: null }
 
 /**
  * 启动自动清理调度：应用启动 30 秒后跑一次 + 每 24 小时一次。

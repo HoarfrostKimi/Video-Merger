@@ -166,7 +166,6 @@ export class Driver {
   ): Promise<T | null> {
     const interval = opts.intervalMs ?? 300
     const start = Date.now()
-    let lastErr: Error | null = null
     let lastErrNotice = Date.now()
     for (;;) {
       if (this.conn.isClosed) {
@@ -175,19 +174,18 @@ export class Driver {
       let res: T | null | false | undefined
       try {
         res = await probe()
-        lastErr = null
       } catch (err) {
         if (isFatalCdpError(err)) {
           throw new Error(`${opts.timeoutMessage || '等待失败'}：${(err as Error).message}。${CONNECTION_LOST_MESSAGE}`)
         }
         // 探针本身抛错（页面导航中、元素被重建等）视为「条件未满足」，继续轮询
-        lastErr = err as Error
+        const probeErr = err as Error
         if (Date.now() - lastErrNotice > 15000) {
           lastErrNotice = Date.now()
-          this.onLog(`   探针异常，仍在等待: ${lastErr.message}`)
+          this.onLog(`   探针异常，仍在等待: ${probeErr.message}`)
         }
         if (Date.now() - start >= opts.timeoutMs) {
-          throw new Error(`${opts.timeoutMessage || '等待超时'}（最后一次探针异常: ${lastErr.message}）`)
+          throw new Error(`${opts.timeoutMessage || '等待超时'}（最后一次探针异常: ${probeErr.message}）`)
         }
         await this.sleep(interval)
         continue
@@ -419,7 +417,7 @@ export class Driver {
    */
   async setCoverSlot(file: string, ratio: '43' | '169'): Promise<boolean> {
     const label = ratio === '169' ? '16:9' : '4:3'
-    let panel = await this.call<{ ok: boolean; active?: boolean; canvas?: Rect; title?: Rect; reason?: string }>(
+    const panel = await this.call<{ ok: boolean; active?: boolean; canvas?: Rect; title?: Rect; reason?: string }>(
       'coverRatioPanel',
       ratio
     )
@@ -597,7 +595,6 @@ export class Driver {
     // 每次注入前都**自己重新登记**一遍：注入会触发 Vue 重渲染，把 input 节点换掉，
     // 沿用上一次的引用/下标会报「未登记 cover file input（index=1）」
     // （2026-12-05 端到端实测：第一个视频就卡在这，明明 findCoverInputs 返回了 3 个）。
-    let elIndex = index
     let registered = false
     let listed = 0
     for (let attempt = 1; attempt <= 4 && !registered; attempt++) {
@@ -608,7 +605,7 @@ export class Driver {
         continue
       }
       // 比例入口变少时（B站 只留一个 input），退回第 0 个
-      elIndex = index < st.count ? index : 0
+      const elIndex = index < st.count ? index : 0
       registered = await this.eval<boolean>(`(() => {
         const list = (window.__biliAgentCoverInputs || [])
         const el = list[${elIndex}]

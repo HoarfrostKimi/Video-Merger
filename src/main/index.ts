@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor } from 'electron'
-import { join, basename, resolve } from 'path'
+import { join, basename } from 'path'
 import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
 import { execFile } from 'child_process'
@@ -62,12 +62,11 @@ import {
   type RecordingApiRequest,
 } from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
-import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
+import { registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import { PASSWORD_MASK } from './authUtils'
 import * as mergedFiles from './mergedFiles'
 import {
-  type MergedSession,
   parseSessionFromFilePaths,
   upsertMergedSessions,
   removeMergedSessionsByGroup,
@@ -108,11 +107,6 @@ function confirmQuitIfBusy(): boolean {
   confirmedTaskQuit = true
   forceQuit = true
   return true
-}
-
-function normDirKey(p: string): string {
-  const r = resolve(p)
-  return process.platform === 'win32' ? r.toLowerCase() : r
 }
 
 // 进度存储（渲染进程通过轮询获取，不依赖 contextBridge 的监听器回调）

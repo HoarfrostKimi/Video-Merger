@@ -1,7 +1,7 @@
 import ffmpeg from 'fluent-ffmpeg'
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
 import { join, dirname, basename } from 'path'
-import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync, closeSync, statSync, statfsSync } from 'fs'
+import { writeFileSync, unlinkSync, existsSync, mkdirSync, openSync, closeSync, statSync, statfsSync } from 'fs'
 import { rename, copyFile, unlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'

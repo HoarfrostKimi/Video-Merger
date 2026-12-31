@@ -294,7 +294,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
                 // autoSave=false：选择目录2时绝不提前覆盖磁盘上的主输入目录
                 const folder = await window.api.selectFolder(false)
                 dispatchDraft({ type: 'update', key: 'inputFolder2', value: folder })
-              } catch {}
+              } catch { /* 取消选择目录：保持原值不变 */ }
             }}>浏览</Button>
           </div>
         </div>
