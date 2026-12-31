@@ -57,3 +57,6 @@ reasonix.toml.bak
 
 # 录播回归测试的目录穿越夹具（中断后可能残留，不属于源码也不进安装包）
 recording-console/public-p0test/
+
+# 专用录制引擎运行时生成的日志（BililiveRecorder.Cli 写在自身目录下）
+resources/bin/logs/
