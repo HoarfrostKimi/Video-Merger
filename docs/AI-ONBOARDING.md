@@ -19,7 +19,7 @@
 | **渲染层（React）** | `src/renderer/src/` | 桌面 UI。主页面 `src/renderer/src/pages/Home.tsx`（持有大量状态、轮询与合并后动作）；设置抽屉 `src/renderer/src/pages/SettingsDrawer.tsx`；表格与各弹窗在 `src/renderer/src/components/` |
 | **Chrome 扩展（MV3）** | `bilibili-extension/` | **独立 npm 包（有自己的 `package.json` 和 `node_modules`）**，源码在 `bilibili-extension/src/content/`，用 esbuild 打包成单文件 `bilibili-extension/dist/content.js`（**该产物被 git 跟踪**）。不随安装包分发，用户手动在 `chrome://extensions` 加载目录 |
 | **手机控制 HTTP 服务 ×2** | `src/main/controlServer.ts`、`src/main/fileServer.ts` | ① 手机控制服务（默认端口 9820，`controlEnabled` 开启时监听 `0.0.0.0`）；② 文件服务（随机回环端口 `127.0.0.1`，仅供扩展下载待投稿视频与回报完成信号） |
-| **内置录播监控** | `recording-console/` + `src/main/recordingService.ts` + `src/renderer/src/components/RecordingConsoleView.tsx` | 主进程用独立 Node 子进程托管录播控制台（只监听 `127.0.0.1` 随机端口），左侧「录播」通过 `?embed=1` 加载；录制引擎仍是外部 biliLive-tools（18010），本服务退出不结束它 |
+| **内置录播工作区** | `recording-console/` + `src/main/recordingService.ts` + `src/renderer/src/components/RecordingConsoleView.tsx` + `src/renderer/src/components/recording/` | 主进程用独立 Node 子进程托管录播服务（只提供 `/api` 与 `/media`，只监听 `127.0.0.1` 随机端口）；App 内是原生 React「录播」页（房间管理 / 录像回放 / 录播设置），「监控室」是独立原生窗口 `src/renderer/src/components/MonitorWallWindow.tsx`；录制引擎仍是外部 biliLive-tools（18010），本服务退出不结束它 |
 
 ### 1.2 两种投稿引擎对比（最容易改错的地方）
 
@@ -31,7 +31,7 @@
 | 浏览器 profile | 默认独立 profile `AppData/Roaming/video-merger/bili-profile`（首次需扫码登录一次） | 用户系统默认浏览器日常 profile（装扩展的那个浏览器） |
 | 文件怎么进页面 | CDP `DOM.setFileInputFiles` 走真 `Page.fileChooserOpened`（`isTrusted=true`） | 扩展 content script 内 `fetch` 下载 Blob 后 `DataTransfer` 写入 `input.files` 派发 `change` |
 | 封面 | FFmpeg 先截好 4:3 与 16:9 两张 JPG（`src/main/biliUploader/frame.ts`），再走**点画布激活 + 上传封面真 chooser** 老方案 | 扩展内 WebCodecs 或 `<video>` 截帧（`bilibili-extension/src/content/steps/cover.js`） |
-| 完成判定与关 App | 每个视频传完再点投稿、确认落地（`submitLanded` 成功/离开投稿页；`waitAuto` 兼容「完后会/完成后」两种文案）后 `runBatch` 返回成功；CDP 成功且 `autoCloseApp=true` 才 `forceQuit` | 扩展只有 `summary.failed === 0` 才发一次性 `doneToken`；App 轮询 `checkUploadDone` 为真才按开关处理 |
+| 完成判定与关 App | 表单填完立刻点「立即投稿」（早投不等上传），拿到 `waitAuto` / `submitting` 正信号即视为受理并返回；多视频同页顺序投（第 2 个起点「添加视频」+ 点卡片切表单）；CDP 成功且 `autoCloseApp=true` 才 `forceQuit` | 扩展只有 `summary.failed === 0` 才发一次性 `doneToken`；App 轮询 `checkUploadDone` 为真才按开关处理 |
 
 ---
 
@@ -58,17 +58,17 @@
 1. `src/main/biliUploader/browser.ts` 校验端口与 profile，`launchBrowser` 拉起/接管带 `--remote-debugging-port=9333` 的 Chrome/Edge（写自有 profile 的 `Local State` 开 `background_mode`）。
 2. `openUploadPage` 先建新标签再按 `decideOldUploadTab` 保守回收空闲旧标签，最后 `Page.navigate` 到投稿页。
 3. `src/main/biliUploader/driver.ts` 的 `Driver` 通过 `Page.createIsolatedWorld` 在**隔离世界**注入 `src/main/biliUploader/pageAgentSource.js`（网页自己的脚本读不到 `__biliAgent`）。
-4. `src/main/biliUploader/uploader.ts` 的 `BiliUploader.runBatch` → `runSingleVideo`（一稿一页串行：第 2 个起先 `navigate` 回干净投稿页，全程只用主上传区，硬断言 1 张卡片，不走分P「添加视频」）：真 file chooser 传视频 → 填标题（`parseTitle` 剥日期与合并版后缀，80 字上限）/创作声明/可见范围 → **封面走老方案 `fillCoverSlot`** → `verifyBeforeSubmit` 终检 → `submitStrict`（**先 `waitUploadComplete` 等本视频传完再点「立即投稿」**，避免 B站 进入整页锁死的「等待视频上传完后会自动提交」等待态；点后只认正信号且 `waitSubmissionLanded` 确认落地才继续下一个，未落地抛错中止换页，绝不盲点第二次，出二次确认弹窗报错交人工）。
+4. `src/main/biliUploader/uploader.ts` 的 `BiliUploader.runBatch` → `runSingleVideo`（**旧版同页流程，用户已锁定勿改**：第 1 个视频走主上传区真 file chooser 注入；第 2 个起在当前页点「添加视频」`setFileViaAddVideo` 入队 → `findTaskCard` 找卡片并 `clickRect` 切表单，**绝不每视频新开标签页**）：填标题（`parseTitle` 剥日期与合并版后缀，80 字上限）/创作声明/可见范围 → **封面走老方案 `fillCoverSlot`** → `verifyBeforeSubmit` 终检 → `submitStrict`（**填完立刻点「立即投稿」，不等上传完成**；拿到 `waitAuto` / `submitting` 正信号即视为受理并返回，未拿到正信号绝不盲点第二次，出二次确认弹窗报错交人工），该页保持打开由 B站 排队自动提交。
 5. 失败策略：文件已进入页面队列后失败（或断连）**立即中止后续任务防串稿**；失败时截图存到 `userData/bili-cdp-logs/` 并写日志到 `userData/bili-cdp.log`（首行带构建 commit 信息）。
 
 ---
 
-### 数据流 D：内置录播监控（左侧「录播」）
+### 数据流 D：内置录播工作区（左侧「录播」）
 
-1. `src/main/index.ts` 应用就绪后调用 `startRecordingConsole()`；`src/main/recordingService.ts` 把录制/输出目录从合并 App 配置写入 `userData/recording-console/config.json`，用带 `ELECTRON_RUN_AS_NODE=1` 的 Electron 可执行文件 fork `recording-console/server.js`，只监听 `127.0.0.1` 随机端口。
-2. 子进程 stdout 输出 `__RECORDING_CONSOLE_READY__ {"port":...}`，主进程解析并校验为 `http://127.0.0.1:<port>/?embed=1` 后通过 `recording:getStatus` 返回渲染层；`RecordingConsoleView.tsx` 用 iframe 加载并每 5 秒探测状态与 biliLive-tools 18010。
-3. 内嵌模式隐藏原控制台侧栏和「合并」页，合并反代关闭；`recording-console/src/blt.js` 继续通过 18010 控制 biliLive-tools，`library.js`/`media.js` 负责场次归并和 HLS/转封装。
-4. 失败时渲染层显示「重启录播监控」调用 `recording:retry`；关闭 App 只停子进程，biliLive-tools 录制继续。打包由 `electron-builder.yml` 的 `recording-console/**` + `asarUnpack` 带入，`verify:pack` 校验入口和静态资源。
+1. `src/main/index.ts` 应用就绪后调用 `startRecordingConsole()`；`src/main/recordingService.ts` 把录制/输出目录从合并 App 配置写入 `userData/recording-console/config.json`，用带 `ELECTRON_RUN_AS_NODE=1` 的 Electron 可执行文件 fork `recording-console/server.js`，只监听 `127.0.0.1` 随机端口（只提供 `/api` 与 `/media`，自身不再带前端页面）。
+2. 子进程 stdout 输出 `__RECORDING_CONSOLE_READY__ {"port":...}`，主进程解析并校验回环 URL 后通过 `recording:getStatus` 返回渲染层；`src/renderer/src/components/RecordingConsoleView.tsx` 渲染原生 React 工作区（`RoomsPanel.tsx` 房间管理、`VideosPanel.tsx` 录像回放、`SettingsPanel.tsx` 录播设置、`QuickAddModal.tsx` 快捷添加，均在 `src/renderer/src/components/recording/`），接口统一走主进程受控 IPC `recording:api` 代理，媒体流（`<video>` / hls.js）直连回环 `/media/`。
+3. 「打开监控室」由主进程开独立窗口 `src/renderer/src/components/MonitorWallWindow.tsx`（单例；内含 `MonitorWall.tsx` / `MonitorWallCell.tsx`，布局与每房间跨度存 localStorage `vm-rec-monitor-wall-v2`，纯函数在 `monitorWallLayout.ts`）；`recording-console/src/blt.js` 继续通过 18010 控制 biliLive-tools，`library.js`/`media.js` 负责场次归并与 HLS/转封装。
+4. 失败时渲染层显示「重启录播服务」调用 `recording:retry`；关闭 App 只停子进程，biliLive-tools 录制继续。打包由 `electron-builder.yml` 的 `recording-console/**` + `asarUnpack` 带入，`verify:pack` 校验服务入口存在。
 
 ## 3. 「我想改 X」去哪里改 + 跑哪组测试（速查表）
 
@@ -99,7 +99,7 @@
 | 扩展注入面板 UI / 样式 | `bilibili-extension/src/content/ui/panel.js`、`bilibili-extension/content.css` | 改完执行 `npm run build:extension` 并检查面板版本标记 `BUILD_TAG`（顺手递增如 `v9`） | `panel.js` 同时是扩展版本标记唯一可见处，改了扩展代码建议同步升 `BUILD_TAG` 方便确认浏览器已重载 |
 | 扩展存储、错误报告脱敏 | `bilibili-extension/src/content/core/storage.js`、`bilibili-extension/src/content/core/errorReport.js` | `tests/extensionModules.test.ts` | 配置与报告存 `chrome.storage.local`，URL 记录去 query 防泄露 token |
 | 扩展权限与入口清单 | `bilibili-extension/manifest.json` | `tests/extensionModules.test.ts`（内含权限最小化断言） | 不加回 `activeTab`；`host_permissions` 只保留 `http://127.0.0.1/*` |
-| 内置录播页、托管子进程、内嵌模式 | `src/main/recordingService.ts`、`src/renderer/src/components/RecordingConsoleView.tsx`、`recording-console/server.js`、`recording-console/public/app.js` | `tests/recordingService.test.ts`、`npm run test:recording` | 只监听回环随机端口；内嵌隐藏合并页；退出不结束 biliLive-tools |
+| 内置录播页、托管子进程、监控室、视频预览 | `src/main/recordingService.ts`、`src/renderer/src/components/RecordingConsoleView.tsx`、`src/renderer/src/components/recording/`、`src/renderer/src/components/MonitorWallWindow.tsx`、`recording-console/server.js` | `tests/recordingService.test.ts`、`tests/monitorWallLayout.test.ts`、`tests/recordingApiPure.test.ts`、`npm run test:recording` | 只监听回环随机端口；前端是原生 React（不要退回 iframe / `?embed=1` / `public/`）；退出不结束 biliLive-tools |
 | 安装包包含哪些文件、打包脚本 | `electron-builder.yml`、打包脚本 `scripts/install-local.mjs` | `npm run check:all -- --pack`（会连跑 NSIS 打包与 `verify:pack`） | `electron-builder.yml` 是正向白名单，别改回全收；图标走 `resources/` 不能删白名单 |
 | 质量门禁、测试入口（纯本地门禁，无云端 CI） | `scripts/check-all.mjs`、`scripts/check-docs.mjs`、`scripts/check-boundaries.mjs`、`vitest.config.ts`、`scripts/run-vitest.mjs` | `tests/aiTooling.test.ts` + `npm run check:all` | 不要往单测里写嵌套调用全套 Vitest 的代码（会无限递归）；所有门禁本地完成，不依赖也不主动 `git push` |
 

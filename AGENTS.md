@@ -66,7 +66,7 @@
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
 把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎），以及内置「录播」页（直播录制控制、监控室、录像回放、快捷添加直播间）。
 
-录播页由主进程托管的 `recording-console/` 子进程提供，只监听 `127.0.0.1` 随机端口。真实录制引擎仍是外部 biliLive-tools（本机 18010）：视频合并 App 退出不结束它，已开始的录制继续；内嵌页隐藏原控制台的独立侧栏和「合并」页，只保留直播/视频/设置。
+录播页是 App 内的原生 React 工作区（`src/renderer/src/components/RecordingConsoleView.tsx` + `src/renderer/src/components/recording/*`：房间管理 / 录像回放 / 录播设置），「监控室」是独立原生窗口（`src/renderer/src/components/MonitorWallWindow.tsx`，2/3/4 网格 + 每房间跨度）；主进程托管的 `recording-console/` 子进程只提供 `/api` 与 `/media`（只监听 `127.0.0.1` 随机端口），**不再有 `public/` 前端、iframe 或 `?embed=1`**。真实录制引擎仍是外部 biliLive-tools（本机 18010）：视频合并 App 退出不结束它，已开始的录制继续。
 
 配套一个 Chrome MV3 扩展 `bilibili-extension/`（用户在浏览器里以「加载已解压扩展」方式加载该目录，**扩展目录刻意不打进安装包**）。
 
@@ -99,7 +99,7 @@ src/
 │       └── frame.ts             # FFmpeg 截帧（4:3 / 16:9）
 ├── preload/index.ts             # contextBridge 仅暴露受控 window.api（无 electronAPI，不透传事件对象）
 ├── shared/                      # 主进程与渲染进程共享纯逻辑（配置范围 configRules、命名 naming、筛选 groupFilter）
-└── renderer/src/                # React UI（pages/Home.tsx、SettingsDrawer.tsx；components/ 下各面板）
+└── renderer/src/                # React UI（pages/Home.tsx、SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板）
 
 bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 ├── src/content/                 # 源码（模块化 ES module）
@@ -113,10 +113,9 @@ bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 └── esbuild.config.mjs           # 导出 buildOptions（与一致性检查脚本共用同一份配置）
 
 tests/                           # Vitest 测试（直接测真实模块与实例行为）
-recording-console/               # 内置录播监控模块（原 lan-dashboard，零 npm 依赖，由主进程用独立 Node 子进程托管）
-├── server.js                    # 录播 HTTP 服务：房间控制、录像库、HLS/转封装、内嵌模式
-├── src/                         # blt.js(18010 客户端)、library.js(扫描归并)、media.js(转封装/HLS)、config.js 等
-├── public/                      # 录播前端（原生 HTML/CSS/JS + hls.js；?embed=1 走内嵌布局）
+recording-console/               # 内置录播监控服务（零 npm 依赖，由主进程用独立 Node 子进程托管，只提供 /api 与 /media）
+├── server.js                    # 录播 HTTP 服务：房间控制、录像库、HLS/转封装（前端已迁到 App 内原生 React，无 public/）
+├── src/                         # blt.js(18010 客户端)、library.js(扫描归并)、media.js(转封装/HLS)、config.js、roomMeta.js 等
 └── test/                        # node:test 回归测试（npm run test:recording）
 scripts/check-extension-dist.mjs # 校验扩展 dist/content.js 与源码一致（接在 npm test 里）
 electron-builder.yml             # 唯一的 electron-builder 配置（NSIS 打包；旧的 .pack.yml 已删除）
@@ -202,8 +201,8 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
 - **录播监控模块（`recording-console/`，改这块先看 `src/main/recordingService.ts` 与 `recording-console/README.md`）**：
   - 录制引擎仍是外部 biliLive-tools；主进程只托管控制台子进程，退出时只停子进程，绝不结束 biliLive-tools。
   - 子进程只监听 `127.0.0.1` 随机端口；运行配置、房间头像缓存、MP4/HLS/封面缓存全部写 `userData/recording-console/`，不写安装目录，不携带原独立目录的 `cache/logs/config`。
-  - 内嵌页必须保持 `?embed=1` 隐藏第二套侧栏与「合并」页，合并反代固定关闭；不要恢复 8080/8081 固定端口抢占。
-  - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**` 白名单 + asarUnpack，`verify:pack` 必须继续校验服务入口和静态页存在。
+  - 录播前端是 App 内原生 React 组件（`RecordingConsoleView.tsx` + `components/recording/*`，监控室为独立窗口 `MonitorWallWindow.tsx`），**不要退回 iframe / `?embed=1` / `recording-console/public/`**；渲染层只通过受控 IPC `recording:api` 代理调用 `/api/`，媒体流由 `<video>`/hls.js 直连回环 `/media/`；合并反代固定关闭，不要恢复 8080/8081 固定端口抢占。
+  - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**` 白名单 + asarUnpack，`verify:pack` 必须继续校验服务入口 `server.js` 与 `src/` 核心模块存在。
 - **数据安全**：
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。

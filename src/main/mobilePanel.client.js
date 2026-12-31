@@ -41,9 +41,9 @@ function saveToken(token) {
   try {
     if (authToken) sessionStorage.setItem('vmSessionToken', authToken);
     else sessionStorage.removeItem('vmSessionToken');
-  } catch(e) {}
+  } catch(e) { /* 隐私模式或禁用存储时忽略：token 仍保存在内存 authToken */ }
   // 清理旧版本遗留的明文 token 存储
-  try { localStorage.removeItem('vmToken'); } catch(e) {}
+  try { localStorage.removeItem('vmToken'); } catch(e) { /* localStorage 不可用时无需清理 */ }
   document.cookie = 'vmToken=;max-age=0;path=/';
   if (location.hash && location.hash.indexOf('token=') !== -1) {
     history.replaceState(null, '', location.pathname + location.search);
@@ -85,7 +85,7 @@ function enterPanel(token) {
   setTimeout(doScan, 300);
 }
 (function() {
-  try { localStorage.removeItem('vmToken'); } catch(e) {}
+  try { localStorage.removeItem('vmToken'); } catch(e) { /* localStorage 不可用时跳过旧 token 清理 */ }
   document.cookie = 'vmToken=;max-age=0;path=/';
   const saved = loadToken();
   // 服务端通过 X-Token 或 HttpOnly Cookie 校验随机 Session Token
@@ -464,7 +464,7 @@ async function loadMergedFiles() {
     uploadSelectedKeys.clear();
     uploadShowAll = false;  // 重置折叠状态
     renderUploadList();
-  } catch (e) {}
+  } catch (e) { /* 待投稿列表读取失败时保持上屏内容，下一轮轮询会重试 */ }
 }
 
 function formatMtime(ms) {
@@ -603,7 +603,7 @@ async function loadSettings() {
       '<div class="setting-row"><label>投稿后关闭App</label><select id="cfgCloseApp"><option value="true" ' + (data.autoCloseApp ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoCloseApp ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>后台运行</label><select id="cfgBackground"><option value="true" ' + (data.runInBackground ? 'selected' : '') + '>开</option><option value="false" ' + (!data.runInBackground ? 'selected' : '') + '>关</option></select></div>' +
       '<div style="margin-top:16px"><button class="btn btn-primary btn-block" onclick="saveSettings()">保存设置</button></div>';
-  } catch (e) {}
+  } catch (e) { /* 设置面板渲染失败时不阻断页面其他操作，下次进入设置页会重新加载 */ }
 }
 
 async function saveSettings() {

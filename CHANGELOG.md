@@ -17,6 +17,9 @@
 ### 工程与维护
 
 - 优化 README 与 GitHub 项目简介：补充 2.0 亮点、浅/深色界面截图、安装与多目录指南、AI 维护工作流和完整命令表；补充 MIT LICENSE
+- 补充开发环境 Node ≥22.19 约束（package.json engines.node + .nvmrc）；录播回归测试夹具目录 recording-console/public-p0test 加入 electron-builder 排除与 .gitignore，避免测试中断残留被打进安装包
+- 同步录播原生 React 架构（无 iframe/?embed=1/public）到 AGENTS.md、AI-ONBOARDING 与 README，修正 AI-ONBOARDING 中过时的 CDP「一稿一页」流程描述，并补充录播工作区使用说明
+- 新增 recordingApi 纯函数（parseQuickAddInputs、formatBytes/Duration/DateTime/Relative、resolveMediaUrl、formatApiError）单测；mobilePanel 空 catch 补充原因注释
 
 ### 修复
 

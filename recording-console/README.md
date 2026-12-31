@@ -1,10 +1,10 @@
 # 录播控制台（内置模块）
 
-这是视频合并 App 内置的录播监控模块，同时保留独立运行能力。它给 **biliLive-tools** 提供直播状态、录像回放、快捷添加直播间和合并入口；桌面端由主进程作为独立子进程托管，以 `?embed=1` 内嵌在「录播」页里（隐藏独立侧栏和合并页，端口固定为回环随机端口）。
+这是视频合并 App 内置的录播监控服务，同时保留独立运行能力。它给 **biliLive-tools** 提供直播状态、录像回放、快捷添加直播间和合并入口；桌面端的界面已是 App 内的原生 React「录播」工作区（`src/renderer/src/components/RecordingConsoleView.tsx` 与 `components/recording/*`，监控室为独立窗口），本模块只提供 `/api` 与 `/media`（只监听回环随机端口），`public/` 前端与 `?embed=1` 内嵌布局已移除。
 
-- 内嵌模式：主进程生成 `userData/recording-console/config.json`，录制目录/输出目录跟随合并 App，缓存写 `userData/recording-console/cache`
+- 桌面托管模式：主进程生成 `userData/recording-console/config.json`，录制目录/输出目录跟随合并 App，缓存写 `userData/recording-console/cache`
 - 独立运行：`http://<电脑IP>:8080`（下方说明仍适用于独立/手机访问）
-- 合并面板免登录转发：`http://<电脑IP>:8081`（独立模式同进程自动启动；内嵌模式关闭）
+- 合并面板免登录转发：`http://<电脑IP>:8081`（独立模式同进程自动启动；桌面托管模式关闭）
 - 零 npm 依赖，只要本机有 Node 20+ 即可运行
 
 ---
@@ -129,7 +129,7 @@
 
 ```
 lan-dashboard/
-├─ server.js            主服务（静态资源 + /api + /media + /go/merger）
+├─ server.js            主服务（/api + /media + /go/merger；无前端页面）
 ├─ src/
 │  ├─ config.js         配置与桌面端/合并 App 配置读取
 │  ├─ blt.js            biliLive-tools 18010 客户端
@@ -139,7 +139,7 @@ lan-dashboard/
 │  ├─ mergerProxy.js    合并面板免登录反代（8081）
 │  ├─ roomMeta.js       房间最后已知头像/名字缓存（暂停监控后仍显示）
 │  └─ util.js
-├─ public/              前端（原生 HTML/CSS/JS，含 hls.js）
+├─ test/                node:test 回归测试（npm run test:recording）
 ├─ cache/               转封装 MP4、HLS 分片、封面
 ├─ logs/                运行日志
 ├─ config.json          配置（自动生成）

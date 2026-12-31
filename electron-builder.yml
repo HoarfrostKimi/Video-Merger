@@ -13,6 +13,7 @@ files:
   - 'resources/**'
   - 'recording-console/**'
   - '!recording-console/test/**'
+  - '!recording-console/public-p0test/**'
   - '!recording-console/README.md'
   - '!recording-console/config.example.json'
   - '!recording-console/package.json'

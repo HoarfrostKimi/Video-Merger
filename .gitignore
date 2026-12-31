@@ -54,3 +54,6 @@ reasonix.toml
 reasonix.toml.bak
 .preview-shot.png
 .quality/
+
+# 录播回归测试的目录穿越夹具（中断后可能残留，不属于源码也不进安装包）
+recording-console/public-p0test/
