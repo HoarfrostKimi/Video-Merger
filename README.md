@@ -150,6 +150,10 @@ npm run dev          # 开发模式（electron-vite HMR）
   - 开发版：`user-data/diagnostics/daily/YYYY-MM-DD.md`
   - 安装版：`%APPDATA%\video-merger\diagnostics\daily\YYYY-MM-DD.md`
   - 命令行查看最新报告：`npm run maintenance:report`（也可追加日期 `-- 2026-12-30`）。
+- **主进程运行日志**：扫描、合并、定时任务、录播子进程等主进程输出脱敏后按天写入日志文件，单文件 5 MB 轮转、保留 7 天：
+  - 开发版：`user-data/logs/app-YYYY-MM-DD.log`
+  - 安装版：`%APPDATA%\video-merger\logs\app-YYYY-MM-DD.log`
+  - 命令行查看尾部：`npm run logs:app`（可追加日期与行数，如 `-- 2026-12-31 200`）。
 - **给 AI 的入口**：
   - [`AGENTS.md`](./AGENTS.md)：维护规则、架构边界、安全红线、自助工作流与常见坑；
   - [`docs/AI-ONBOARDING.md`](./docs/AI-ONBOARDING.md)：核心数据流与「想改什么去哪改」速查；
@@ -178,6 +182,7 @@ npm run dev          # 开发模式（electron-vite HMR）
 | `npm run change -- 修复 "说明"` | 写入 `CHANGELOG.md` 的 `[Unreleased]` |
 | `npm run map` | 重新生成 `CODEMAP.md` |
 | `npm run maintenance:report` | 查看最新每日故障报告 |
+| `npm run logs:app` | 查看主进程运行日志尾部（可追加日期与行数） |
 
 提交代码前请跑通 `npm run check:all`，不要用 `--no-verify` 绕过检查；一次提交只包含一个主题的变更，并同步维护 `CHANGELOG.md`。
 
@@ -189,6 +194,7 @@ npm run dev          # 开发模式（electron-vite HMR）
 src/
 ├── main/                 # Electron 主进程：扫描/合并/清理/自动合并/文件服务/手机控制服务
 │   ├── diagnosticsStore.ts   # 每日故障报告、脱敏、异常退出检测
+│   ├── appLogger.ts          # 主进程运行日志：console 镜像落盘、脱敏、按天/大小轮转
 │   ├── ipc/diagnosticsIpc.ts # 诊断相关 IPC
 │   └── biliUploader/         # CDP 投稿引擎
 ├── preload/              # contextBridge 仅暴露受控 window.api

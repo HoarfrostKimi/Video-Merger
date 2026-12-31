@@ -49,6 +49,7 @@ import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
+import { installMainLogger, installConsoleBridge, flushAppLogs } from './appLogger'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
 import {
@@ -1589,6 +1590,15 @@ process.on('unhandledRejection', (reason) => {
 
 // 应用启动
 app.whenReady().then(() => {
+  // 主进程统一运行日志：尽早把 console 输出镜像到 userData/logs/app-YYYY-MM-DD.log（脱敏、按天/大小轮转）
+  const appLogger = installMainLogger({ dir: join(app.getPath('userData'), 'logs') })
+  installConsoleBridge(appLogger)
+  appLogger.log(
+    'info',
+    'app',
+    `应用启动 v${__APP_BUILD_INFO__.version}+${__APP_BUILD_INFO__.commit}（构建 ${__APP_BUILD_INFO__.builtAt}）`
+  )
+
   // 去掉默认菜单栏
   Menu.setApplicationMenu(null)
 
@@ -1718,4 +1728,6 @@ app.on('before-quit', () => {
   cleanup.stopAutoCleanup()
   stopFileServer()
   stopAutoMergeTimer()
+  // 把缓冲里的最后几行运行日志写盘
+  try { flushAppLogs() } catch { /* ignore */ }
 })

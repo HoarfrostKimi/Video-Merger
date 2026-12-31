@@ -50,6 +50,7 @@
   - 原始事件 JSONL：同目录上级 `diagnostics/history/YYYY-MM-DD.jsonl`（供精确复现/统计）
   - 运行心跳：`diagnostics/runtime.json`；正常退出由 `before-quit` 写入 `clean:true`。安装版下次启动若上次只留下 `running:true` 心跳，会自动补记一条 `unclean-exit` 异常退出事件（开发模式关闭此推断，避免热重启误报）。
   - 一键打印最近报告给终端里的 AI：`npm run maintenance:report`（也可加日期参数 `-- 2026-12-30`）。
+  - 主进程运行日志（正常路径也能回溯，不只是异常）：`userData/logs/app-YYYY-MM-DD.log`（安装版 `%APPDATA%\video-merger\logs\`，开发版 `user-data/logs/`）；按天 + 单文件 5MB 轮转（`.1/.2`），保留 7 天，写入前经 `redactDiagnosticText` 脱敏；`npm run logs:app` 看尾部（可加日期与行数 `-- 2026-12-31 200`）。实现入口 `src/main/appLogger.ts`（`index.ts` 启动时 `installMainLogger` + `installConsoleBridge`、`before-quit` 调用 `flushAppLogs`、录播子进程输出经 `appendAppLog` 写入；`tests/appLogger.test.ts` 覆盖）。
 - **实现入口**（改这块先读这三处）：
   - `src/main/diagnosticsStore.ts`：每日报告生成、脱敏（`redactDiagnosticText`）、事件上限/截断、异常退出检测（纯 Node，已由 `tests/diagnosticsStore.test.ts` 覆盖）；
   - `src/main/ipc/diagnosticsIpc.ts`：IPC `diagnostics:*`（渲染层上报、首页摘要、复制/导出报告）；
@@ -82,6 +83,7 @@ src/
 │   ├── scan.ts / scanUtils.ts   # 双目录扫描合并、文件名解析、分组/录制中过滤、完整合并判定
 │   ├── ffmpeg.ts                # FFmpeg 合并/转码、进度行缓冲、磁盘预留、原子替换回滚、任务取消
 │   ├── cleanup.ts               # 自动清理（仅显式开启才执行，移回收站，TOCTOU 复查）
+│   ├── appLogger.ts             # 主进程运行日志：console 镜像落盘到 userData/logs、脱敏、按天/大小轮转、保留 7 天
 │   ├── mergedFiles.ts           # 已合并文件扫描与缓存（支持递归）
 │   ├── mergeState.ts            # 合并中锁与状态
 │   ├── fileServer.ts            # 给扩展供文件的本地 HTTP：随机 fileId/下载 token/一次性 doneToken
@@ -134,6 +136,7 @@ npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 che
 npm run check:all      # AI 一站式 8 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
 npm run change         # 给 CHANGELOG [Unreleased] 写日志：npm run change -- 修复 "说明"
 npm run map            # 重新生成 CODEMAP.md 代码地图（check:docs 会校验它与源码同步）
+npm run logs:app       # 打印主进程运行日志尾部（userData/logs；可加日期与行数，如 -- 2026-12-31 200）
 npm run ai:context     # 给外部任意 AI 生成自包含交接包（默认核心全文，--lite 速览，--out 指定输出路径）
 npm run mcp:server     # 启动本项目的 MCP 维护服务器（stdio，供 AI 客户端接入只读探针/定向测试等工具）
 npm run test:unit      # 只跑 Vitest（vitest run）

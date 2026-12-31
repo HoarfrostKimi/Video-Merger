@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'path'
 import type { AppConfig } from './config'
 import { getInputFolders } from '../shared/inputFolders'
+import { appendAppLog } from './appLogger'
 
 export type RecordingConsoleState = 'starting' | 'ready' | 'error'
 
@@ -227,6 +228,8 @@ function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Prom
       if (!text) return
       logTail.push(text)
       if (logTail.length > 12) logTail.shift()
+      // 子进程输出同步进主进程运行日志（已安装 appLogger 时生效，未安装为空操作）
+      appendAppLog('info', 'recording-console', text)
     }
     const onReady = (line: string): void => {
       const port = parseReadyLine(line)

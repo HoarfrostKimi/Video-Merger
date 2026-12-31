@@ -114,5 +114,6 @@
 - **日志与现场文件在哪**：
   - 安装版用户数据目录：`%APPDATA%\video-merger\`（配置文件 `config.json`、密码哈希存这里、CDP 日志 `bili-cdp.log`、失败截图 `bili-cdp-logs/*.jpg`）。
   - 开发模式用户数据目录：`项目目录/user-data/`（不要误删用户正在用的安装版 `AppData` 配置）。
+  - 主进程运行日志：`userData/logs/app-YYYY-MM-DD.log`（同一天按 5MB 轮转为 `.1/.2`，保留 7 天，写入前已脱敏）；`npm run logs:app` 看尾部。入口 `src/main/appLogger.ts`（`index.ts` 启动时 `installMainLogger` + `installConsoleBridge`，`before-quit` 调 `flushAppLogs`，录播子进程输出经 `appendAppLog` 写入，`tests/appLogger.test.ts` 覆盖）。
   - 扩展自身错误报告：存在浏览器扩展 `chrome.storage.local` 里（面板「复制错误包」按钮可导出 Markdown）。
 - **外部目录清理**：仓库外如有历史大扫除备份目录，不属于项目代码，不参与构建与测试。
