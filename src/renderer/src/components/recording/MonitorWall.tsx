@@ -203,7 +203,7 @@ function MonitorWall({ baseUrl, rooms, loading, variant = 'embedded' }: MonitorW
   return (
     <div className={`vm-mw-wall ${variant === 'window' ? 'vm-mw-wall--window' : ''}`}>
       <div className="vm-mw-topbar">
-        {danmakuVisible && <MonitorDanmakuStrip />}
+        {danmakuVisible && <MonitorDanmakuStrip rooms={rooms} />}
         <div className="vm-mw-capsule">
           <span className="vm-mw-capsule-text">
             监控室 {wall.layout} × {wall.layout} · 已使用 {placement.occupiedCells} / {placement.totalCells} 格

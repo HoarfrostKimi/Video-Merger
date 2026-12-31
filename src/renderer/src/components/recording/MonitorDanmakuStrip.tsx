@@ -1,101 +1,117 @@
-// MonitorDanmakuStrip.tsx - 监控室顶部独立弹幕槽：弹幕从右向左滚动，不覆盖监控画面；自带发送框并本地持久化
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { SendOutlined } from '@ant-design/icons'
+// MonitorDanmakuStrip.tsx - 监控室顶部独立弹幕槽：订阅 B 站直播间真实弹幕并从右向左滚动，不覆盖监控画面
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  DANMAKU_EMIT_INTERVAL_MS,
+  DANMAKU_DRAIN_INTERVAL_MS,
   DANMAKU_LANE_COUNT,
-  DANMAKU_MAX_LENGTH,
-  DANMAKU_MESSAGES_KEY,
-  appendDanmakuMessage,
+  DANMAKU_MAX_ACTIVE,
+  DANMAKU_MAX_QUEUE,
+  collectDanmakuTargets,
   danmakuDurationMs,
-  loadDanmakuMessages,
   normalizeDanmakuText,
   pickDanmakuLane,
-  pickNextDanmaku,
-  saveDanmakuMessages,
   type ActiveDanmaku,
+  type DanmakuTarget,
 } from './monitorDanmaku'
+import type { RecordingRoom } from './recordingApi'
 
 interface DanmakuItem extends ActiveDanmaku {
   id: number
   text: string
+  roomId: string
+}
+
+interface PendingDanmaku {
+  roomId: string
+  text: string
+}
+
+interface MonitorDanmakuStripProps {
+  rooms: RecordingRoom[]
 }
 
 /** 每条轨道占 28px，两条轨道共 56px；全部位于网格上方独立区域，不遮挡监控画面。 */
 const LANE_HEIGHT = 28
-const BOOT_DELAY_MS = 350
-const MAX_ACTIVE_ITEMS = 6
 
-function MonitorDanmaku(): JSX.Element {
+function MonitorDanmakuStrip({ rooms }: MonitorDanmakuStripProps): JSX.Element {
   const [items, setItems] = useState<DanmakuItem[]>([])
-  const [draft, setDraft] = useState('')
 
-  const messagesRef = useRef<string[]>(loadDanmakuMessages())
   const itemsRef = useRef<DanmakuItem[]>([])
-  const cursorRef = useRef(0)
+  const queueRef = useRef<PendingDanmaku[]>([])
   const seqRef = useRef(1)
-  const priorityRef = useRef<string[]>([])
 
-  /** 尝试把一条弹幕放进空闲轨道；没有空闲轨道时返回 false，由调用方稍后重试。 */
-  const emit = useCallback((text: string): boolean => {
-    if (itemsRef.current.length >= MAX_ACTIVE_ITEMS) return false
+  const targets = useMemo(() => collectDanmakuTargets(rooms), [rooms])
+  const targetsRef = useRef<DanmakuTarget[]>(targets)
+  targetsRef.current = targets
+
+  /** 尝试把队列里一条弹幕放进空闲轨道；轨道都占用时返回 false，由下个间隔重试。 */
+  const emit = useCallback((item: PendingDanmaku): boolean => {
+    if (itemsRef.current.length >= DANMAKU_MAX_ACTIVE) return false
     const now = Date.now()
     const lane = pickDanmakuLane(itemsRef.current, now, DANMAKU_LANE_COUNT)
     if (lane === null) return false
-    const durationMs = danmakuDurationMs(text)
-    const next = [...itemsRef.current, { id: seqRef.current, text, lane, startedAt: now, durationMs }]
+    const next = [
+      ...itemsRef.current,
+      {
+        id: seqRef.current,
+        text: item.text,
+        roomId: item.roomId,
+        lane,
+        startedAt: now,
+        durationMs: danmakuDurationMs(item.text),
+      },
+    ]
     seqRef.current += 1
     itemsRef.current = next
     setItems(next)
     return true
   }, [])
 
-  /** 发射一拍：优先发用户刚发的弹幕，其次按游标轮播本地弹幕池。 */
-  const emitNext = useCallback((): void => {
-    const priority = priorityRef.current
-    if (priority.length > 0) {
-      if (emit(priority[0])) priority.shift()
-      return
+  /** 定时从待发队列取出真实弹幕：直播间弹幕可能瞬时爆发，排队逐个飘出避免糊成一片。 */
+  const drain = useCallback((): void => {
+    while (queueRef.current.length > 0) {
+      if (!emit(queueRef.current[0])) return
+      queueRef.current.shift()
     }
-    const picked = pickNextDanmaku(messagesRef.current, cursorRef.current)
-    if (!picked) return
-    if (emit(picked.text)) cursorRef.current = picked.nextCursor
   }, [emit])
 
-  // 定时轮播：组件只在弹幕显示时挂载，隐藏即卸载并清理定时器。
   useEffect(() => {
-    const boot = window.setTimeout(() => emitNext(), BOOT_DELAY_MS)
-    const timer = window.setInterval(() => emitNext(), DANMAKU_EMIT_INTERVAL_MS)
-    return () => {
-      window.clearTimeout(boot)
-      window.clearInterval(timer)
-    }
-  }, [emitNext])
+    const timer = window.setInterval(drain, DANMAKU_DRAIN_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [drain])
 
-  // 跨窗口同步本地弹幕池（其它监控室窗口新增弹幕时刷新）
+  // 订阅主进程转发来的实时弹幕；卸载时取消监听并退订所有直播间（主进程自动断开长连接）
   useEffect(() => {
-    const onStorage = (e: StorageEvent): void => {
-      if (e.key && e.key !== DANMAKU_MESSAGES_KEY) return
-      messagesRef.current = loadDanmakuMessages()
+    const api = window.api
+    if (!api?.onLiveDanmaku || !api?.syncLiveDanmaku) return
+    const unsubscribe = api.onLiveDanmaku((msg) => {
+      if (!msg || typeof msg.text !== 'string' || typeof msg.roomId !== 'string') return
+      if (!targetsRef.current.some((target) => target.roomId === msg.roomId)) return
+      const text = normalizeDanmakuText(msg.text)
+      if (!text) return
+      const queue = queueRef.current
+      if (queue.length >= DANMAKU_MAX_QUEUE) queue.shift()
+      queue.push({ roomId: msg.roomId, text })
+    })
+    return () => {
+      unsubscribe()
+      try {
+        void Promise.resolve(api.syncLiveDanmaku([])).catch(() => undefined)
+      } catch {
+        /* 窗口关闭瞬间忽略 */
+      }
     }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
   }, [])
 
-  const handleSend = useCallback(
-    (e: FormEvent): void => {
-      e.preventDefault()
-      const text = normalizeDanmakuText(draft)
-      if (!text) return
-      const next = appendDanmakuMessage(messagesRef.current, text)
-      messagesRef.current = next
-      saveDanmakuMessages(next)
-      setDraft('')
-      priorityRef.current.push(text)
-      emitNext()
-    },
-    [draft, emitNext],
-  )
+  // 房间列表刷新后同步订阅集合（只包含正在直播的 B 站房间；主进程按需维护长连接）
+  useEffect(() => {
+    const api = window.api
+    if (!api?.syncLiveDanmaku) return
+    try {
+      void Promise.resolve(api.syncLiveDanmaku(targets)).catch(() => undefined)
+    } catch {
+      /* IPC 不可用时忽略 */
+    }
+  }, [targets])
 
   const handleAnimationEnd = useCallback((id: number): void => {
     const next = itemsRef.current.filter((item) => item.id !== id)
@@ -103,14 +119,18 @@ function MonitorDanmaku(): JSX.Element {
     setItems(next)
   }, [])
 
+  const waitingHint = items.length === 0 && targets.length === 0
+
   return (
     <div className="vm-mw-danmaku" data-testid="monitor-danmaku">
-      <div className="vm-mw-danmaku-lane" role="region" aria-label="滚动弹幕">
+      <div className="vm-mw-danmaku-lane" role="region" aria-label="直播间弹幕">
+        {waitingHint && <span className="vm-mw-danmaku-hint">暂无正在直播的 B 站直播间弹幕</span>}
         {items.map((item) => (
           <span
             key={item.id}
             className="vm-mw-danmaku-item"
             data-lane={item.lane}
+            data-room-id={item.roomId}
             style={{
               top: `${item.lane * LANE_HEIGHT + 2}px`,
               animationDuration: `${item.durationMs}ms`,
@@ -121,21 +141,8 @@ function MonitorDanmaku(): JSX.Element {
           </span>
         ))}
       </div>
-      <form className="vm-mw-danmaku-form" onSubmit={handleSend}>
-        <input
-          className="vm-mw-danmaku-input"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="发条弹幕…"
-          maxLength={DANMAKU_MAX_LENGTH}
-          aria-label="弹幕内容"
-        />
-        <button type="submit" className="vm-mw-danmaku-send" aria-label="发送弹幕" title="发送弹幕">
-          <SendOutlined />
-        </button>
-      </form>
     </div>
   )
 }
 
-export default MonitorDanmaku
+export default MonitorDanmakuStrip

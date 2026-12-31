@@ -1,24 +1,21 @@
-// monitorDanmaku.ts - 监控室飘弹幕纯逻辑：默认弹幕、本地存储读写、文本规范化、滚动时长与空闲轨道选择
+// monitorDanmaku.ts - 监控室实时弹幕纯逻辑：显隐本地偏好、文本规范化、滚动时长、空闲轨道选择与 B 站房间订阅筛选
 // 不依赖 React / DOM（仅可选读取 localStorage），可在 node / vitest 直接跑。
+import type { RecordingRoom } from './recordingApi'
 
 export const DANMAKU_VISIBLE_KEY = 'vm-rec-monitor-danmaku-visible'
-export const DANMAKU_MESSAGES_KEY = 'vm-rec-monitor-danmaku-messages-v1'
 
 /** 顶部弹幕专用区固定两条轨道，避免遮挡监控画面。 */
 export const DANMAKU_LANE_COUNT = 2
-export const DANMAKU_EMIT_INTERVAL_MS = 2600
-export const DANMAKU_MAX_MESSAGES = 40
-export const DANMAKU_MAX_LENGTH = 30
+export const DANMAKU_MAX_LENGTH = 60
+export const DANMAKU_MAX_ACTIVE = 6
+export const DANMAKU_MAX_QUEUE = 40
+/** 收到真实弹幕后每隔该间隔放出一条，避免高频直播间弹幕挤满轨道。 */
+export const DANMAKU_DRAIN_INTERVAL_MS = 450
 
 /** 单条弹幕滚动时长（毫秒）：按文本长度线性增加，夹在 8s~16s，保证从右向左匀速飘过。 */
 export function danmakuDurationMs(text: string): number {
   const len = Array.from(normalizeDanmakuText(text)).length
   return Math.min(16000, Math.max(8000, 8000 + len * 220))
-}
-
-/** 默认弹幕池：首次打开监控室时就能看到飘弹幕效果。 */
-export function defaultDanmakuMessages(): string[] {
-  return ['欢迎来到监控室', '多画面同步监播中', '点右上角「管理」可调整布局与跨度']
 }
 
 /** 可注入的最小存储接口（浏览器 localStorage 与测试 fake storage 都满足）。 */
@@ -32,6 +29,11 @@ export interface ActiveDanmaku {
   lane: number
   startedAt: number
   durationMs: number
+}
+
+export interface DanmakuTarget {
+  roomId: string
+  channelId: string
 }
 
 function resolveStorage(injected?: DanmakuStorageLike): DanmakuStorageLike | null {
@@ -51,8 +53,7 @@ export function loadDanmakuVisible(storage?: DanmakuStorageLike): boolean {
   const s = resolveStorage(storage)
   if (!s) return true
   try {
-    const raw = s.getItem(DANMAKU_VISIBLE_KEY)
-    return raw !== '0'
+    return s.getItem(DANMAKU_VISIBLE_KEY) !== '0'
   } catch {
     return true
   }
@@ -69,59 +70,36 @@ export function saveDanmakuVisible(visible: boolean, storage?: DanmakuStorageLik
   }
 }
 
-/** 读取本地弹幕池；缺失/损坏/为空时回退默认弹幕。 */
-export function loadDanmakuMessages(storage?: DanmakuStorageLike): string[] {
-  const s = resolveStorage(storage)
-  if (!s) return defaultDanmakuMessages()
-  try {
-    const raw = s.getItem(DANMAKU_MESSAGES_KEY)
-    if (!raw) return defaultDanmakuMessages()
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return defaultDanmakuMessages()
-    const list: string[] = []
-    for (const item of parsed) {
-      const text = normalizeDanmakuText(item)
-      if (text) list.push(text)
-    }
-    const trimmed = list.slice(-DANMAKU_MAX_MESSAGES)
-    return trimmed.length > 0 ? trimmed : defaultDanmakuMessages()
-  } catch {
-    return defaultDanmakuMessages()
-  }
+/** 判断直播间是否来自 B 站（后端 providerId 为 Bilibili，平台展示名为「哔哩哔哩」）。 */
+export function isBilibiliRoom(
+  room: { providerId?: string; platform?: string } | null | undefined,
+): boolean {
+  if (!room) return false
+  const provider = typeof room.providerId === 'string' ? room.providerId.toLowerCase() : ''
+  const platform = typeof room.platform === 'string' ? room.platform.toLowerCase() : ''
+  return provider === 'bilibili' || platform === 'bilibili' || platform.includes('哔哩哔哩') || platform.includes('b站')
 }
 
-/** 保存弹幕池（规范化、去空、截断到最近 40 条）。 */
-export function saveDanmakuMessages(messages: string[], storage?: DanmakuStorageLike): void {
-  const s = resolveStorage(storage)
-  if (!s) return
-  const normalized: string[] = []
-  for (const item of messages) {
-    const text = normalizeDanmakuText(item)
-    if (text) normalized.push(text)
-  }
-  try {
-    s.setItem(DANMAKU_MESSAGES_KEY, JSON.stringify(normalized.slice(-DANMAKU_MAX_MESSAGES)))
-  } catch {
-    /* 存储不可用时忽略 */
-  }
-}
-
-/** 追加一条新弹幕到池尾，返回新数组；空文本不追加。 */
-export function appendDanmakuMessage(messages: string[], raw: string): string[] {
-  const text = normalizeDanmakuText(raw)
-  if (!text) return messages
-  return [...messages, text].slice(-DANMAKU_MAX_MESSAGES)
-}
+type DanmakuRoomLike = Partial<
+  Pick<RecordingRoom, 'id' | 'living' | 'providerId' | 'platform' | 'channelId'>
+>
 
 /**
- * 循环取下一条待飘弹幕：
- * - 池为空返回 null；
- * - 游标越界自动回绕；返回文本与下一次游标（调用方在成功发射后再提交游标）。
+ * 从房间列表挑出需要订阅真实弹幕的直播间：
+ * 只在直播中、平台为 B 站、房间号为纯数字；按 roomId 去重。
  */
-export function pickNextDanmaku(messages: string[], cursor: number): { text: string; nextCursor: number } | null {
-  if (messages.length === 0) return null
-  const index = ((cursor % messages.length) + messages.length) % messages.length
-  return { text: messages[index], nextCursor: (index + 1) % messages.length }
+export function collectDanmakuTargets(rooms: DanmakuRoomLike[]): DanmakuTarget[] {
+  const out: DanmakuTarget[] = []
+  const seen = new Set<string>()
+  for (const room of Array.isArray(rooms) ? rooms : []) {
+    if (!room || !room.living || !room.id || seen.has(room.id)) continue
+    if (!isBilibiliRoom(room)) continue
+    const channelId = typeof room.channelId === 'string' ? room.channelId.trim() : ''
+    if (!/^\d{1,15}$/.test(channelId)) continue
+    seen.add(room.id)
+    out.push({ roomId: room.id, channelId })
+  }
+  return out
 }
 
 /**

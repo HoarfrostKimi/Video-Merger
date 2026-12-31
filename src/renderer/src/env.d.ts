@@ -35,6 +35,13 @@ interface RecordingApiResult {
   error?: string
 }
 
+interface LiveDanmakuMessage {
+  roomId: string
+  text: string
+  user: string
+  ts: number
+}
+
 interface Window {
   api: {
     // 配置
@@ -59,6 +66,8 @@ interface Window {
     getRecordingConsoleStatus: () => Promise<RecordingConsoleStatus>
     retryRecordingConsole: () => Promise<RecordingConsoleStatus>
     openRecordingMonitorWall: () => Promise<{ success?: boolean; message?: string }>
+    syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string }>) => Promise<void>
+    onLiveDanmaku: (callback: (msg: LiveDanmakuMessage) => void) => () => void
     requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }) => Promise<RecordingApiResult>
     exportDiagnostics: () => Promise<{ canceled: boolean; filePath?: string; screenshots?: number }>
     // 每日故障报告 / 首页健康通知

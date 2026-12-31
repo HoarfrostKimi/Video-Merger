@@ -53,6 +53,7 @@ import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsSto
 import { installMainLogger, installConsoleBridge, flushAppLogs } from './appLogger'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
+import { registerLiveDanmakuIpc, disposeLiveDanmaku } from './ipc/liveDanmakuIpc'
 import {
   startRecordingConsole,
   restartRecordingConsole,
@@ -850,6 +851,7 @@ ipcMain.handle('progress:get', () => {
 })
 
 registerFileServerIpc()
+registerLiveDanmakuIpc()
 
 // 14. 获取当前前台窗口句柄（用于判断浏览器是否抢了焦点）
 ipcMain.handle('browser:getForegroundWindow', async () => {
@@ -1718,6 +1720,8 @@ app.on('before-quit', () => {
     try { monitorWallWindow.destroy() } catch { /* ignore */ }
   }
   monitorWallWindow = null
+  // 断开所有直播间弹幕长连接与重连定时器
+  try { disposeLiveDanmaku() } catch { /* ignore */ }
   // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O
   stopConfigWatcher()
   cleanup.stopAutoCleanup()

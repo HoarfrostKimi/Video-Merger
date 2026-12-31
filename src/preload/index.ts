@@ -65,6 +65,17 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getRecordingConsoleStatus: () => invokeApi('recording:getStatus'),
   retryRecordingConsole: () => invokeApi('recording:retry'),
   openRecordingMonitorWall: () => invokeApi<{ success?: boolean; message?: string }>('recording:openMonitorWall'),
+  /** 同步监控室要订阅的直播间实时弹幕（仅 B 站房间生效），由主进程维护长连接 */
+  syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string }>) =>
+    invokeApi('live-danmaku:sync', { rooms }),
+  /** 监听主进程转发来的直播间实时弹幕 */
+  onLiveDanmaku: (
+    callback: (msg: { roomId: string; text: string; user: string; ts: number }) => void,
+  ) => {
+    const handler = (_e: unknown, msg: { roomId: string; text: string; user: string; ts: number }) => callback(msg)
+    ipcRenderer.on('live-danmaku:message', handler)
+    return () => ipcRenderer.removeListener('live-danmaku:message', handler)
+  },
   requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }): Promise<RecordingApiResult> =>
     invokeApi('recording:api', payload),
   exportDiagnostics: () => invokeApi('app:exportDiagnostics'),
