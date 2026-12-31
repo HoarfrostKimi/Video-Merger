@@ -6,6 +6,7 @@ function cleanSpawnEnv() {
 }
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const cfg = require('./config');
@@ -18,9 +19,62 @@ const hlsSessions = new Map(); // key -> {key, dir, proc, lastAccess, kind, labe
 let remuxRunning = 0;
 const remuxQueue = [];
 
+// ---------------- 活跃录制感知（O-15） ----------------
+// 录制（推流/落盘）是最高优先级；转封装、HLS 临时流、封面这些「可延后」的 ffmpeg 在录制期间主动让路：
+// 转封装并发下调、HLS 空闲会话更快回收、HLS 新会话上限收紧；录制结束后自动恢复。
+const ACTIVE_DEFAULT = 0;
+let activeRecordings = ACTIVE_DEFAULT;
+
+// 非负整数归一：负数 / NaN / 非数字 / undefined 一律按 0（没有活跃录制）处理
+function normalizeActiveCount(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.floor(v);
+}
+
+// 转封装并发上限：active=0 用基础并发；录制活跃时每个录制让出 1 路，但始终保留至少 1 路
+function computeRemuxLimit(base, active) {
+  const b = Math.max(1, Math.floor(Number(base)) || 1);
+  const a = normalizeActiveCount(active);
+  if (a <= 0) return b;
+  return Math.max(1, b - Math.min(a, b - 1));
+}
+
+// HLS 空闲回收阈值：录制活跃时减半（不低于 15 秒，且不超过基础值），让闲置的转流 ffmpeg 尽快退出
+const HLS_IDLE_MIN_MS = 15000;
+function computeHlsIdleTimeoutMs(baseMs, active) {
+  const b = Number(baseMs);
+  const base = Number.isFinite(b) && b > 0 ? b : 90000;
+  const a = normalizeActiveCount(active);
+  if (a <= 0) return base;
+  return Math.min(base, Math.max(HLS_IDLE_MIN_MS, Math.round(base / 2)));
+}
+
+// HLS 会话上限：录制活跃时按活跃录制数收紧，但至少保留 2 路观看（基础值本身更小时不放大）
+function computeHlsMaxSessions(base, active) {
+  const b = Math.max(1, Math.floor(Number(base)) || 1);
+  const a = normalizeActiveCount(active);
+  if (a <= 0 || b <= 2) return b;
+  return Math.min(b, Math.max(2, b - Math.min(a, Math.max(0, b - 2))));
+}
+
+// ---------------- 子进程注册表与低优先级 ----------------
 // 子进程注册表：退出时统一清理，不留孤儿 ffmpeg 继续吃 CPU/带宽
 const childProcs = new Set();
+// 低于正常的进程优先级：Windows 用系统常量，POSIX 用 nice 值 5（+5 表示让出 CPU）
+const LOW_PRIORITY_APPLIED = process.platform === 'win32' ? os.constants.priority.PRIORITY_BELOW_NORMAL : 5;
+function applyLowPriority(proc) {
+  try {
+    if (!proc || !proc.pid) return false;
+    os.setPriority(proc.pid, LOW_PRIORITY_APPLIED);
+    return true;
+  } catch (e) {
+    // 无权限/进程已退出/平台不支持：静默忽略，不影响转封装与推流功能
+    return false;
+  }
+}
 function trackProc(proc) {
+  applyLowPriority(proc);
   childProcs.add(proc);
   proc.once('close', () => childProcs.delete(proc));
   return proc;
@@ -201,7 +255,7 @@ function retryRemux(session) {
 }
 
 function pumpRemuxQueue() {
-  const limit = Math.max(1, cfg.get().remuxConcurrency || 2);
+  const limit = computeRemuxLimit(cfg.get().remuxConcurrency || 2, activeRecordings);
   while (remuxRunning < limit && remuxQueue.length) {
     const session = remuxQueue.shift();
     remuxRunning++;
@@ -212,6 +266,28 @@ function pumpRemuxQueue() {
         pumpRemuxQueue();
       });
   }
+}
+
+// 由后台轮询（server.js refreshAll）同步当前活跃录制数；只在变化时记一行日志并立即重新调度转封装队列，
+// 这样录制刚开始（并发下调）或刚结束（额度恢复）都能马上生效。
+function setActiveRecordingCount(n) {
+  const next = normalizeActiveCount(n);
+  if (next === activeRecordings) return activeRecordings;
+  const prev = activeRecordings;
+  activeRecordings = next;
+  try {
+    const baseRemux = cfg.get().remuxConcurrency || 2;
+    const baseHls = (cfg.get().hls && cfg.get().hls.maxSessions) || 4;
+    console.log(`[lan-dashboard] 活跃录制 ${prev} -> ${next}：转封装并发上限 ${computeRemuxLimit(baseRemux, next)}，HLS 会话上限 ${computeHlsMaxSessions(baseHls, next)}`);
+  } catch (e) {
+    /* 日志失败不影响调度 */
+  }
+  pumpRemuxQueue();
+  return activeRecordings;
+}
+
+function getActiveRecordingCount() {
+  return activeRecordings;
 }
 
 // ffmpeg 的报错以前只丢在内存里，出问题完全没法复盘；这里落到 logs/remux.log
@@ -229,6 +305,8 @@ function remuxLog(session, line) {
 const REMUX_MAX_MS = 30 * 60 * 1000;
 const REMUX_STALL_MS = 90 * 1000;
 
+// 注意：App 自带的 @ffmpeg-installer 是较老的构建，不支持 -stats_period（会直接报 Unrecognized option），
+// 进度刷新使用 -progress pipe:1 的默认节拍（约 0.5s/次）即可，不再传 -stats_period。
 function runFfmpegWithWatchdog(session, tmp, args, progressCtx) {
   return new Promise((resolve) => {
     let done = false;
@@ -406,7 +484,7 @@ async function runRemux(session) {
       let baseSec = 0;
       for (let i = 0; i < usable.length; i++) {
         const part = path.join(mp4Dir(), `${session.id}.n${i}.${Date.now().toString(36)}.mp4`);
-        const normArgs = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-stats_period', '0.2', '-y',
+        const normArgs = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y',
           '-i', usable[i].path, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
           '-bsf:a', 'aac_adtstoasc', '-video_track_timescale', '90000', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', part];
         const nerr = await runFfmpegWithWatchdog(session, part, normArgs, { job, totalSec: totalDurationSec, baseSec });
@@ -424,7 +502,7 @@ async function runRemux(session) {
     // 每次都用独立的临时文件名：上次的半成品万一被别的进程占着删不掉，也不会挡住这一次
     tmp = path.join(mp4Dir(), `${session.id}.${Date.now().toString(36)}.part.mp4`);
 
-    const base = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-stats_period', '0.2', '-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy'];
+    const base = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy'];
     // 归一化后的分段音频已是 ASC，不需要 adtstoasc；纯 flv 场次保留原来的两轮尝试
     const tryArgs = needNormalize
       ? [[...base, '-movflags', '+faststart', tmp]]
@@ -659,8 +737,41 @@ setInterval(() => cleanupMp4Cache(), 60 * 60 * 1000).unref?.();
 function healStalePlaylists() {
   const now = Date.now();
   for (const s of hlsSessions.values()) {
-    if (s.alive === false || now - s.startedAt < 20000 || s.healing) continue;
+    if (s.stopped || s.healing) continue;
     const pl = path.join(s.dir, 'index.m3u8');
+    // ffmpeg 已退出（老版本 ffmpeg 遇到 index.m3u8 被占用/变成目录时会直接退出）：
+    // 只有「跟录」值得重新拉起（源文件还在增长）；限制连续尝试次数并检查源文件是否还新鲜，避免源结束后空转。
+    if (s.alive === false) {
+      if (s.kind !== 'follow') continue;
+      const attempts = s.healAttempts || 0;
+      if (attempts >= 5) continue;
+      if (s.lastHealAt && now - s.lastHealAt < 15000) continue;
+      if (s.tailFile) {
+        try {
+          const srcSt = fs.statSync(s.tailFile);
+          if (now - srcSt.mtimeMs > 120000) continue;
+        } catch (e) {
+          continue;
+        }
+      }
+      s.healing = true;
+      s.healAttempts = attempts + 1;
+      s.lastHealAt = now;
+      // 停更/顶住的目标可能是目录（Windows 上 rename 替换目录必失败），递归清掉再重启
+      try {
+        fs.rmSync(pl, { recursive: true, force: true });
+      } catch (e) {
+        /* 删不动就靠 startHls 清目录兜底 */
+      }
+      console.log(`[lan-dashboard] ${s.key} 转流进程已退出（${s.exitCode ?? 'error'}），重新拉起这一路跟录`);
+      const params = s.restart;
+      stopHls(s.key);
+      startHls(s.key, params).catch(() => {}).finally(() => {
+        s.healing = false;
+      });
+      continue;
+    }
+    if (now - s.startedAt < 20000) continue;
     try {
       const st = fs.statSync(pl);
       if (now - st.mtimeMs < 20000) continue;
@@ -696,8 +807,9 @@ async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs =
     existing.lastAccess = Date.now();
     return existing;
   }
-  // 会话总数上限：每一路都是一个 ffmpeg，不能无限开
-  const maxSessions = Math.max(1, (cfg.get().hls && cfg.get().hls.maxSessions) || 4);
+  // 会话总数上限：每一路都是一个 ffmpeg，不能无限开；录制活跃时进一步收紧（至少保留 2 路）
+  const baseMaxSessions = Math.max(1, (cfg.get().hls && cfg.get().hls.maxSessions) || 4);
+  const maxSessions = computeHlsMaxSessions(baseMaxSessions, activeRecordings);
   let aliveCount = 0;
   for (const s of hlsSessions.values()) if (s.alive !== false) aliveCount++;
   if (aliveCount >= maxSessions) {
@@ -887,7 +999,8 @@ function listHls() {
 }
 
 setInterval(() => {
-  const idle = cfg.get().hls.idleTimeoutMs || 90000;
+  // 录制活跃时阈值减半，空闲转流尽快让出 CPU/带宽；每轮按当前活跃录制数重新计算
+  const idle = computeHlsIdleTimeoutMs(cfg.get().hls.idleTimeoutMs || 90000, activeRecordings);
   const now = Date.now();
   for (const [key, s] of hlsSessions) {
     if (now - s.lastAccess > idle) {
@@ -1052,5 +1165,12 @@ module.exports = {
   sendFile,
   statSig,
   cleanupMp4Cache,
-  shutdownAll
+  shutdownAll,
+  // O-15 活跃录制感知
+  setActiveRecordingCount,
+  getActiveRecordingCount,
+  computeRemuxLimit,
+  computeHlsIdleTimeoutMs,
+  computeHlsMaxSessions,
+  LOW_PRIORITY_APPLIED
 };

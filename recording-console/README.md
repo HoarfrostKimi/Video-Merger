@@ -79,14 +79,13 @@
 | --- | --- | --- |
 | `port` / `host` | 主服务端口与监听地址 | `8080` / `0.0.0.0` |
 | `auth.token` | 访问口令，留空免登录 | `""` |
-| `blt.base` | biliLive-tools 桌面端接口 | `http://127.0.0.1:18010` |
-| `blt.appConfigPath` | 桌面端配置（用来读 passKey、ffmpeg 路径） | 自动 |
-| `blt.timeoutMs` | 请求桌面端接口超时（毫秒） | `20000` |
+| `blt.base` | 内置录制引擎接口 | `http://127.0.0.1:18010` |
+| `blt.token` | 引擎访问 token（由主进程写入运行时配置，不再读取旧 biliLive-tools 桌面端配置） | `""` |
+| `blt.timeoutMs` | 请求引擎接口超时（毫秒） | `20000` |
 | `recordRoots` | 录制文件根目录 | `D:\抖音`、`D:\Bilibili` |
 | `mergedDir` | 合并成品目录 | `D:\抖音\合并完成视频` |
 | `sessionGapMs` | 同一场直播相邻两段的最大间隔（毫秒）。拿不到 `live_id` 时，间隔小于它就并成一场；拿得到就按 `live_id` 归并 | `1800000`（30 分钟） |
 | `merger.base` / `merger.configPaths` | 合并 App 面板地址 / 配置文件位置（读端口和口令） | `http://127.0.0.1:9820` |
-| `mergerProxy.enabled` / `.port` | 合并面板免登录转发 | `true` / `8081` |
 | `cacheDir` | 转封装 MP4、HLS 分片、封面缓存 | `./cache` |
 | `cache.mp4MaxBytes` | 转封装 MP4 缓存总量上限，超了按最旧先删（0 = 不清理） | `21474836480`（20 GB） |
 | `scanIntervalMs` | 扫描录制目录间隔 | `20000` |
@@ -131,12 +130,11 @@
 lan-dashboard/
 ├─ server.js            主服务（/api + /media + /go/merger；无前端页面）
 ├─ src/
-│  ├─ config.js         配置与桌面端/合并 App 配置读取
+│  ├─ config.js         配置与合并 App 配置读取（ffmpeg/ffprobe 路径只认运行时配置）
 │  ├─ blt.js            biliLive-tools 18010 客户端
 │  ├─ library.js        录制目录扫描、按场次聚合、对齐录制历史
 │  ├─ media.js          ffprobe 探测、转封装、HLS 推流、封面、Range 传输
-│  ├─ merger.js         合并面板接口转发
-│  ├─ mergerProxy.js    合并面板免登录反代（8081）
+│  ├─ mergerProxy.js    写请求同源校验（sameOriginWriteAllowed）
 │  ├─ roomMeta.js       房间最后已知头像/名字缓存（暂停监控后仍显示）
 │  └─ util.js
 ├─ test/                node:test 回归测试（npm run test:recording）

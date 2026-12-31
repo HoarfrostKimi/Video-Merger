@@ -53,6 +53,44 @@ async function listVideoFiles(dir) {
   }
 }
 
+// 场次元数据 sidecar（录制引擎在文件创建/完成时写入的 <video>.meta.json）：
+// 即使历史表为空/引擎重启，也能拿到 liveId、标题与起止时间用于场次归并。
+async function readSidecarFor(dir, name) {
+  try {
+    const raw = await fs.promises.readFile(path.join(dir, name + '.meta.json'), 'utf8');
+    const j = JSON.parse(raw);
+    if (!j || typeof j !== 'object') return null;
+    const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+    return {
+      liveId: j.liveId == null || j.liveId === '' ? null : String(j.liveId),
+      title: typeof j.title === 'string' ? j.title : '',
+      owner: typeof j.owner === 'string' ? j.owner : '',
+      platform: typeof j.platform === 'string' ? j.platform : '',
+      liveStartMs: num(j.liveStartTime),
+      recordStartMs: num(j.recordStartTime),
+      recordEndMs: num(j.recordEndTime),
+      durationSec: num(j.durationSec),
+      status: typeof j.status === 'string' ? j.status : ''
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function readSidecarsConcurrent(dir, names) {
+  const out = new Array(names.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(8, names.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= names.length) return;
+      out[i] = await readSidecarFor(dir, names[i]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 async function statOrNull(file) {
   try {
     return await fs.promises.stat(file);
@@ -328,6 +366,7 @@ async function readDirVideoEntries(dir, dirStat, activeList, now) {
   scanMetrics.totalCacheMisses++;
   const names = await listVideoFiles(dir);
   const stats = await statFilesConcurrent(names.map((name) => path.join(dir, name)));
+  const sidecars = await readSidecarsConcurrent(dir, names);
   scanMetrics.fileStats += names.length;
   scanMetrics.totalFileStats += names.length;
   const files = [];
@@ -341,7 +380,8 @@ async function readDirVideoEntries(dir, dirStat, activeList, now) {
       name,
       size: st.size,
       mtimeMs: st.mtimeMs,
-      part: /_PART\d{2,}$/i.test(nameNoExt) ? nameNoExt.slice(nameNoExt.length - 7) : null
+      part: /_PART\d{2,}$/i.test(nameNoExt) ? nameNoExt.slice(nameNoExt.length - 7) : null,
+      meta: sidecars[i] || null
     });
   }
   if (!cached || cached.mtimeMs !== dirStat.mtimeMs || !sameFileEntries(cached.files, files)) markIndexDirty();
@@ -376,14 +416,17 @@ function clusterParts(groups, ownerDir, liveIndex) {
     if (!g.files.length) continue;
     g.files.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
     const newest = g.files.reduce((m, f) => Math.max(m, f.mtimeMs), 0);
-    const startMs = g.parsed.startMs || newest;
+    const meta = g.files.map((f) => f.meta).find(Boolean) || null;
+    const parsedStartMs = g.parsed.startMs || (meta && (meta.recordStartMs || meta.liveStartMs)) || newest;
+    const startMs = Math.min(parsedStartMs, newest || parsedStartMs);
     parts.push({
       base,
-      title: g.parsed.title || '',
+      title: g.parsed.title || (meta && meta.title) || '',
       files: g.files,
       startMs,
       endMs: Math.max(startMs, newest),
-      liveId: (liveIndex && liveIndex.get(historyKey(ownerDir, base))) || null
+      liveId: (meta && meta.liveId) || (liveIndex && liveIndex.get(historyKey(ownerDir, base))) || null,
+      meta
     });
   }
   parts.sort((a, b) => a.startMs - b.startMs || a.base.localeCompare(b.base));
@@ -408,11 +451,12 @@ function clusterParts(groups, ownerDir, liveIndex) {
         cur.parts.push(p);
         cur.endMs = Math.max(cur.endMs, p.endMs);
         if (!cur.title) cur.title = p.title;
+        if (!cur.meta && p.meta) cur.meta = p.meta;
         if (!cur.liveId) cur.liveId = p.liveId;
         continue;
       }
     }
-    cur = { title: p.title, startMs: p.startMs, endMs: p.endMs, liveId: p.liveId, parts: [p] };
+    cur = { title: p.title, startMs: p.startMs, endMs: p.endMs, liveId: p.liveId, parts: [p], meta: p.meta || null };
     clusters.push(cur);
   }
   clusters.sort((a, b) => b.startMs - a.startMs);
@@ -441,7 +485,8 @@ function buildRecordSession(ownerDir, platform, owner, cluster, activeRecordPath
     kind: 'record',
     platform,
     owner,
-    title: cluster.title || first.base,
+    title: cluster.title || (cluster.meta && cluster.meta.title) || first.base,
+    meta: cluster.meta || null,
     base: first.base,
     bases: cluster.parts.map((p) => p.base),
     dir: ownerDir,
@@ -510,7 +555,8 @@ async function scanOnce(activeRecordPaths, liveIndex) {
           path: path.join(ownerDir, f.name),
           size: f.size,
           mtimeMs: f.mtimeMs,
-          part: f.part
+          part: f.part,
+          meta: f.meta || null
         });
       }
       for (const cluster of clusterParts(groups, ownerDir, liveIndex)) {
@@ -773,8 +819,9 @@ function historyOf(session) {
 
 function decorate(session) {
   const h = historyOf(session);
-  const startMs = session.startMs || (h && (h.liveStartMs || h.recordStartMs)) || session.latestMtime;
-  const endMs = session.endMs || (h && h.recordEndMs) || null;
+  const meta = session.meta || null;
+  const startMs = session.startMs || (h && (h.liveStartMs || h.recordStartMs)) || (meta && (meta.liveStartMs || meta.recordStartMs)) || session.latestMtime;
+  const endMs = session.endMs || (h && h.recordEndMs) || (meta && meta.recordEndMs) || null;
   // 注意：录制历史里的 video_duration 只是「那一个文件」的时长，
   // 一场直播并了 N 段之后不能拿它当整场时长，这里只单段时才用。
   let durationSec = session.files.length === 1 && h && h.durationSec ? h.durationSec : null;
@@ -808,7 +855,18 @@ function decorate(session) {
           recordStartMs: h.recordStartMs,
           recordEndMs: h.recordEndMs
         }
-      : null,
+      : meta && (meta.liveId || meta.title || meta.recordStartMs)
+        ? {
+            id: null,
+            liveId: meta.liveId,
+            title: meta.title || session.title,
+            danmaNum: null,
+            interactNum: null,
+            recordStartMs: meta.recordStartMs,
+            recordEndMs: meta.recordEndMs,
+            source: 'meta'
+          }
+        : null,
     files: session.files.map((f) => ({ name: f.name, size: f.size, mtimeMs: f.mtimeMs, part: f.part, startMs: f.startMs || session.startMs }))
   };
 }

@@ -1,5 +1,5 @@
 'use strict';
-// P1 配置缓存：mergerConfig 应有 30s 缓存（对齐 bltAppConfig），force 可穿透。
+// P1 配置缓存：mergerConfig 应有 30s 缓存，force 可穿透。
 // 独立进程运行（node:test 默认每文件一进程），避免 config 单例串扰。
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');

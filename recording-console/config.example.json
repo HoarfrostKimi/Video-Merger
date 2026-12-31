@@ -16,10 +16,6 @@
   "merger": {
     "base": "http://127.0.0.1:9820"
   },
-  "mergerProxy": {
-    "enabled": true,
-    "port": 8081
-  },
   "scanIntervalMs": 20000,
   "idleScanIntervalMs": 60000,
   "indexMaxAgeMs": 300000,

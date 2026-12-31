@@ -22,7 +22,7 @@ fs.writeFileSync(
     cache: { mp4MaxBytes: 100 },
     remuxConcurrency: 1,
     // 指向临时路径，避免测试过程中任何代码误读真实机器配置
-    blt: { appConfigPath: path.join(tmpRoot, 'appConfig.json'), timeoutMs: 1000 },
+    blt: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
     merger: { base: 'http://127.0.0.1:1', configPaths: [path.join(tmpRoot, 'merger-config.json')] }
   }),
   'utf8'
@@ -35,7 +35,6 @@ const h = require('./helpers');
 const ff = h.findFfmpeg();
 
 const OLD_MIN = (minutes) => new Date(Date.now() - minutes * 60 * 1000);
-const appConfigPath = path.join(tmpRoot, 'appConfig.json');
 
 function assertIsolated() {
   const c = cfg.get();
@@ -108,8 +107,16 @@ function cleanMp4Dir() {
 describe('MP4 缓存容量上限（含当前版本）', () => {
   before(() => {
     assertIsolated();
-    // 仅活跃转封装用例需要 ffmpeg：把路径写进临时 appConfig，绝不读真实机器配置
-    fs.writeFileSync(appConfigPath, JSON.stringify(ff ? { ffmpegPath: ff.ffmpeg, ffprobePath: ff.ffprobe } : {}), 'utf8');
+    // 仅活跃转封装用例需要 ffmpeg：把路径写进临时运行时配置的 ffmpegPath/ffprobePath，绝不读真实机器配置
+    const runtime = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    delete runtime.ffmpegPath;
+    delete runtime.ffprobePath;
+    if (ff) {
+      runtime.ffmpegPath = ff.ffmpeg;
+      if (ff.ffprobe) runtime.ffprobePath = ff.ffprobe;
+    }
+    fs.writeFileSync(cfgPath, JSON.stringify(runtime), 'utf8');
+    cfg.reload();
   });
 
   beforeEach(() => {

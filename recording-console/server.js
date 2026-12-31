@@ -438,6 +438,8 @@ async function refreshAll(force = false) {
     }
   }
   const active = activeRecordPaths(rooms.list);
+  // O-15：把活跃录制数告诉 media，录制期间转封装/HLS 主动让路（并发下调、空闲回收加快）
+  media.setActiveRecordingCount(active.size);
   // 没有活跃录制时交给 library 按 idleScanIntervalMs 判断是否跳过扫描（静默期少读盘）；
   // 有录制时仍按 scanIntervalMs 刷新并绕过目录缓存重新 stat 录制中的文件。
   await library.refresh(active, force, { idle: active.size === 0 });

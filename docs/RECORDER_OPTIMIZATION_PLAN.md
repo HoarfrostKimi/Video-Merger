@@ -411,3 +411,17 @@
 | O-09/O-14/O-15/O-16/O-18 | 待后续 | 单一 schema 生成、去 blt 兼容层/死代码、媒体并发降优先级、场次元数据 sidecar、旧组件正式退役清理 | 需较大改动/独立验证，保留在后续 Phase 3 |
 
 **说明**：按用户要求本轮未运行全量 `check:all`（留到最终打包时统一跑）；已运行 `test:recording` 83 项、`test:engine` 3 项、`recordingService/recorderEngine` 14 项、双 strict tsc 通过。debug 验证仍用 `npm run dev`。
+
+### 2026-12-31 第 4 批（Phase 3 收尾：O-14/O-15/O-16/O-18 + O-09 守护）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| O-15 媒体与录制抢资源 | 已完成 | `media.js` 感知活跃录制数：转封装并发动态让路（`computeRemuxLimit`，至少 1 路）、HLS 会话上限收紧（`computeHlsMaxSessions`，至少保留 2 路）、HLS 空闲回收阈值减半（`computeHlsIdleTimeoutMs`，下限 15s）；`trackProc` 内 ffmpeg 子进程设置低于正常优先级；`server.js` refreshAll 传入活跃录制数；另修复老 ffmpeg 不支持 `-stats_period` 导致转封装失败与跟录进程退出后无法自愈（`healStalePlaylists` 重拉跟录，最多 5 次） | `media-scheduling.test.js` 17 项 + 转封装/播放/自愈测试全过；`test:recording` 102 项全过 |
+| O-16 场次元数据 sidecar | 已完成 | 引擎在文件创建/完成时写 `<video>.meta.json`（原子写）；`library.js` 扫描时随目录缓存读取 sidecar，历史缺失/重启后仍可按 liveId 归并场次并展示标题/起止时间（`live.source='meta'`） | `sidecar.test.js` 2 项（无历史取 liveId/标题、同 liveId 跨 2.5h 归并）；引擎回归断言 sidecar |
+| O-18 旧 biliLive-tools 回退移除 | 已完成 | `recording-console/src/config.js` 去掉 `bltAppConfig`/旧安装目录猜测/`blt.appConfigPath`；`passKey/ffmpegPath/ffprobePath` 只认运行时配置或 PATH；测试夹具迁移为临时 config 的 `ffmpegPath/ffprobePath`，ffmpeg 优先 `@ffmpeg-installer` | `test:recording` 102 项通过（probe 真实 ffprobe 用例无 ffprobe 时自动 skip） |
+| O-14 死代码清理 | 大部分完成 | 删除 `recording-console/src/merger.js`；`mergerProxy.js` 精简为仅 `sameOriginWriteAllowed`；`recording-console/package.json` check 脚本去掉 `public/app.js`/`merger.js` 并补 `src/roomMeta.js`；`blt.js` 命名与兼容层保留（调用点集中在 server.js，后续再整体重命名） | `cd recording-console && npm run check` 通过 |
+| O-09 配置单一 schema | 部分完成（守护） | 修复引擎 `normalizeRecorderConfig` 默认 `recorderType` 与 shared `RECORDER_DEFAULTS` 漂移（未配置时默认 `bililive`，非法值回退 `ffmpeg`）、`videoFormat` 集合与平台 quality 数字/字符串处理对齐；新增 `tests/recorderConfigSync.test.ts` 锁死双端默认值与规范化一致 | 3 项 Vitest 通过 |
+| Cookie 拆分 secrets 文件 | 未实施 | 平台级/房间级 Cookie 仍在 config.json / rooms.json；自用场景风险可接受，后续如需可拆到 `userData/recorder/secrets.json` 并由引擎合并 | — |
+| O-17/O-19 余项 | 部分 | 诊断报告尚未接入引擎 `/metrics`；其余按之前批次 | — |
+
+**说明**：仍按用户要求未运行全量 `check:all`（留到最终打包）；定向验证：`npm run test:recording` 102 项、`npm run test:engine` 3 项、Vitest（配置同步/主进程集成/引擎集成）17 项、双 strict tsc 通过。

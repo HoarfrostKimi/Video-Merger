@@ -202,6 +202,14 @@ test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落�
     assert.equal(completed.live_id, 'fake-live-1');
     assert.equal(completed.room_id, 'fake');
 
+    // 场次元数据 sidecar：供录像库脱离历史表直接归并与展示
+    const sidecar = JSON.parse(fs.readFileSync(completed.video_file + '.meta.json', 'utf8'));
+    assert.equal(sidecar.liveId, 'fake-live-1');
+    assert.equal(sidecar.status, 'completed');
+    assert.equal(sidecar.title, '假标题');
+    assert.ok(sidecar.recordStartTime > 0);
+    assert.ok(sidecar.recordEndTime >= sidecar.recordStartTime);
+
     // 状态快照落盘
     engine.flushState();
     const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));

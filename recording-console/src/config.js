@@ -17,7 +17,6 @@ const DEFAULTS = {
   auth: { token: '' },
   blt: {
     base: 'http://127.0.0.1:18010',
-    appConfigPath: path.join(APP_DATA, 'biliLive-tools', 'appConfig.json'),
     timeoutMs: 20000
   },
   // 录制文件根目录（biliLive-tools 的 {platform}/{owner}/... 结构）
@@ -32,8 +31,6 @@ const DEFAULTS = {
       path.join(APP_DATA, 'video-merger', 'config.json')
     ]
   },
-  // 合并面板的同源反代（免登录用），端口需与主服务不同
-  mergerProxy: { enabled: true, port: 8081 },
   cacheDir: path.join(ROOT, 'cache'),
   scanIntervalMs: 20000,
   // 静默（没有活跃录制）时录像库后台扫描的最小间隔：降低空转时的磁盘 I/O；有录制时仍按 scanIntervalMs
@@ -110,52 +107,30 @@ function get() {
 
 function reload() {
   cfg = null;
-  appCfgCache = { at: 0, data: null };
   mergerCfgCache = { at: 0, data: null };
   return get();
 }
 
-// ---- biliLive-tools appConfig（动态读取，passKey 可能变） ----
-let appCfgCache = { at: 0, data: null };
-function bltAppConfig(force = false) {
-  const now = Date.now();
-  if (!force && appCfgCache.data && now - appCfgCache.at < 30000) return appCfgCache.data;
-  const data = readJson(get().blt.appConfigPath, {}) || {};
-  appCfgCache = { at: now, data };
-  return data;
-}
-
+// 内置录制引擎的访问 token 由主进程写在运行时配置 blt.token 里；不再回退任何外部桌面端配置
 function passKey() {
-  // 内置录制引擎的访问 token 由主进程写在运行时配置里；没有时回落到旧 biliLive-tools 配置（兼容旧测试/旧运行配置）
   const rt = get();
   const tok = rt && rt.blt && typeof rt.blt.token === 'string' ? rt.blt.token : '';
-  if (tok) return tok;
-  const k = bltAppConfig().passKey;
-  return typeof k === 'string' ? k : '';
+  return tok;
 }
 
+// ffmpeg / ffprobe 路径只认运行时配置（主进程写入），没有时用 PATH 里的同名命令
 function ffmpegPath() {
   const c = get();
-  if (typeof c.ffmpegPath === 'string' && c.ffmpegPath && fs.existsSync(c.ffmpegPath)) return c.ffmpegPath;
-  const fromApp = bltAppConfig().ffmpegPath;
-  if (fromApp && fs.existsSync(fromApp)) return fromApp;
-  const guess = path.join(path.dirname(c.blt.appConfigPath), '..', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin', 'ffmpeg.exe');
-  if (fs.existsSync(guess)) return guess;
-  return 'ffmpeg';
+  return typeof c.ffmpegPath === 'string' && c.ffmpegPath.trim() ? c.ffmpegPath : 'ffmpeg';
 }
 
 function ffprobePath() {
   const c = get();
-  if (typeof c.ffprobePath === 'string' && c.ffprobePath && fs.existsSync(c.ffprobePath)) return c.ffprobePath;
-  const fromApp = bltAppConfig().ffprobePath;
-  if (fromApp && fs.existsSync(fromApp)) return fromApp;
-  const guess = path.join(path.dirname(get().blt.appConfigPath), '..', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin', 'ffprobe.exe');
-  if (fs.existsSync(guess)) return guess;
-  return 'ffprobe';
+  return typeof c.ffprobePath === 'string' && c.ffprobePath.trim() ? c.ffprobePath : 'ffprobe';
 }
 
 // ---- 视频合并 App 配置（只读，用于拿端口与口令） ----
-// 30s 缓存对齐 bltAppConfig：反代每个请求都要读它，不能每次都同步读盘
+// 30s 缓存：读取的是本机合并 App 的 config.json，避免每次请求都同步读盘
 let mergerCfgCache = { at: 0, data: null };
 function mergerConfig(force = false) {
   const now = Date.now();
@@ -180,4 +155,4 @@ function mergerConfig(force = false) {
   return data;
 }
 
-module.exports = { get, reload, ROOT, CONFIG_PATH, bltAppConfig, passKey, ffmpegPath, ffprobePath, mergerConfig };
+module.exports = { get, reload, ROOT, CONFIG_PATH, passKey, ffmpegPath, ffprobePath, mergerConfig };

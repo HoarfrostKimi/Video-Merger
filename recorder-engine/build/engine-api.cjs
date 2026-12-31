@@ -15065,7 +15065,7 @@ var require_node = __commonJS({
     var tty = require("tty");
     var util6 = require("util");
     exports2.init = init2;
-    exports2.log = log;
+    exports2.log = log2;
     exports2.formatArgs = formatArgs;
     exports2.save = save;
     exports2.load = load;
@@ -15200,7 +15200,7 @@ var require_node = __commonJS({
       }
       return (/* @__PURE__ */ new Date()).toISOString() + " ";
     }
-    function log(...args) {
+    function log2(...args) {
       return process.stderr.write(util6.formatWithOptions(exports2.inspectOpts, ...args) + "\n");
     }
     function save(namespaces) {
@@ -73925,7 +73925,7 @@ function createRecorderManager(opts) {
       );
       recorder.on(
         "DebugLog",
-        (log) => this.emit("RecorderDebugLog", { recorder, ...log })
+        (log2) => this.emit("RecorderDebugLog", { recorder, ...log2 })
       );
       recorder.on("RecordStop", ({ recordHandle, reason }) => {
         const stoppedAt = Date.now();
@@ -180559,9 +180559,10 @@ function normalizeRecorderConfig(raw) {
     waitTime: Math.round(numOr(src.waitTime, 500, 0, 6e4)),
     segment: Math.round(numOr(src.segment, 90, 0, 1440)),
     qualityRetry: Math.round(numOr(src.qualityRetry, 2, -1, 20)),
-    videoFormat: ["auto", "flv", "ts", "m4v", "m4s", "mp4", "mkv"].includes(src.videoFormat) ? src.videoFormat : "auto",
+    videoFormat: ["auto", "flv", "ts", "m4s", "mp4", "mkv"].includes(src.videoFormat) ? src.videoFormat : "auto",
     // 完整录制后端支持三种下载器：ffmpeg / bililive（BililiveRecorder.Cli）/ mesio
-    recorderType: ["ffmpeg", "bililive", "mesio", "auto"].includes(src.recorderType) ? src.recorderType : "ffmpeg",
+    // 未配置时沿用默认（与 src/shared/recorderConfig.ts 的 RECORDER_DEFAULTS 保持一致）
+    recorderType: src.recorderType === void 0 ? DEFAULT_RECORDER_CONFIG.recorderType : ["ffmpeg", "bililive", "mesio", "auto"].includes(src.recorderType) ? src.recorderType : "ffmpeg",
     maxConcurrentRecordings: Math.round(numOr(src.maxConcurrentRecordings, 16, 0, 64)),
     minFreeDiskGb: Math.round(numOr(src.minFreeDiskGb, 5, 0, 1024)),
     recordRetryImmediately: src.recordRetryImmediately !== false,
@@ -181218,6 +181219,28 @@ function freeDiskBytesFor(dir) {
     return null;
   }
 }
+function sidecarPathFor(videoFile) {
+  return `${videoFile}.meta.json`;
+}
+function writeVideoSidecar(videoFile, meta) {
+  try {
+    const target = sidecarPathFor(videoFile);
+    const tmp = `${target}.tmp-${process.pid}`;
+    import_node_fs6.default.writeFileSync(tmp, JSON.stringify({ version: 1, ...meta }), "utf8");
+    import_node_fs6.default.renameSync(tmp, target);
+  } catch (e) {
+    log("warn", `\u5199\u5165\u573A\u6B21\u5143\u6570\u636E\u5931\u8D25\uFF1A${e?.message || e}`);
+  }
+}
+function readVideoSidecar(videoFile) {
+  try {
+    const raw = import_node_fs6.default.readFileSync(sidecarPathFor(videoFile), "utf8");
+    const j2 = JSON.parse(raw);
+    return j2 && typeof j2 === "object" ? j2 : null;
+  } catch {
+    return null;
+  }
+}
 function probeDuration(file, { ffprobePath, ffmpegPath: ffmpegPath2 }) {
   return new Promise((resolve) => {
     const finish = (v2) => resolve(Number.isFinite(v2) && v2 > 0 ? Math.floor(v2) : null);
@@ -181257,7 +181280,7 @@ function normalizeRoom(raw) {
   };
 }
 async function createEngine(opts) {
-  const { appConfigPath, dataDir, ffmpegPath: ffmpegPath2, ffprobePath, bililivePath: bililivePath2, mesioPath: mesioPath2, log = () => {
+  const { appConfigPath, dataDir, ffmpegPath: ffmpegPath2, ffprobePath, bililivePath: bililivePath2, mesioPath: mesioPath2, log: log2 = () => {
   } } = opts;
   const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
   ensureDir(dataDir);
@@ -181268,7 +181291,7 @@ async function createEngine(opts) {
   const startedAt = Date.now();
   const history2 = createHistoryStore(dataDir);
   const interrupted = history2.markInterruptedOnStartup();
-  if (interrupted) log("info", `\u542F\u52A8\u6062\u590D\uFF1A${interrupted} \u6761\u672A\u6536\u5C3E\u5F55\u5236\u8BB0\u5F55\u5DF2\u6807\u8BB0\u4E3A interrupted`);
+  if (interrupted) log2("info", `\u542F\u52A8\u6062\u590D\uFF1A${interrupted} \u6761\u672A\u6536\u5C3E\u5F55\u5236\u8BB0\u5F55\u5DF2\u6807\u8BB0\u4E3A interrupted`);
   const roomsStore = createRoomsStore(dataDir);
   const stateWriter = createStateWriter(dataDir);
   let roomsChanged = false;
@@ -181277,7 +181300,7 @@ async function createEngine(opts) {
     const room = normalizeRoom(raw);
     if (!room) {
       roomsChanged = true;
-      log("warn", `\u5FFD\u7565\u65E0\u6548\u76F4\u64AD\u95F4\u914D\u7F6E\uFF1A${JSON.stringify({ providerId: raw?.providerId, channelId: raw?.channelId })}`);
+      log2("warn", `\u5FFD\u7565\u65E0\u6548\u76F4\u64AD\u95F4\u914D\u7F6E\uFF1A${JSON.stringify({ providerId: raw?.providerId, channelId: raw?.channelId })}`);
       continue;
     }
     if (room.id !== raw.id || !raw.providerId) roomsChanged = true;
@@ -181415,7 +181438,7 @@ async function createEngine(opts) {
     const baseMs = Math.max(1e4, Number(cfg.checkInterval || 20) * 1e3);
     const delay2 = Math.min(5 * 60 * 1e3, baseMs * 2 ** Math.min(4, fails - 1));
     checkSkipUntil.set(recorder.id, Date.now() + delay2);
-    log("warn", `[${recorder.remarks || recorder.channelId}] \u68C0\u67E5\u5931\u8D25\uFF08\u8FDE\u7EED ${fails} \u6B21\uFF09\uFF0C${Math.round(delay2 / 1e3)}s \u5185\u8DF3\u8FC7\u81EA\u52A8\u68C0\u67E5\uFF1A${err?.message || err}`);
+    log2("warn", `[${recorder.remarks || recorder.channelId}] \u68C0\u67E5\u5931\u8D25\uFF08\u8FDE\u7EED ${fails} \u6B21\uFF09\uFF0C${Math.round(delay2 / 1e3)}s \u5185\u8DF3\u8FC7\u81EA\u52A8\u68C0\u67E5\uFF1A${err?.message || err}`);
   }
   let diskCheckBusy = false;
   async function checkDiskDuringRecording() {
@@ -181428,7 +181451,7 @@ async function createEngine(opts) {
     if (free == null || free >= minGb * 1024 ** 3) return;
     diskCheckBusy = true;
     const message = `\u78C1\u76D8\u5269\u4F59\u7A7A\u95F4\u4E0D\u8DB3\uFF08\u5269\u4F59 ${(free / 1024 ** 3).toFixed(1)} GB\uFF0C\u4F4E\u4E8E\u9608\u503C ${minGb} GB\uFF09\uFF0C\u5DF2\u81EA\u52A8\u505C\u6B62\u5F55\u5236`;
-    log("error", message);
+    log2("error", message);
     try {
       for (const r2 of active) {
         try {
@@ -181463,7 +181486,7 @@ async function createEngine(opts) {
         const reason = startGuardReason(recorder.id);
         if (reason) {
           recorder.emit("stateChange", { state: "check-error", msg: reason });
-          log("warn", `[${recorder.remarks || recorder.channelId}] ${reason}`);
+          log2("warn", `[${recorder.remarks || recorder.channelId}] ${reason}`);
           if (manual) throw new Error(reason);
           return null;
         }
@@ -181495,20 +181518,21 @@ async function createEngine(opts) {
       if (!r2.extra || typeof r2.extra !== "object") r2.extra = {};
       r2.extra.lastRecordTime = Date.now();
     }
-    log("info", `\u5F00\u59CB\u5F55\u5236 ${recorder.remarks || recorder.channelId} (${recorder.providerId}/${recorder.channelId})`);
+    log2("info", `\u5F00\u59CB\u5F55\u5236 ${recorder.remarks || recorder.channelId} (${recorder.providerId}/${recorder.channelId})`);
     scheduleState(300);
   });
   manager.on("RecordStop", ({ recorder, reason }) => {
-    log("info", `\u505C\u6B62\u5F55\u5236 ${recorder.remarks || recorder.channelId}${reason ? `\uFF1A${reason}` : ""}`);
+    log2("info", `\u505C\u6B62\u5F55\u5236 ${recorder.remarks || recorder.channelId}${reason ? `\uFF1A${reason}` : ""}`);
     scheduleState(300);
   });
   manager.on("videoFileCreated", ({ recorder, filename, rawFilename }) => {
     const liveInfo = recorder?.liveInfo || {};
+    const recordStartTime = Date.now();
     try {
       history2.addWithStreamer({
         live_start_time: liveInfo.liveStartTime ? new Date(liveInfo.liveStartTime).getTime() : null,
         live_id: liveInfo.liveId ?? null,
-        record_start_time: Date.now(),
+        record_start_time: recordStartTime,
         room_id: recorder.channelId,
         title: liveInfo.title || "",
         video_file: filename,
@@ -181516,9 +181540,23 @@ async function createEngine(opts) {
         platform: recorder.providerId
       });
     } catch (e) {
-      log("error", `\u5199\u5165\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
+      log2("error", `\u5199\u5165\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
     }
-    log("info", `\u521B\u5EFA\u5F55\u5236\u6587\u4EF6\uFF1A${filename}${rawFilename && rawFilename !== filename ? `\uFF08\u6E90 ${rawFilename}\uFF09` : ""}`);
+    writeVideoSidecar(filename, {
+      status: "recording",
+      platform: recorder.providerId || "",
+      channelId: String(recorder.channelId ?? ""),
+      roomId: String(recorder.channelId ?? ""),
+      owner: liveInfo.owner || recorder.remarks || "",
+      title: liveInfo.title || "",
+      liveId: liveInfo.liveId ?? null,
+      liveStartTime: liveInfo.liveStartTime ? new Date(liveInfo.liveStartTime).getTime() : null,
+      recordStartTime,
+      recordEndTime: null,
+      durationSec: null,
+      updatedAt: recordStartTime
+    });
+    log2("info", `\u521B\u5EFA\u5F55\u5236\u6587\u4EF6\uFF1A${filename}${rawFilename && rawFilename !== filename ? `\uFF08\u6E90 ${rawFilename}\uFF09` : ""}`);
     scheduleState(300);
   });
   manager.on("videoFileCompleted", async ({ recorder, filename }) => {
@@ -181535,18 +181573,32 @@ async function createEngine(opts) {
         { record_end_time: endTime, video_duration: duration, status: "completed" }
       );
     } catch (e) {
-      log("error", `\u66F4\u65B0\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
+      log2("error", `\u66F4\u65B0\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
     }
-    log("info", `\u5F55\u5236\u6587\u4EF6\u5B8C\u6210\uFF1A${filename}${duration ? `\uFF08${duration}s\uFF09` : ""}`);
+    const prev = readVideoSidecar(filename) || {};
+    writeVideoSidecar(filename, {
+      ...prev,
+      status: "completed",
+      platform: liveInfo.platform || prev.platform || recorder?.providerId || "",
+      channelId: String(recorder?.channelId ?? prev.channelId ?? ""),
+      roomId: String(recorder?.channelId ?? prev.roomId ?? ""),
+      owner: liveInfo.owner || recorder?.remarks || prev.owner || "",
+      title: liveInfo.title || prev.title || "",
+      liveId: liveInfo.liveId ?? prev.liveId ?? null,
+      recordEndTime: endTime,
+      durationSec: duration != null ? Number(duration) : prev.durationSec ?? null,
+      updatedAt: Date.now()
+    });
+    log2("info", `\u5F55\u5236\u6587\u4EF6\u5B8C\u6210\uFF1A${filename}${duration ? `\uFF08${duration}s\uFF09` : ""}`);
     scheduleState(300);
   });
   manager.on("RecorderDebugLog", ({ recorder, text, type }) => {
     if (!text) return;
     if (type !== "error" && process.env.VM_RECORDER_DEBUG !== "1") return;
-    log(type === "error" ? "error" : "debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
+    log2(type === "error" ? "error" : "debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
   });
   manager.on("error", (err) => {
-    log("error", `manager error ${err?.source || ""}: ${err?.err?.message || err?.message || String(err?.err || err)}`);
+    log2("error", `manager error ${err?.source || ""}: ${err?.err?.message || err?.message || String(err?.err || err)}`);
   });
   function hydrateLastRecordTimes() {
     const map = history2.lastRecordTimes();
@@ -181565,7 +181617,7 @@ async function createEngine(opts) {
       const recorder = manager.addRecorder(resolved);
       attachRecorder(recorder);
     } catch (e) {
-      log("error", `\u52A0\u8F7D\u76F4\u64AD\u95F4\u5931\u8D25 ${room.remarks || room.channelId}\uFF1A${e?.message || e}`);
+      log2("error", `\u52A0\u8F7D\u76F4\u64AD\u95F4\u5931\u8D25 ${room.remarks || room.channelId}\uFF1A${e?.message || e}`);
     }
   }
   hydrateLastRecordTimes();
@@ -181600,7 +181652,7 @@ async function createEngine(opts) {
       try {
         await manager.startRecord(recorder.id, { ignoreDataLimit: true });
       } catch (e) {
-        log("warn", `\u6DFB\u52A0\u540E\u7ACB\u5373\u68C0\u67E5\u5931\u8D25\uFF1A${e?.message || e}`);
+        log2("warn", `\u6DFB\u52A0\u540E\u7ACB\u5373\u68C0\u67E5\u5931\u8D25\uFF1A${e?.message || e}`);
       }
     }
     scheduleState(200);
@@ -181627,7 +181679,7 @@ async function createEngine(opts) {
     try {
       if (recorder.recordHandle) await recorder.recordHandle.stop("remove recorder");
     } catch (e) {
-      log("warn", `\u505C\u6B62\u5F55\u5236\u5931\u8D25\uFF1A${e?.message || e}`);
+      log2("warn", `\u505C\u6B62\u5F55\u5236\u5931\u8D25\uFF1A${e?.message || e}`);
     }
     manager.removeRecorder(recorder);
     roomsStore.remove(id);
@@ -181636,7 +181688,7 @@ async function createEngine(opts) {
       try {
         history2.removeRecords(recorder.channelId, recorder.providerId);
       } catch (e) {
-        log("error", `\u5220\u9664\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
+        log2("error", `\u5220\u9664\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
       }
     }
     scheduleState(200);
@@ -181739,10 +181791,10 @@ async function createEngine(opts) {
       }
       if (cfg.autoRecord && !manager.isCheckLoopRunning) manager.startCheckLoop();
       if (!cfg.autoRecord && manager.isCheckLoopRunning) manager.stopCheckLoop();
-      log("info", `\u5F55\u5236\u914D\u7F6E\u5DF2\u70ED\u52A0\u8F7D\uFF08\u81EA\u52A8\u5F55\u5236=${cfg.autoRecord}\uFF0C\u4FDD\u5B58\u76EE\u5F55=${cfg.savePath}\uFF09`);
+      log2("info", `\u5F55\u5236\u914D\u7F6E\u5DF2\u70ED\u52A0\u8F7D\uFF08\u81EA\u52A8\u5F55\u5236=${cfg.autoRecord}\uFF0C\u4FDD\u5B58\u76EE\u5F55=${cfg.savePath}\uFF09`);
       scheduleState(200);
     } catch (e) {
-      log("error", `\u70ED\u52A0\u8F7D\u5F55\u5236\u914D\u7F6E\u5931\u8D25\uFF1A${e?.message || e}`);
+      log2("error", `\u70ED\u52A0\u8F7D\u5F55\u5236\u914D\u7F6E\u5931\u8D25\uFF1A${e?.message || e}`);
     }
   }
   let configWatcher = null;
@@ -181760,7 +181812,7 @@ async function createEngine(opts) {
       });
       configWatcher = () => import_node_fs6.default.unwatchFile(appConfigPath);
     } catch (e) {
-      log("warn", `\u76D1\u542C App \u914D\u7F6E\u5931\u8D25\uFF1A${e?.message || e}`);
+      log2("warn", `\u76D1\u542C App \u914D\u7F6E\u5931\u8D25\uFF1A${e?.message || e}`);
     }
   }
   watchAppConfig();
@@ -181885,7 +181937,7 @@ function isLocalHostHeader(raw) {
   const lower = name.toLowerCase();
   return lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
 }
-function createEngineServer(engine, { token, log = () => {
+function createEngineServer(engine, { token, log: log2 = () => {
 }, onShutdown = null } = {}) {
   const server = import_node_http3.default.createServer(async (req, res) => {
     let url2;
@@ -182026,7 +182078,7 @@ function createEngineServer(engine, { token, log = () => {
       sendJson(res, 404, { message: "Not Found" });
     } catch (e) {
       const message = e?.message || String(e);
-      log("error", `${method} ${p2} -> ${message}`);
+      log2("error", `${method} ${p2} -> ${message}`);
       sendJson(res, 500, { message });
     }
   });

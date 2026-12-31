@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
-const { fork, execFile } = require('child_process');
+const { fork, execFile, spawnSync } = require('child_process');
 
 const SERVER = path.join(__dirname, '..', 'server.js');
 const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -101,13 +101,45 @@ function sessionFileName(i, ext = '.mp4', title = '测试标题') {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-000 ${title}${i}${ext}`;
 }
 
+// 旧 biliLive-tools 安装目录：仅作为本机测试找二进制的最后兜底，产品代码不再读取它
+function legacyBltBinDir() {
+  return path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin');
+}
+
+function onPath(cmd) {
+  try {
+    const r = spawnSync(cmd, ['-version'], { timeout: 10000, windowsHide: true, stdio: 'ignore' });
+    return !r.error && r.status === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 测试用二进制发现：ffmpeg 优先取 App 自带的 @ffmpeg-installer/ffmpeg；
+// ffprobe 先探测 PATH，再试旧桌面端安装目录（没有则 null，调用方自行 skip）。
 function findFfmpeg() {
-  const home = os.homedir();
-  const bin = path.join(home, 'AppData', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin');
-  const ffmpeg = path.join(bin, 'ffmpeg.exe');
-  const ffprobe = path.join(bin, 'ffprobe.exe');
-  if (fs.existsSync(ffmpeg) && fs.existsSync(ffprobe)) return { ffmpeg, ffprobe };
-  return null;
+  let ffmpeg = null;
+  // 本地诊断用：LANDASH_TEST_FFMPEG 指定别的 ffmpeg（例如系统 PATH 里更新的构建），默认不设置
+  if (process.env.LANDASH_TEST_FFMPEG && fs.existsSync(process.env.LANDASH_TEST_FFMPEG)) ffmpeg = process.env.LANDASH_TEST_FFMPEG;
+  if (!ffmpeg) try {
+    const p = require('@ffmpeg-installer/ffmpeg').path;
+    if (p && fs.existsSync(p)) ffmpeg = p;
+  } catch (e) {
+    /* 没装 @ffmpeg-installer 就继续找本机 */
+  }
+  if (!ffmpeg) {
+    const legacy = path.join(legacyBltBinDir(), 'ffmpeg.exe');
+    if (fs.existsSync(legacy)) ffmpeg = legacy;
+  }
+  if (!ffmpeg) return null;
+  let ffprobe = null;
+  if (onPath('ffprobe')) {
+    ffprobe = 'ffprobe';
+  } else {
+    const legacy = path.join(legacyBltBinDir(), 'ffprobe.exe');
+    if (fs.existsSync(legacy)) ffprobe = legacy;
+  }
+  return { ffmpeg, ffprobe };
 }
 
 function runFfmpeg(ffmpeg, args) {
@@ -161,8 +193,10 @@ async function startDashboard(opts = {}) {
   blt.state.listDelayMs = opts.listDelayMs || 0;
   blt.state.historyDelayMs = opts.historyDelayMs || 0;
 
-  const appCfgPath = path.join(tmp, 'appConfig.json');
-  fs.writeFileSync(appCfgPath, JSON.stringify(opts.ffmpeg ? { ffmpegPath: opts.ffmpeg.ffmpeg, ffprobePath: opts.ffmpeg.ffprobe } : {}));
+  // 运行时配置：ffmpeg/ffprobe 路径直接写进临时 config.json（运行时字段，不再走旧桌面端配置）
+  const runtimeBins = {};
+  if (opts.ffmpeg && opts.ffmpeg.ffmpeg) runtimeBins.ffmpegPath = opts.ffmpeg.ffmpeg;
+  if (opts.ffmpeg && opts.ffmpeg.ffprobe) runtimeBins.ffprobePath = opts.ffmpeg.ffprobe;
 
   const port = await freePort();
   const proxyPort = await freePort();
@@ -170,7 +204,8 @@ async function startDashboard(opts = {}) {
   fs.writeFileSync(cfgPath, JSON.stringify({
     port, host: '127.0.0.1',
     auth: { token: opts.token || '' },
-    blt: { base: `http://127.0.0.1:${blt.port}`, appConfigPath: appCfgPath, timeoutMs: 5000 },
+    ...runtimeBins,
+    blt: { base: `http://127.0.0.1:${blt.port}`, timeoutMs: 5000, token: opts.bltToken || '' },
     recordRoots: [path.join(tmp, 'record', 'DouYin')],
     mergedDir: path.join(tmp, 'merged'),
     sessionGapMs: 30 * 60 * 1000,

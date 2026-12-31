@@ -20,7 +20,7 @@ const BASE_TIME = new Date(2026, 10, 1, 12, 0, 0, 0).getTime();
 
 function baseConfig() {
   return {
-    blt: { base: 'http://127.0.0.1:1', appConfigPath: path.join(tmp, 'appConfig.json'), timeoutMs: 1000 },
+    blt: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
     recordRoots: [path.join(tmp, 'record', 'DouYin')],
     mergedDir: path.join(tmp, 'merged'),
     cacheDir: path.join(tmp, 'cache'),

@@ -168,7 +168,7 @@ describe('O-04 统一媒体探测（probe.js）', () => {
   });
 
   test('server.js 分辨率探测：ffprobe 不可用（执行失败）时通过 ffmpeg 回退拿到宽高并写入 resCache', { skip: noFfmpeg ? '本机没有 ffmpeg，跳过' : false }, async () => {
-    // 把临时文本文件当 ffprobePath 写进 appConfig：cfg.ffprobePath() 会原样返回它，
+    // 把临时文本文件当 ffprobePath 写进临时运行时配置：cfg.ffprobePath() 会原样返回它，
     // probe 识别到执行失败后回退 ffmpeg -i；与 PATH 里有没有 ffprobe 无关。
     const d = await h.startDashboard({
       ffmpeg: { ffmpeg: FFMPEG, ffprobe: badFile },

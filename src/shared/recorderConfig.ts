@@ -180,6 +180,8 @@ function sanitizePlatform(raw: unknown, defaults: RecorderPlatformConfig): Recor
     } else if (typeof def === 'number') {
       if (typeof val === 'number' && Number.isFinite(val)) out[key] = val
       else if (typeof val === 'string' && val.trim() && Number.isFinite(Number(val))) out[key] = Number(val)
+    } else if (key === 'quality' && typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = String(val)
     } else if (typeof val === 'string') {
       out[key] = val
     }

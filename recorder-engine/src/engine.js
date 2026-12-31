@@ -104,6 +104,32 @@ function freeDiskBytesFor(dir) {
   }
 }
 
+/** 场次元数据 sidecar：与录制文件同目录的 <file>.meta.json，供录像库脱离历史表直接归并场次 */
+function sidecarPathFor(videoFile) {
+  return `${videoFile}.meta.json`;
+}
+
+function writeVideoSidecar(videoFile, meta) {
+  try {
+    const target = sidecarPathFor(videoFile);
+    const tmp = `${target}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...meta }), 'utf8');
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    log('warn', `写入场次元数据失败：${e?.message || e}`);
+  }
+}
+
+function readVideoSidecar(videoFile) {
+  try {
+    const raw = fs.readFileSync(sidecarPathFor(videoFile), 'utf8');
+    const j = JSON.parse(raw);
+    return j && typeof j === 'object' ? j : null;
+  } catch {
+    return null;
+  }
+}
+
 function probeDuration(file, { ffprobePath, ffmpegPath }) {
   return new Promise((resolve) => {
     const finish = (v) => resolve(Number.isFinite(v) && v > 0 ? Math.floor(v) : null);
@@ -428,11 +454,12 @@ export async function createEngine(opts) {
 
   manager.on('videoFileCreated', ({ recorder, filename, rawFilename }) => {
     const liveInfo = recorder?.liveInfo || {};
+    const recordStartTime = Date.now();
     try {
       history.addWithStreamer({
         live_start_time: liveInfo.liveStartTime ? new Date(liveInfo.liveStartTime).getTime() : null,
         live_id: liveInfo.liveId ?? null,
-        record_start_time: Date.now(),
+        record_start_time: recordStartTime,
         room_id: recorder.channelId,
         title: liveInfo.title || '',
         video_file: filename,
@@ -442,6 +469,20 @@ export async function createEngine(opts) {
     } catch (e) {
       log('error', `写入录制历史失败：${e?.message || e}`);
     }
+    writeVideoSidecar(filename, {
+      status: 'recording',
+      platform: recorder.providerId || '',
+      channelId: String(recorder.channelId ?? ''),
+      roomId: String(recorder.channelId ?? ''),
+      owner: liveInfo.owner || recorder.remarks || '',
+      title: liveInfo.title || '',
+      liveId: liveInfo.liveId ?? null,
+      liveStartTime: liveInfo.liveStartTime ? new Date(liveInfo.liveStartTime).getTime() : null,
+      recordStartTime,
+      recordEndTime: null,
+      durationSec: null,
+      updatedAt: recordStartTime
+    });
     log('info', `创建录制文件：${filename}${rawFilename && rawFilename !== filename ? `（源 ${rawFilename}）` : ''}`);
     scheduleState(300);
   });
@@ -461,6 +502,20 @@ export async function createEngine(opts) {
     } catch (e) {
       log('error', `更新录制历史失败：${e?.message || e}`);
     }
+    const prev = readVideoSidecar(filename) || {};
+    writeVideoSidecar(filename, {
+      ...prev,
+      status: 'completed',
+      platform: liveInfo.platform || prev.platform || recorder?.providerId || '',
+      channelId: String(recorder?.channelId ?? prev.channelId ?? ''),
+      roomId: String(recorder?.channelId ?? prev.roomId ?? ''),
+      owner: liveInfo.owner || recorder?.remarks || prev.owner || '',
+      title: liveInfo.title || prev.title || '',
+      liveId: liveInfo.liveId ?? prev.liveId ?? null,
+      recordEndTime: endTime,
+      durationSec: duration != null ? Number(duration) : prev.durationSec ?? null,
+      updatedAt: Date.now()
+    });
     log('info', `录制文件完成：${filename}${duration ? `（${duration}s）` : ''}`);
     scheduleState(300);
   });

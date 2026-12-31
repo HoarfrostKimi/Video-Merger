@@ -129,9 +129,12 @@ export function normalizeRecorderConfig(raw) {
     waitTime: Math.round(numOr(src.waitTime, 500, 0, 60000)),
     segment: Math.round(numOr(src.segment, 90, 0, 1440)),
     qualityRetry: Math.round(numOr(src.qualityRetry, 2, -1, 20)),
-    videoFormat: ['auto', 'flv', 'ts', 'm4v', 'm4s', 'mp4', 'mkv'].includes(src.videoFormat) ? src.videoFormat : 'auto',
+    videoFormat: ['auto', 'flv', 'ts', 'm4s', 'mp4', 'mkv'].includes(src.videoFormat) ? src.videoFormat : 'auto',
     // 完整录制后端支持三种下载器：ffmpeg / bililive（BililiveRecorder.Cli）/ mesio
-    recorderType: ['ffmpeg', 'bililive', 'mesio', 'auto'].includes(src.recorderType) ? src.recorderType : 'ffmpeg',
+    // 未配置时沿用默认（与 src/shared/recorderConfig.ts 的 RECORDER_DEFAULTS 保持一致）
+    recorderType: src.recorderType === undefined
+      ? DEFAULT_RECORDER_CONFIG.recorderType
+      : ['ffmpeg', 'bililive', 'mesio', 'auto'].includes(src.recorderType) ? src.recorderType : 'ffmpeg',
     maxConcurrentRecordings: Math.round(numOr(src.maxConcurrentRecordings, 16, 0, 64)),
     minFreeDiskGb: Math.round(numOr(src.minFreeDiskGb, 5, 0, 1024)),
     recordRetryImmediately: src.recordRetryImmediately !== false,
