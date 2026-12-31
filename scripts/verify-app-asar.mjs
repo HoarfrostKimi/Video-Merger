@@ -46,6 +46,8 @@ function main() {
     'recording-console/src/media.js',
     'recorder-engine/build/recorder-engine.cjs',
     'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe',
+    'resources/bin/BililiveRecorder.Cli.exe',
+    'resources/bin/mesio.exe',
   ]
   const missingUnpacked = unpackedRequired.filter((rel) => !existsSync(join(unpackedRoot, rel)))
   if (missingUnpacked.length) throw new Error(`app.asar.unpacked 缺少文件: ${missingUnpacked.join(', ')}`)

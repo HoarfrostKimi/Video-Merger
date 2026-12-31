@@ -4,19 +4,28 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 
-import { createRecorderManager, setFFMPEGPath, FFmpegDownloader } from '@bililive-tools/manager';
-import { provider as providerForDouYin } from '@bililive-tools/douyin-recorder';
-import { provider as providerForHuYa } from '@bililive-tools/huya-recorder';
-import { provider as providerForBiliBili } from '../vendor/BilibiliRecorder/index.ts';
+// 录制后端源码整包拷自 biliLive-tools 4.3.0（GitHub fork Softmoonlit/biliLive-tools），位于 recorder-engine/vendor/biliLive-tools
+import {
+  createRecorderManager,
+  setFFMPEGPath,
+  setMesioPath,
+  setBililivePath,
+  FFmpegDownloader
+} from '../vendor/biliLive-tools/packages/liveManager/src/index.ts';
+import { provider as providerForDouYu } from '../vendor/biliLive-tools/packages/DouYuRecorder/src/index.ts';
+import { provider as providerForHuYa } from '../vendor/biliLive-tools/packages/HuYaRecorder/src/index.ts';
+import { provider as providerForBiliBili } from '../vendor/biliLive-tools/packages/BilibiliRecorder/src/index.ts';
+import { provider as providerForDouYin } from '../vendor/biliLive-tools/packages/DouYinRecorder/src/index.ts';
+import { provider as providerForXHS } from '../vendor/biliLive-tools/packages/XHSRecorder/src/index.ts';
+import { provider as providerForTikTok } from '../vendor/biliLive-tools/packages/TikTokRecorder/src/index.ts';
 
 import { readAppConfig, resolveRecorderConfigFromApp } from './config.js';
 import { resolveRoomConfig, pickRoomFields, isSupportedProvider } from './resolve.js';
 import { createRoomsStore, createStateWriter, ensureDir } from './store.js';
 import { createHistoryStore } from './history.js';
 
-// 只保留实际使用的平台（不引入斗鱼/StreamGet，避免 undici 等 Node 22 专属依赖在 Electron 33 的 Node 20 下不可用）
-const DEFAULT_PROVIDERS = [providerForHuYa, providerForBiliBili, providerForDouYin];
-const CONFIG_KEY_BY_PROVIDER = { Bilibili: 'bilibili', DouYin: 'douyin', HuYa: 'huya' };
+const DEFAULT_PROVIDERS = [providerForDouYu, providerForHuYa, providerForBiliBili, providerForDouYin, providerForXHS, providerForTikTok];
+const CONFIG_KEY_BY_PROVIDER = { Bilibili: 'bilibili', DouYin: 'douyin', HuYa: 'huya', DouYu: 'douyu', XHS: 'xhs', TikTok: 'tiktok' };
 
 /** 运行时/身份字段：热更新写回 recorder 实例时必须排除，避免覆盖运行状态 */
 const RUNTIME_RECORDER_FIELDS = new Set([
@@ -111,14 +120,18 @@ function normalizeRoom(raw) {
  * @param {string} opts.dataDir 录播数据目录（rooms.json / state.json / history.jsonl）
  * @param {string} opts.ffmpegPath ffmpeg 可执行文件
  * @param {string} [opts.ffprobePath] 可选 ffprobe
+ * @param {string} [opts.bililivePath] BililiveRecorder.Cli.exe（recorderType=bililive 时使用）
+ * @param {string} [opts.mesioPath] mesio.exe（recorderType=mesio 时使用）
  * @param {(level:string,msg:string)=>void} [opts.log]
  */
 export async function createEngine(opts) {
-  const { appConfigPath, dataDir, ffmpegPath, ffprobePath, log = () => {} } = opts;
+  const { appConfigPath, dataDir, ffmpegPath, ffprobePath, bililivePath, mesioPath, log = () => {} } = opts;
   const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
   ensureDir(dataDir);
   patchFfmpegDownloaderStop();
   if (ffmpegPath) setFFMPEGPath(ffmpegPath);
+  if (bililivePath) setBililivePath(bililivePath);
+  if (mesioPath) setMesioPath(mesioPath);
 
   const startedAt = Date.now();
   const history = createHistoryStore(dataDir);

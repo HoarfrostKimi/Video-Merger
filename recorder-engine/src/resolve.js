@@ -1,13 +1,17 @@
 // resolve.js - 把全局录制配置 + 房间级覆写解析成各平台 recorder 实例需要的完整配置
-// 逻辑参考 biliLive-tools packages/shared/src/recorder/config.ts，去掉弹幕/上传/通知等无关字段。
+// 逻辑对齐 biliLive-tools packages/shared/src/recorder/config.ts（全平台版），按之前约定固定不录弹幕/不附加额外产物。
 
 const PLATFORM_CONFIG_KEY = {
   Bilibili: 'bilibili',
   DouYin: 'douyin',
-  HuYa: 'huya'
+  HuYa: 'huya',
+  DouYu: 'douyu',
+  XHS: 'xhs',
+  TikTok: 'tiktok'
 };
 
 const SUPPORTED_PROVIDERS = new Set(Object.keys(PLATFORM_CONFIG_KEY));
+const RECORDER_TYPES = new Set(['ffmpeg', 'bililive', 'mesio', 'auto']);
 
 export function isSupportedProvider(providerId) {
   return SUPPORTED_PROVIDERS.has(providerId);
@@ -34,20 +38,28 @@ export function resolveRoomConfig(globalConfig, room) {
   const getValue = (key) => {
     if (noGlobal.has(key) && room[key] !== undefined) return room[key];
     switch (key) {
-      case 'quality':
-        if (pkey === 'bilibili' || pkey === 'douyin') return pconf.quality ?? globalConfig.quality;
-        if (pkey === 'huya') return pconf.quality ?? 0;
-        return globalConfig.quality;
+      case 'uid':
+        if (pkey === 'bilibili' || pkey === 'douyu') return pconf.uid || room.uid || '';
+        return room.uid || '';
+      case 'useM3U8Proxy':
+        // 无头引擎不提供 m3u8 反代端点，固定关闭，避免把录制地址改写到不存在的路由
+        return false;
       case 'formatName':
-        if (pkey === 'bilibili' || pkey === 'douyin' || pkey === 'huya') return pconf.formatName || 'auto';
+        if (pkey === 'bilibili' || pkey === 'huya' || pkey === 'douyin' || pkey === 'tiktok') {
+          return pconf.formatName || 'auto';
+        }
         return 'auto';
+      case 'quality':
+        if (pkey === 'bilibili' || pkey === 'douyin' || pkey === 'tiktok') return pconf.quality ?? globalConfig.quality;
+        if (pkey === 'huya' || pkey === 'douyu') return pconf.quality ?? 0;
+        return globalConfig.quality;
       case 'codecName':
-        if (pkey === 'bilibili') return pconf.codecName || 'auto';
+        if (pkey === 'bilibili' || pkey === 'douyu' || pkey === 'tiktok') return pconf.codecName || 'auto';
         return 'auto';
+      case 'qualityRetry':
+        return globalConfig.qualityRetry;
       case 'source':
         return pconf.source || 'auto';
-      case 'api':
-        return pconf.api || 'auto';
       case 'cookie':
         // 房间显式配置了非空 cookie 时优先用房间自己的；否则回落平台全局
         if (typeof room.cookie === 'string' && room.cookie.trim()) return room.cookie.trim();
@@ -55,19 +67,16 @@ export function resolveRoomConfig(globalConfig, room) {
       case 'cookieMode':
         return pconf.cookieMode || 'all';
       case 'doubleScreen':
-        return pconf.doubleScreen !== false;
+        return pkey === 'douyin' ? pconf.doubleScreen !== false : undefined;
+      case 'proxy':
+        return pkey === 'tiktok' ? pconf.proxy || undefined : undefined;
+      case 'api':
+        if (pkey === 'douyin' || pkey === 'huya' || pkey === 'douyu' || pkey === 'tiktok') return pconf.api || 'auto';
+        return 'auto';
       case 'customHost':
         return pkey === 'bilibili' ? pconf.customHost || undefined : undefined;
-      case 'useM3U8Proxy':
-        // 无头引擎不提供 m3u8 反代端点，固定关闭，避免把录制地址改写到不存在的路由
-        return false;
       case 'segmentOnTitleChange':
         return false;
-      case 'uid':
-        if (pkey === 'bilibili') return pconf.uid || room.uid || '';
-        return room.uid || '';
-      case 'qualityRetry':
-        return room.qualityRetry !== undefined && room.qualityRetry !== null ? Number(room.qualityRetry) : globalConfig.qualityRetry;
       default:
         return room[key] !== undefined ? room[key] : globalConfig[key];
     }
@@ -75,25 +84,30 @@ export function resolveRoomConfig(globalConfig, room) {
 
   const quality = getValue('quality');
   const formatName = getValue('formatName') || 'auto';
-  const uid = getValue('uid');
+  let uid = getValue('uid');
+  if (pkey !== 'bilibili' && pkey !== 'douyu') uid = room.uid || uid;
+
   let auth;
-  if (providerId === 'Bilibili' || providerId === 'DouYin') {
+  if (providerId === 'Bilibili' || providerId === 'DouYin' || providerId === 'DouYu' || providerId === 'XHS' || providerId === 'TikTok') {
     auth = getValue('cookie') || undefined;
   }
 
   let formatPriorities;
-  if (providerId === 'DouYin' || providerId === 'HuYa') {
+  if (providerId === 'DouYin' || providerId === 'HuYa' || providerId === 'TikTok') {
     formatPriorities = formatPrioritiesOf(formatName);
   }
 
   let sourcePriorities = [];
   if (providerId === 'HuYa') {
-    const source = getValue('source');
+    const source = room.source !== undefined && noGlobal.has('source') ? room.source : pconf.source;
     if (source && source !== 'auto') sourcePriorities = [source];
+    else if (Array.isArray(room.sourcePriorities)) sourcePriorities = room.sourcePriorities;
   }
 
   const segmentRaw = room.segment !== undefined && room.segment !== null ? room.segment : globalConfig.segment;
   const segment = Number.isFinite(Number(segmentRaw)) ? Math.max(0, Math.round(Number(segmentRaw))) : 90;
+  const rawType = getValue('recorderType');
+  const recorderType = RECORDER_TYPES.has(rawType) ? rawType : 'ffmpeg';
 
   return {
     ...room,
@@ -109,7 +123,7 @@ export function resolveRoomConfig(globalConfig, room) {
     qualityRetry: getValue('qualityRetry'),
     videoFormat: globalConfig.videoFormat || 'auto',
     debugLevel: globalConfig.debugLevel || 'none',
-    recorderType: 'ffmpeg',
+    recorderType,
     auth,
     cookieMode: getValue('cookieMode'),
     useM3U8Proxy: false,
@@ -123,9 +137,9 @@ export function resolveRoomConfig(globalConfig, room) {
     doubleScreen: getValue('doubleScreen'),
     sourcePriorities,
     api: getValue('api') || 'auto',
-    proxy: undefined,
+    proxy: getValue('proxy'),
     onlyAudio: room.onlyAudio === true,
-    // 以下字段录制器仍会读取，固定为“不录弹幕/不附加处理”的精简值
+    // 以下字段录制器仍会读取，固定为“不录弹幕/不附加产物”的精简值
     disableProvideCommentsWhenRecording: true,
     saveGiftDanma: false,
     saveSCDanma: false,
@@ -142,7 +156,7 @@ export function resolveRoomConfig(globalConfig, room) {
   };
 }
 
-/** 房间配置里允许通过 API 修改/持久化的字段白名单（去掉已移除功能相关的字段） */
+/** 房间配置里允许通过 API 修改/持久化的字段白名单 */
 export const ROOM_PATCH_KEYS = [
   'providerId',
   'channelId',
@@ -152,6 +166,8 @@ export const ROOM_PATCH_KEYS = [
   'segment',
   'qualityRetry',
   'videoFormat',
+  'recorderType',
+  'debugLevel',
   'formatName',
   'codecName',
   'source',
@@ -162,6 +178,7 @@ export const ROOM_PATCH_KEYS = [
   'doubleScreen',
   'customHost',
   'useM3U8Proxy',
+  'proxy',
   'noGlobalFollowFields',
   'streamPriorities',
   'sourcePriorities',
@@ -189,6 +206,7 @@ export function pickRoomFields(input, { allowIdentity = true } = {}) {
     const n = Number(out.qualityRetry);
     out.qualityRetry = Number.isFinite(n) ? n : 0;
   }
+  if (out.recorderType !== undefined && !RECORDER_TYPES.has(out.recorderType)) delete out.recorderType;
   if (out.extra !== undefined && (!out.extra || typeof out.extra !== 'object' || Array.isArray(out.extra))) {
     delete out.extra;
   }

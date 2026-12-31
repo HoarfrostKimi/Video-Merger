@@ -5,14 +5,14 @@ import { randomUUID } from 'crypto'
 import { join } from 'path'
 import { sanitizeRecorderConfig, type RecorderConfig } from '../shared/recorderConfig'
 
-const SUPPORTED_PROVIDERS = new Set(['Bilibili', 'DouYin', 'HuYa'])
+const SUPPORTED_PROVIDERS = new Set(['Bilibili', 'DouYin', 'HuYa', 'DouYu', 'XHS', 'TikTok'])
 
 const ROOM_KEYS = [
   'id', 'providerId', 'channelId', 'remarks', 'disableAutoCheck', 'quality',
   'streamPriorities', 'sourcePriorities', 'extra', 'noGlobalFollowFields',
   'qualityRetry', 'formatName', 'useM3U8Proxy', 'codecName', 'source',
   'videoFormat', 'recorderType', 'cookie', 'doubleScreen', 'cookieMode', 'uid',
-  'api', 'onlyAudio', 'segment', 'customHost', 'segmentOnTitleChange', 'weight'
+  'api', 'proxy', 'onlyAudio', 'segment', 'customHost', 'segmentOnTitleChange', 'weight'
 ] as const
 
 export interface LegacyRecorderRoom {
@@ -86,8 +86,6 @@ export function extractLegacyRooms(raw: unknown): { rooms: LegacyRecorderRoom[];
     if (!room.extra || typeof room.extra !== 'object' || Array.isArray(room.extra)) {
       room.extra = { createTimestamp: Date.now() }
     }
-    // 精简引擎只支持 ffmpeg
-    room.recorderType = 'ffmpeg'
     rooms.push(room as LegacyRecorderRoom)
   }
   return { rooms, skippedRooms }

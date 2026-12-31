@@ -28,6 +28,10 @@ export interface RecordingRuntimePaths {
   /** 内置 FFmpeg 可执行文件（录制引擎与预览转封装共用） */
   ffmpegPath?: string
   ffprobePath?: string
+  /** biliLive-tools 专用录制引擎（BililiveRecorder.Cli.exe，recorderType=bililive） */
+  bililivePath?: string
+  /** mesio 下载器（recorderType=mesio） */
+  mesioPath?: string
 }
 
 export interface RecordingRuntimeConfig {
@@ -154,6 +158,8 @@ export async function ensureRecorderEngine(paths: RecordingRuntimePaths): Promis
     const args = [entry, '--data-dir', dataDir, '--ffmpeg', paths.ffmpegPath || 'ffmpeg', '--port', '0', '--token', token]
     if (paths.appConfigPath) args.push('--app-config', paths.appConfigPath)
     if (paths.ffprobePath) args.push('--ffprobe', paths.ffprobePath)
+    if (paths.bililivePath) args.push('--bililive', paths.bililivePath)
+    if (paths.mesioPath) args.push('--mesio', paths.mesioPath)
     let proc: ChildProcess
     try {
       proc = spawn(process.execPath, args, {

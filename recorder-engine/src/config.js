@@ -15,7 +15,7 @@ export const DEFAULT_RECORDER_CONFIG = {
   segment: 90,
   qualityRetry: 2,
   videoFormat: 'auto',
-  recorderType: 'ffmpeg',
+  recorderType: 'bililive',
   recordRetryImmediately: true,
   debugLevel: 'none',
   bilibili: {
@@ -50,9 +50,37 @@ export const DEFAULT_RECORDER_CONFIG = {
     maxThreadCount: null,
     waitTime: null
   },
+  douyu: {
+    quality: 0,
+    source: 'auto',
+    codecName: 'auto',
+    api: 'auto',
+    uid: '',
+    cookie: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  xhs: {
+    cookie: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  tiktok: {
+    quality: 'origin',
+    formatName: 'auto',
+    codecName: 'hevc',
+    cookie: '',
+    api: 'auto',
+    proxy: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  }
 };
 
-export const SUPPORTED_PLATFORM_KEYS = ['bilibili', 'douyin', 'huya'];
+export const SUPPORTED_PLATFORM_KEYS = ['bilibili', 'douyin', 'huya', 'douyu', 'xhs', 'tiktok'];
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const numOr = (v, d, min, max) => {
@@ -100,13 +128,16 @@ export function normalizeRecorderConfig(raw) {
     segment: Math.round(numOr(src.segment, 90, 0, 1440)),
     qualityRetry: Math.round(numOr(src.qualityRetry, 2, -1, 20)),
     videoFormat: ['auto', 'flv', 'ts', 'm4v', 'm4s', 'mp4', 'mkv'].includes(src.videoFormat) ? src.videoFormat : 'auto',
-    // 仅支持 ffmpeg 引擎：旧配置里的 bililive/mesio 统一落到 ffmpeg，避免引用不存在的二进制
-    recorderType: 'ffmpeg',
+    // 完整录制后端支持三种下载器：ffmpeg / bililive（BililiveRecorder.Cli）/ mesio
+    recorderType: ['ffmpeg', 'bililive', 'mesio', 'auto'].includes(src.recorderType) ? src.recorderType : 'ffmpeg',
     recordRetryImmediately: src.recordRetryImmediately !== false,
     debugLevel: ['none', 'basic', 'verbose'].includes(src.debugLevel) ? src.debugLevel : 'none',
     bilibili: normalizePlatform(src.bilibili, DEFAULT_RECORDER_CONFIG.bilibili),
     douyin: normalizePlatform(src.douyin, DEFAULT_RECORDER_CONFIG.douyin),
-    huya: normalizePlatform(src.huya, DEFAULT_RECORDER_CONFIG.huya)
+    huya: normalizePlatform(src.huya, DEFAULT_RECORDER_CONFIG.huya),
+    douyu: normalizePlatform(src.douyu, DEFAULT_RECORDER_CONFIG.douyu),
+    xhs: normalizePlatform(src.xhs, DEFAULT_RECORDER_CONFIG.xhs),
+    tiktok: normalizePlatform(src.tiktok, DEFAULT_RECORDER_CONFIG.tiktok)
   };
 }
 

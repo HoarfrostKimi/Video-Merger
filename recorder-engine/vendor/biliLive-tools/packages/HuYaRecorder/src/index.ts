@@ -1,3 +1,4 @@
+import path from "node:path";
 import mitt from "mitt";
 import {
   defaultFromJSON,
@@ -8,17 +9,17 @@ import {
   createDownloader,
 } from "@bililive-tools/manager";
 
-import { getInfo, getStream, getLiveStatus, getStrictStream } from "./stream.js";
-import { getRoomIdFromURL, isShortURL, resolveShortURL } from "./url.js";
+import { getInfo, getStream } from "./stream.js";
+import HuYaDanMu, { HuYaMessage } from "huya-danma-listener";
+import { normalizeDanma } from "./normalizeDanma.js";
 
 import type {
+  Message,
   Recorder,
   RecorderCreateOpts,
   RecorderProvider,
   RecordHandle,
   VideoFileCreatedPayload,
-  FormatName,
-  Message,
 } from "@bililive-tools/manager";
 
 function createRecorder(opts: RecorderCreateOpts): Recorder {
@@ -35,27 +36,44 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
 
     availableStreams: [],
     availableSources: [],
-    state: "idle",
     qualityRetry: opts.qualityRetry ?? 0,
-    useM3U8Proxy: opts.useM3U8Proxy ?? false,
-    customHost: opts.customHost,
-    useServerTimestamp: opts.useServerTimestamp ?? true,
-    m3u8ProxyUrl: opts.m3u8ProxyUrl,
-    formatName: opts.formatName ?? "auto",
-    codecName: opts.codecName ?? "auto",
-    recorderType: opts.recorderType ?? "ffmpeg",
+    state: "idle",
+    api: opts.api ?? "auto",
+    formatPriorities: opts.formatPriorities ?? ["flv", "hls"],
 
     getChannelURL() {
-      return `https://live.bilibili.com/${this.channelId}`;
+      return `https://www.huya.com/${this.channelId}`;
     },
-    async subscribeComments(_listener: (message: Message) => void) {
-      throw new Error("danma not supported in headless engine");
+    async subscribeComments(listener: (message: Message) => void) {
+      const client = new HuYaDanMu(this.channelId);
+      const onMessage = (msg: HuYaMessage) => {
+        const message = normalizeDanma(msg);
+        if (message) listener(message);
+      };
+      client.on("message", onMessage);
+      client.on("error", (error: unknown) => {
+        this.emit("DebugLog", { type: "error", text: `弹幕连接失败: ${String(error)}` });
+      });
+      let subscribed = true;
+      const unsubscribe = () => {
+        if (!subscribed) return;
+        subscribed = false;
+        client.stop();
+      };
+      try {
+        await client.start();
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      return unsubscribe;
     },
     checkLiveStatusAndRecord: utils.singleton(checkLiveStatusAndRecord),
 
     toJSON() {
       return defaultToJSON(provider, this);
     },
+
     async getLiveInfo() {
       const channelId = this.channelId;
       const info = await getInfo(channelId);
@@ -64,16 +82,15 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         ...info,
       };
     },
-    async getStream(opts: { formatName?: FormatName } = {}) {
+    async getStream() {
       const res = await getStream({
         channelId: this.channelId,
         quality: this.quality,
-        formatName: opts.formatName || this.formatName,
-        codecName: this.codecName,
-        cookie: this.auth,
+        streamPriorities: this.streamPriorities,
+        sourcePriorities: this.sourcePriorities,
+        api: this.api as "auto" | "web" | "mp" | "wup", //"wup"
         strictQuality: false,
-        onlyAudio: this.onlyAudio,
-        customHost: this.customHost,
+        formatPriorities: this.formatPriorities,
       });
       return res.currentStream;
     },
@@ -95,33 +112,28 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
 }
 
 const ffmpegOutputOptions: string[] = [];
-const ffmpegInputOptions: string[] = [
-  "-rw_timeout",
-  "10000000",
-  "-timeout",
-  "10000000",
-  "-headers",
-  "Referer:https://live.bilibili.com/",
-];
+const ffmpegInputOptions: string[] = ["-rw_timeout", "10000000", "-timeout", "10000000"];
 
 const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async function ({
   getSavePath,
-  isManualStart,
   banLiveId,
+  isManualStart,
 }) {
-  if (this.recordHandle != null) return this.recordHandle;
+  // 如果已经在录制中，只在需要检查标题关键词时才获取最新信息
+  if (this.recordHandle != null) {
+    const shouldStop = await utils.checkTitleKeywordsWhileRecording(this, isManualStart, getInfo);
+    if (shouldStop) {
+      return null;
+    }
+
+    // 已经在录制中，直接返回
+    return this.recordHandle;
+  }
+
+  // 获取直播间信息
   try {
-    const { living, liveId, owner: _owner, title: _title } = await getLiveStatus(this.channelId);
-    this.liveInfo = {
-      living,
-      owner: _owner,
-      title: _title,
-      avatar: "",
-      cover: "",
-      liveId: liveId,
-      liveStartTime: new Date(),
-      recordStartTime: new Date(),
-    };
+    const liveInfo = await getInfo(this.channelId);
+    this.liveInfo = liveInfo;
     this.emit("stateChange", { state: "idle" });
   } catch (error) {
     this.emit("stateChange", {
@@ -130,6 +142,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     });
     throw error;
   }
+  const { living, owner, title, liveStartTime, recordStartTime } = this.liveInfo;
 
   if (this.liveInfo.liveId === banLiveId) {
     this.tempStopIntervalCheck = true;
@@ -137,35 +150,10 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.tempStopIntervalCheck = false;
   }
   if (this.tempStopIntervalCheck) return null;
-  if (!this.liveInfo.living) return null;
+  if (!living) return null;
 
-  // 检查标题是否包含关键词，如果包含则不自动录制
-  if (utils.checkTitleKeywordsBeforeRecord(this.liveInfo.title, this, isManualStart)) return null;
-
-  const liveInfo = await getInfo(this.channelId, { cookie: this.auth });
-  const { owner, title, roomId, liveStartTime, recordStartTime } = liveInfo;
-  this.liveInfo = liveInfo;
-
-  // 特殊直播间无法录制(付费/DRM 加密、大航海权限专属、密码房等)：识别后跳过并告知用户。
-  // - 付费直播流为 DRM(SAMPLE-AES + Widevine/FairPlay/com.bilidrm)加密，ffmpeg 无法解密；
-  // - 大航海/权限专属、密码房无观看权限时拿不到可用流。
-  // 如需强行尝试(例如后续接入其它录制方式)，可设置 recorder.recordCharge = true。
-  if (!liveInfo.canRecord && (this as any).recordCharge !== true) {
-    this.emit("DebugLog", {
-      type: "error",
-      text: `检测到${liveInfo.liveTypeDesc}(room ${roomId})，无法录制，已跳过：${title}`,
-    });
-    // 通知上层：检测到无法录制的特殊直播(供推送通知使用，由 manager 按场次去重)
-    this.emit("ChargeLive", { channelId: this.channelId });
-    // 持续状态标识：特殊直播已跳过。仅在状态变化时 emit，避免每个检查周期重复写时间线
-    if (this.state !== "charge-skipped") {
-      this.emit("stateChange", {
-        state: "charge-skipped",
-        msg: `${liveInfo.liveTypeDesc}，已跳过录制`,
-      });
-    }
-    return null;
-  }
+  // 检查标题是否包含关键词
+  if (utils.checkTitleKeywordsBeforeRecord(title, this, isManualStart)) return null;
 
   const qualityRetryLeft = (await this.cache.get("qualityRetryLeft")) ?? this.qualityRetry;
   const strictQuality = utils.shouldUseStrictQuality(
@@ -175,19 +163,20 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   );
 
   let res: Awaited<ReturnType<typeof getStream>>;
+
   try {
     res = await getStream({
       channelId: this.channelId,
       quality: this.quality,
-      cookie: this.auth,
-      strictQuality: strictQuality,
-      formatName: this.formatName,
-      codecName: this.codecName,
-      onlyAudio: this.onlyAudio,
-      customHost: this.customHost,
+      streamPriorities: this.streamPriorities,
+      sourcePriorities: this.sourcePriorities,
+      api: this.api as "auto" | "web" | "mp" | "wup", //"wup"
+      strictQuality,
+      formatPriorities: this.formatPriorities,
     });
   } catch (err) {
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
+
     this.emit("stateChange", {
       state: "check-error",
       msg: `检查失败，` + (err instanceof Error ? err.message : String(err)),
@@ -196,44 +185,11 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   }
 
   this.emit("stateChange", { state: "recording" });
-  const {
-    streamOptions,
-    currentStream: stream,
-    sources: availableSources,
-    streams: availableStreams,
-  } = res;
+  const { currentStream: stream, sources: availableSources, streams: availableStreams } = res;
   this.availableStreams = availableStreams.map((s) => s.desc);
   this.availableSources = availableSources.map((s) => s.name);
   this.usedStream = stream.name;
   this.usedSource = stream.source;
-  let url = stream.url;
-  let intervalId: NodeJS.Timeout | null = null;
-  if (this.useM3U8Proxy && streamOptions.format_name === "ts") {
-    url = `${this.m3u8ProxyUrl}?id=${this.id}&format=hls`;
-    this.emit("DebugLog", {
-      type: "common",
-      text: `is hls stream, use proxy: ${url}`,
-    });
-    intervalId = setInterval(
-      async () => {
-        const url = await getStrictStream(Number(this.channelId), {
-          qn: streamOptions.qn,
-          cookie: this.auth,
-          protocol_name: streamOptions.protocol_name,
-          format_name: streamOptions.format_name,
-          codec_name: streamOptions.codec_name,
-        });
-        if (this.recordHandle) {
-          this.recordHandle.url = url;
-        }
-        this.emit("DebugLog", {
-          type: "common",
-          text: `update stream: ${url}`,
-        });
-      },
-      50 * 60 * 1000,
-    );
-  }
 
   let isEnded = false;
   const onEnd = (...args: unknown[]) => {
@@ -246,11 +202,16 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     const reason = args[0] instanceof Error ? args[0].message : String(args[0]);
     this.recordHandle?.stop(reason);
   };
+  // let ua =
+  //   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/73.0.3683.86 Safari/537.36";
+  // if (res.api === "wup") {
+  //   ua = "HYSDK(Windows,30000002)_APP(pc_exe&7030003&official)_SDK(trans&2.29.0.5493)";
+  // }
 
   const downloader = createDownloader(
     this.recorderType,
     {
-      url: url,
+      url: stream.url,
       outputOptions: ffmpegOutputOptions,
       inputOptions: ffmpegInputOptions,
       segment: this.segment ?? 0,
@@ -259,16 +220,15 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
           owner,
           title: opts.title ?? title,
           startTime: opts.startTime,
-          liveStartTime: liveStartTime,
+          liveStartTime,
           recordStartTime,
           extraMs: opts.extraMs,
         }),
-      formatName: streamOptions.format_name as "flv" | "ts" | "fmp4",
       disableDanma: this.disableProvideCommentsWhenRecording,
-      videoFormat: this.videoFormat,
+      videoFormat: this.videoFormat ?? "auto",
       debugLevel: this.debugLevel ?? "none",
       headers: {
-        Referer: "https://live.bilibili.com/",
+        "User-Agent": stream.ua,
       },
       proxy: this.proxy,
     },
@@ -295,9 +255,9 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     }
     const extraDataController = downloader.getExtraDataController();
     extraDataController?.setMeta({
-      room_id: String(roomId),
+      room_id: this.channelId,
       platform: provider?.id,
-      liveStartTimestamp: liveInfo.liveStartTime?.getTime(),
+      liveStartTimestamp: this?.liveInfo?.liveStartTime?.getTime(),
       // recordStopTimestamp: Date.now(),
       title: title,
       user_name: owner,
@@ -317,6 +277,38 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.emit("progress", progress);
   });
 
+  let client: HuYaDanMu | null = null;
+  if (!this.disableProvideCommentsWhenRecording) {
+    client = new HuYaDanMu({
+      roomid: this.channelId,
+      uid: res.currentStream.uid,
+      subChannelId: res.currentStream.subChannelId,
+      channelId: res.currentStream.channelId,
+    });
+    client.on("message", (msg: HuYaMessage) => {
+      const extraDataController = downloader.getExtraDataController();
+      if (!extraDataController) return;
+      const message = normalizeDanma(msg, this.saveGiftDanma !== false);
+      if (!message) return;
+      this.emit("Message", message);
+      extraDataController.addMessage(message);
+    });
+    client.on("error", (e: unknown) => {
+      this.emit("DebugLog", { type: "common", text: String(e) });
+    });
+    client.on("connect", () => {
+      this.appendTimeline({ text: `弹幕连接已建立` });
+    });
+    client.on("retry", (e: { count: number; max: number }) => {
+      this.appendTimeline({ text: `弹幕连接断开，正在重试: ${e.count}/${e.max}` });
+      this.emit("DebugLog", {
+        type: "common",
+        text: `${this?.liveInfo?.owner}:${this.channelId} huya danmu retry: ${e.count}/${e.max}`,
+      });
+    });
+    client.start();
+  }
+
   const downloaderArgs = downloader.getArguments();
   downloader.run();
 
@@ -329,17 +321,16 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     if (!this.recordHandle) return;
 
     this.emit("stateChange", { state: "stopping-record" });
-    intervalId && clearInterval(intervalId);
 
     try {
+      client?.stop();
       await downloader.stop();
     } catch (err) {
       this.emit("DebugLog", {
-        type: "common",
+        type: "error",
         text: `stop record error: ${String(err)}`,
       });
     }
-
     this.usedStream = undefined;
     this.usedSource = undefined;
     this.emit("RecordStop", { recordHandle: this.recordHandle, reason });
@@ -366,27 +357,24 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
 };
 
 export const provider: RecorderProvider<Record<string, unknown>> = {
-  id: "Bilibili",
-  name: "Bilibili",
-  siteURL: "https://live.bilibili.com/",
+  id: "HuYa",
+  name: "虎牙",
+  siteURL: "https://www.huya.com/",
 
   matchURL(channelURL) {
-    return isShortURL(channelURL) || !!getRoomIdFromURL(channelURL);
+    return /https?:\/\/(?:.*?\.)?huya.com\//.test(channelURL);
   },
 
   async resolveChannelInfoFromURL(channelURL) {
     if (!this.matchURL(channelURL)) return null;
 
-    const id = getRoomIdFromURL(await resolveShortURL(channelURL));
-    if (!id) throw new Error("请输入正确的 B 站直播间链接");
-
+    const id = path.basename(new URL(channelURL).pathname);
     const info = await getInfo(id);
 
     return {
       id: info.roomId.toString(),
       title: info.title,
       owner: info.owner,
-      uid: info.uid,
       avatar: info.avatar,
     };
   },

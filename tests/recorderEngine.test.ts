@@ -28,7 +28,7 @@ describe('录播配置模型与校验', () => {
     expect(cfg).toEqual(RECORDER_DEFAULTS)
     expect(cfg.autoRecord).toBe(true)
     expect(cfg.nameRule).toContain('{platform}')
-    expect(cfg.recorderType).toBe('ffmpeg')
+    expect(cfg.recorderType).toBe('bililive')
   })
 
   it('钳制数值、收敛枚举、丢弃未知字段与不支持引擎', () => {
@@ -53,7 +53,7 @@ describe('录播配置模型与校验', () => {
     expect(cfg.segment).toBe(1440)
     expect(cfg.qualityRetry).toBe(20)
     expect(cfg.videoFormat).toBe('auto')
-    expect(cfg.recorderType).toBe('ffmpeg')
+    expect(cfg.recorderType).toBe('bililive')
     expect(cfg.debugLevel).toBe('none')
     expect(cfg.savePath).toBe('D:\\records')
     expect(cfg.douyin.cookie).toBe('ttwid=secret')
@@ -80,13 +80,13 @@ describe('旧 biliLive-tools 配置迁移', () => {
       { id: 'a', providerId: 'DouYin', channelId: 123, remarks: '甲', saveGiftDanma: true, sendToWebhook: true, recorderType: 'bililive', cookie: 'c1' },
       { id: 'b', providerId: 'DouYin', channelId: '123', remarks: '重复' },
       { id: 'c', providerId: 'Bilibili', channelId: '456', remarks: '乙', handleTime: [null, null], titleKeywords: 'x' },
-      { id: 'd', providerId: 'XHS', channelId: '789' },
+      { id: 'd', providerId: 'Kuaishou', channelId: '789' },
       { providerId: undefined, channelId: undefined }
     ])
     expect(rooms).toHaveLength(2)
     expect(skippedRooms).toBe(3)
     expect(rooms[0].channelId).toBe('123')
-    expect(rooms[0].recorderType).toBe('ffmpeg')
+    expect(rooms[0].recorderType).toBe('bililive')
     expect(rooms[0]).not.toHaveProperty('saveGiftDanma')
     expect(rooms[0]).not.toHaveProperty('sendToWebhook')
     expect(rooms[0].cookie).toBe('c1')
@@ -179,6 +179,8 @@ describe('内置录制引擎常驻进程', () => {
         userDataDir: tmp,
         appConfigPath,
         ffmpegPath: FFMPEG_PATH,
+        bililivePath: join(process.cwd(), 'resources/bin/BililiveRecorder.Cli.exe'),
+        mesioPath: join(process.cwd(), 'resources/bin/mesio.exe'),
       },
       appConfig
     )
@@ -210,6 +212,8 @@ describe('内置录制引擎常驻进程', () => {
       {
         appPath: process.cwd(), resourcesPath: '', packaged: false, userDataDir: tmp,
         appConfigPath, ffmpegPath: FFMPEG_PATH,
+        bililivePath: join(process.cwd(), 'resources/bin/BililiveRecorder.Cli.exe'),
+        mesioPath: join(process.cwd(), 'resources/bin/mesio.exe'),
       },
       appConfig
     )

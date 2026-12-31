@@ -37,7 +37,7 @@ function makeFakeProvider(streamUrl) {
       qualityRetry: opts.qualityRetry ?? 0,
       segment: opts.segment ?? 90,
       videoFormat: opts.videoFormat || 'auto',
-      recorderType: 'ffmpeg',
+      recorderType: opts.recorderType || 'ffmpeg',
       state: 'idle',
       cache: null,
       appendTimeline: null,
@@ -72,7 +72,8 @@ function makeFakeProvider(streamUrl) {
           ended = true;
           this.recordHandle?.stop(String(reason));
         };
-        const downloader = createDownloader('ffmpeg', {
+        const rt = this.recorderType || 'ffmpeg';
+        const downloader = createDownloader(rt, {
           url: streamUrl,
           outputOptions: [],
           inputOptions: ['-rw_timeout', '10000000'],
@@ -83,7 +84,7 @@ function makeFakeProvider(streamUrl) {
           }),
           formatName: 'flv',
           disableDanma: true,
-          videoFormat: 'ts',
+          videoFormat: rt === 'bililive' ? 'flv' : 'ts',
           debugLevel: 'none',
           headers: {}
         }, onEnd, async () => ({ title: '假标题', cover: '' }));
@@ -141,7 +142,7 @@ test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落�
   const appConfigPath = path.join(tmp, 'config.json');
   fs.writeFileSync(appConfigPath, JSON.stringify({
     inputFolders: [recordsDir],
-    recorder: { autoRecord: false, checkInterval: 20, maxThreadCount: 2, waitTime: 50, segment: 90, qualityRetry: 0, recordRetryImmediately: false }
+    recorder: { autoRecord: false, recorderType: 'ffmpeg', checkInterval: 20, maxThreadCount: 2, waitTime: 50, segment: 90, qualityRetry: 0, recordRetryImmediately: false }
   }, null, 2));
 
   // 生成 12 秒测试流，用本地 HTTP 慢慢吐给 ffmpeg
@@ -215,6 +216,69 @@ test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落�
     assert.equal(engine.listRecorders({ pageSize: 100 }).pagination.total, 0);
     const h2 = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', pageSize: 10 });
     assert.equal(h2.data.length, 0);
+  } finally {
+    await engine.shutdown();
+    await new Promise((resolve) => streamServer.close(resolve));
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('专用引擎 BililiveRecorder.Cli：本地 FLV 流可录制并正常收尾', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-engine-bili-'));
+  const dataDir = path.join(tmp, 'data');
+  const recordsDir = path.join(tmp, 'records');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const appConfigPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(appConfigPath, JSON.stringify({
+    inputFolders: [recordsDir],
+    recorder: { autoRecord: false, recorderType: 'bililive', checkInterval: 20, maxThreadCount: 2, waitTime: 50, segment: 1, qualityRetry: 0, recordRetryImmediately: false }
+  }, null, 2));
+
+  const streamFile = path.join(tmp, 'stream.flv');
+  execFileSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'testsrc=duration=12:size=160x120:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10', '-c:a', 'aac', '-f', 'flv', streamFile], { stdio: 'ignore' });
+  const streamBuf = fs.readFileSync(streamFile);
+  const streamServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'video/x-flv' });
+    let off = 0;
+    const timer = setInterval(() => {
+      if (res.writableEnded) return;
+      if (off >= streamBuf.length) off = 0;
+      res.write(streamBuf.subarray(off, Math.min(streamBuf.length, off + 2048)));
+      off += 2048;
+    }, 30);
+    req.on('close', () => clearInterval(timer));
+  });
+  await new Promise((resolve) => streamServer.listen(0, '127.0.0.1', resolve));
+  const streamUrl = `http://127.0.0.1:${streamServer.address().port}/live.flv`;
+
+  const engine = await createEngine({
+    appConfigPath, dataDir, ffmpegPath: ffmpeg,
+    bililivePath: path.resolve(__dirname, '../../resources/bin/BililiveRecorder.Cli.exe'),
+    providers: [makeFakeProvider(streamUrl)],
+    log: () => {}
+  });
+  try {
+    const added = await engine.addRecorder({ providerId: 'DouYin', channelId: 'fake-bili', remarks: '假房间', disableAutoCheck: true });
+    await engine.startRecord(added.id);
+    await waitFor(() => {
+      const r = engine.getRecorder(added.id);
+      return r && r.recordHandle && r.recordHandle.savePath ? r : null;
+    }, 12000);
+    const created = await waitFor(() => {
+      const h = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake-bili', platform: 'DouYin', pageSize: 10 });
+      return h.data.length ? h.data[0] : null;
+    }, 15000);
+    await sleep(1500);
+    await engine.stopRecord(added.id);
+    const completed = await waitFor(() => {
+      const h = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake-bili', platform: 'DouYin', pageSize: 10 });
+      const r = h.data.find((x) => x.video_file === created.video_file);
+      return r && r.status === 'completed' ? r : null;
+    }, 15000);
+    await sleep(300);
+    assert.ok(fs.existsSync(completed.video_file), '专用引擎录制文件应存在');
+    assert.ok(fs.statSync(completed.video_file).size > 0, '专用引擎录制文件应非空');
   } finally {
     await engine.shutdown();
     await new Promise((resolve) => streamServer.close(resolve));

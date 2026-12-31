@@ -1455,7 +1455,13 @@ function getRecordingRuntimePaths(): {
   userDataDir: string
   appConfigPath: string
   ffmpegPath: string
+  bililivePath: string
+  mesioPath: string
 } {
+  // resources/** 会被 asarUnpack 到 app.asar.unpacked/resources，录制专用引擎也放在其中
+  const binDir = app.isPackaged
+    ? join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'bin')
+    : join(app.getAppPath(), 'resources', 'bin')
   return {
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
@@ -1463,6 +1469,8 @@ function getRecordingRuntimePaths(): {
     userDataDir: app.getPath('userData'),
     appConfigPath: getConfigPath(),
     ffmpegPath: FFMPEG_PATH,
+    bililivePath: join(binDir, 'BililiveRecorder.Cli.exe'),
+    mesioPath: join(binDir, 'mesio.exe'),
   }
 }
 

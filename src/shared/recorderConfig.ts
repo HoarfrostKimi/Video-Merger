@@ -2,7 +2,7 @@
 // 字段与 recorder-engine/src/config.js 保持一致；录制引擎只读 config.json 的 recorder 块并热加载。
 
 export interface RecorderPlatformConfig {
-  quality: string | number
+  quality?: string | number
   formatName?: string
   codecName?: string
   source?: string
@@ -14,10 +14,13 @@ export interface RecorderPlatformConfig {
   doubleScreen?: boolean
   useM3U8Proxy?: boolean
   segmentOnTitleChange?: boolean
+  proxy?: string
   checkInterval?: number | null
   maxThreadCount?: number | null
   waitTime?: number | null
 }
+
+export type RecorderEngineType = 'ffmpeg' | 'bililive' | 'mesio' | 'auto'
 
 export interface RecorderConfig {
   /** 录制根目录；空 = 沿用 App 第一个输入目录 */
@@ -37,14 +40,17 @@ export interface RecorderConfig {
   /** 画质重试次数（-1 表示始终严格画质） */
   qualityRetry: number
   videoFormat: 'auto' | 'flv' | 'ts' | 'm4s' | 'mp4' | 'mkv'
-  /** 仅支持 ffmpeg（兼容旧字段，读取时统一落回 ffmpeg） */
-  recorderType: 'ffmpeg'
+  /** 下载器：ffmpeg | bililive（BililiveRecorder.Cli 专用引擎）| mesio | auto */
+  recorderType: RecorderEngineType
   /** 异常中断后立即重试 */
   recordRetryImmediately: boolean
   debugLevel: 'none' | 'basic' | 'verbose'
   bilibili: RecorderPlatformConfig
   douyin: RecorderPlatformConfig
   huya: RecorderPlatformConfig
+  douyu: RecorderPlatformConfig
+  xhs: RecorderPlatformConfig
+  tiktok: RecorderPlatformConfig
 }
 
 export const RECORDER_DEFAULTS: RecorderConfig = {
@@ -58,7 +64,7 @@ export const RECORDER_DEFAULTS: RecorderConfig = {
   segment: 90,
   qualityRetry: 2,
   videoFormat: 'auto',
-  recorderType: 'ffmpeg',
+  recorderType: 'bililive',
   recordRetryImmediately: true,
   debugLevel: 'none',
   bilibili: {
@@ -92,6 +98,34 @@ export const RECORDER_DEFAULTS: RecorderConfig = {
     checkInterval: null,
     maxThreadCount: null,
     waitTime: null
+  },
+  douyu: {
+    quality: 0,
+    source: 'auto',
+    codecName: 'auto',
+    api: 'auto',
+    uid: '',
+    cookie: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  xhs: {
+    cookie: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  tiktok: {
+    quality: 'origin',
+    formatName: 'auto',
+    codecName: 'hevc',
+    cookie: '',
+    api: 'auto',
+    proxy: '',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
   }
 }
 
@@ -105,6 +139,8 @@ export const RECORDER_LIMITS = {
 
 const VIDEO_FORMATS = new Set(['auto', 'flv', 'ts', 'm4s', 'mp4', 'mkv'])
 const DEBUG_LEVELS = new Set(['none', 'basic', 'verbose'])
+const RECORDER_TYPES = new Set<RecorderEngineType>(['ffmpeg', 'bililive', 'mesio', 'auto'])
+const PLATFORM_KEYS = ['bilibili', 'douyin', 'huya', 'douyu', 'xhs', 'tiktok'] as const
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
@@ -125,28 +161,30 @@ function optionalNum(v: unknown, min: number, max: number): number | null {
 
 function sanitizePlatform(raw: unknown, defaults: RecorderPlatformConfig): RecorderPlatformConfig {
   const src = isObj(raw) ? raw : {}
-  const out: RecorderPlatformConfig = { ...defaults }
-  for (const key of Object.keys(defaults) as Array<keyof RecorderPlatformConfig>) {
-    const def = defaults[key]
-    const val = src[key as string]
+  const out: Record<string, unknown> = { ...defaults }
+  for (const key of Object.keys(defaults)) {
+    const def = defaults[key as keyof RecorderPlatformConfig]
+    const val = src[key]
     if (key === 'checkInterval' || key === 'maxThreadCount' || key === 'waitTime') {
       out[key] = optionalNum(val, key === 'waitTime' ? 0 : key === 'maxThreadCount' ? 1 : 5, key === 'waitTime' ? 60000 : key === 'maxThreadCount' ? 32 : 3600)
     } else if (typeof def === 'boolean') {
-      if (typeof val === 'boolean') (out as unknown as Record<string, unknown>)[key as string] = val
+      if (typeof val === 'boolean') out[key] = val
     } else if (typeof def === 'number') {
-      if (typeof val === 'number' && Number.isFinite(val)) out[key as 'quality'] = val
-      else if (typeof val === 'string' && val.trim() && Number.isFinite(Number(val))) out[key as 'quality'] = Number(val)
+      if (typeof val === 'number' && Number.isFinite(val)) out[key] = val
+      else if (typeof val === 'string' && val.trim() && Number.isFinite(Number(val))) out[key] = Number(val)
     } else if (typeof val === 'string') {
-      (out as unknown as Record<string, unknown>)[key as string] = val
+      out[key] = val
     }
   }
-  return out
+  return out as RecorderPlatformConfig
 }
 
 /** 规范化 recorder 配置块：只保留白名单字段，数值钳制到安全范围，未知字段丢弃。 */
 export function sanitizeRecorderConfig(raw: unknown): RecorderConfig {
   const src = isObj(raw) ? raw : {}
   const str = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback)
+  const rt = str(src.recorderType, '') as RecorderEngineType
+  const recorderType: RecorderEngineType = src.recorderType === undefined ? RECORDER_DEFAULTS.recorderType : RECORDER_TYPES.has(rt) ? rt : 'ffmpeg'
   return {
     savePath: str(src.savePath, '').trim(),
     nameRule: str(src.nameRule, RECORDER_DEFAULTS.nameRule).trim() || RECORDER_DEFAULTS.nameRule,
@@ -158,19 +196,22 @@ export function sanitizeRecorderConfig(raw: unknown): RecorderConfig {
     segment: clampNum(src.segment, RECORDER_DEFAULTS.segment, RECORDER_LIMITS.segment.min, RECORDER_LIMITS.segment.max),
     qualityRetry: clampNum(src.qualityRetry, RECORDER_DEFAULTS.qualityRetry, RECORDER_LIMITS.qualityRetry.min, RECORDER_LIMITS.qualityRetry.max),
     videoFormat: (VIDEO_FORMATS.has(str(src.videoFormat, '')) ? str(src.videoFormat, 'auto') : 'auto') as RecorderConfig['videoFormat'],
-    recorderType: 'ffmpeg',
+    recorderType,
     recordRetryImmediately: typeof src.recordRetryImmediately === 'boolean' ? src.recordRetryImmediately : RECORDER_DEFAULTS.recordRetryImmediately,
     debugLevel: (DEBUG_LEVELS.has(str(src.debugLevel, '')) ? str(src.debugLevel, 'none') : 'none') as RecorderConfig['debugLevel'],
     bilibili: sanitizePlatform(src.bilibili, RECORDER_DEFAULTS.bilibili),
     douyin: sanitizePlatform(src.douyin, RECORDER_DEFAULTS.douyin),
-    huya: sanitizePlatform(src.huya, RECORDER_DEFAULTS.huya)
+    huya: sanitizePlatform(src.huya, RECORDER_DEFAULTS.huya),
+    douyu: sanitizePlatform(src.douyu, RECORDER_DEFAULTS.douyu),
+    xhs: sanitizePlatform(src.xhs, RECORDER_DEFAULTS.xhs),
+    tiktok: sanitizePlatform(src.tiktok, RECORDER_DEFAULTS.tiktok)
   }
 }
 
-/** 日志/接口回显用的脱敏副本：Cookie 只保留长度提示，不暴露内容。 */
+/** 日志/接口回显用的脱敏副本：Cookie 只保留占位符，不暴露内容。 */
 export function maskRecorderSecrets(config: RecorderConfig): RecorderConfig {
   const out = JSON.parse(JSON.stringify(config)) as RecorderConfig
-  for (const key of ['bilibili', 'douyin', 'huya'] as const) {
+  for (const key of PLATFORM_KEYS) {
     const cookie = out[key]?.cookie
     if (typeof cookie === 'string' && cookie) out[key].cookie = '***'
   }
