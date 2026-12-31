@@ -107,6 +107,7 @@ describe('录制引擎指标小节（每日故障报告）', () => {
     expect(md).toContain('- 房间：共 8 个 · 录制中 2 个 · 退避中 1 个')
     expect(md).toContain('- 历史版本：revision 12 / epoch mg1x2y3-a1b2c3:0')
     expect(md).not.toContain('未运行或暂时无法连接')
+    expect(md).not.toContain('最近 24 小时')
 
     const overviewIdx = md.indexOf('## 今日概览')
     const metricsIdx = md.indexOf('## 录制引擎指标')
@@ -122,6 +123,41 @@ describe('录制引擎指标小节（每日故障报告）', () => {
     expect(md).toContain('## 构建与环境')
     expect(md).toContain('## 事件明细')
     expect(md).toContain('示例报错')
+  })
+
+  it('buildReport(date, { engineMetrics, engineMetricsTrend }) 的录制引擎小节包含最近 24 小时趋势摘要行', () => {
+    const store = new DiagnosticsStore(dir, { getMeta: () => META })
+    store.append({ kind: 'error', source: 'main', message: '示例报错', at: ts })
+    const report = store.buildReport(date, {
+      engineMetrics: ENGINE_METRICS,
+      engineMetricsTrend: {
+        samples: 720,
+        peakRssMB: 210.24,
+        peakHeapUsedMB: 90.5,
+        peakEventLoopP99Ms: 33.34,
+        maxRecording: 4,
+        peakBackoffRooms: 2,
+      },
+    })
+    const md = report.markdown
+    expect(md).toContain(
+      '- 最近 24 小时（720 个采样）：峰值 RSS 210.2 MB · 峰值事件循环延迟 33.3 ms · 最高同时录制 4 路'
+    )
+    const metricsIdx = md.indexOf('## 录制引擎指标')
+    const trendIdx = md.indexOf('最近 24 小时')
+    const aiIdx = md.indexOf('## 给 AI 的排查说明')
+    expect(metricsIdx).toBeGreaterThan(-1)
+    expect(trendIdx).toBeGreaterThan(metricsIdx)
+    expect(trendIdx).toBeLessThan(aiIdx)
+    expect(md).toContain('- 引擎：video-merger-recorder · v1.0.0 · pid 4321')
+    expect(md).not.toContain('undefined')
+
+    // trend 为空摘要（samples=0）时不输出趋势行
+    const noTrend = store.buildReport(date, {
+      engineMetrics: ENGINE_METRICS,
+      engineMetricsTrend: { samples: 0, peakRssMB: null, peakHeapUsedMB: null, peakEventLoopP99Ms: null, maxRecording: null, peakBackoffRooms: null },
+    }).markdown
+    expect(noTrend).not.toContain('最近 24 小时')
   })
 
   it('engineMetrics 为 null 时仍输出小节并注明引擎未运行或无法连接', () => {

@@ -52,6 +52,7 @@ import { maskRecorderSecrets } from '../shared/recorderConfig'
 import { getRecorderSecretsPath, migrateLegacySecretsOnStartup } from './recorderSecrets'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
+import { appendMetricsSample, getMetricsHistoryPath } from './metricsHistory'
 import { installMainLogger, installConsoleBridge, flushAppLogs, appendAppLog } from './appLogger'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
@@ -92,6 +93,17 @@ let confirmedTaskQuit = false // 已确认过“带任务退出”，before-quit
 
 function hasRunningTasks(): boolean {
   return getIsMerging() || getActiveMergeCount() > 0 || cdpUploadRunning
+}
+
+/** 任务栏进度条：percent 为 0-100（0/100 或非法值清除进度） */
+function setTaskbarProgress(percent: number): void {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const value = Number.isFinite(percent) && percent > 0 && percent < 100 ? percent / 100 : -1
+    mainWindow.setProgressBar(value)
+  } catch {
+    /* 某些桌面环境不支持任务栏进度，忽略 */
+  }
 }
 
 /** 手动退出前询问如何处理正在跑的合并/投稿任务（自动 close 设置后的 forceQuit 直接退出） */
@@ -640,8 +652,10 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
     mergeProgress = 0
     const outcome: MergeVideoOutcome = await mergeVideos(filePaths, outputPath, (percent) => {
       mergeProgress = percent
+      setTaskbarProgress(percent)
     }, `single-${Date.now()}`)
     mergeProgress = 100
+    setTaskbarProgress(-1)
     mergedFiles.invalidateCache()
     clearVideoFileCache()
     // 只有全部目标分段都参与合并时才写整场 mergedSessions
@@ -654,6 +668,7 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
     return { success: true, data: outcome.warning }
   } catch (error) {
     mergeProgress = 0
+    setTaskbarProgress(-1)
     return { success: false, message: getErrorMessage(error) }
   } finally {
     setIsMerging(false)
@@ -837,13 +852,16 @@ ipcMain.handle('video:convert', async (event, filePath: string, outputPath: stri
     convertProgress = 0
     await convertToMp4(filePath, outputPath, (percent) => {
       convertProgress = percent
+      setTaskbarProgress(percent)
     }, `convert-${Date.now()}`)
     convertProgress = 100
+    setTaskbarProgress(-1)
     mergedFiles.invalidateCache()
     clearVideoFileCache()
     return { success: true }
   } catch (error) {
     convertProgress = 0
+    setTaskbarProgress(-1)
     return { success: false, message: getErrorMessage(error) }
   } finally {
     setIsMerging(false)
@@ -1808,12 +1826,36 @@ app.whenReady().then(() => {
         try { powerSaveBlocker.stop(blockerId) } catch { /* ignore */ }
         blockerId = null
       }
+      // 托盘提示顺带显示当前录制路数
+      try {
+        appTray?.setToolTip(recording > 0 ? `视频合并工具 · 录制中 ${recording} 路` : '视频合并工具')
+      } catch { /* ignore */ }
     }
     const powerInitial = setTimeout(() => { void refreshPowerBlocker() }, 15000)
     powerInitial.unref?.()
     const powerTimer = setInterval(() => { void refreshPowerBlocker() }, 20000)
     powerTimer.unref?.()
     maintenanceTimers.push(powerInitial, powerTimer)
+
+    // 录制引擎指标长期趋势：每 60s 采样一次 /api/engine/metrics 并追加到 <userData>/recorder/metrics-history.jsonl；
+    // 控制台未就绪 / 引擎未运行 / 写盘失败一律静默跳过，不抛错、不刷日志
+    const sampleRecorderMetrics = async (): Promise<void> => {
+      try {
+        const res = await requestRecordingApi({ method: 'GET', path: '/api/engine/metrics' })
+        if (!res || !res.ok) return
+        const data = res.data as { metrics?: unknown } | null | undefined
+        const metrics = data && typeof data === 'object' ? data.metrics : null
+        if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return
+        appendMetricsSample(getMetricsHistoryPath(app.getPath('userData')), metrics as Record<string, unknown>)
+      } catch {
+        // 静默跳过
+      }
+    }
+    const metricsInitial = setTimeout(() => { void sampleRecorderMetrics() }, 15000)
+    metricsInitial.unref?.()
+    const metricsTimer = setInterval(() => { void sampleRecorderMetrics() }, 60 * 1000)
+    metricsTimer.unref?.()
+    maintenanceTimers.push(metricsInitial, metricsTimer)
   }
 
   // 后台维护：录播配置/密钥每日备份 + 录制中阻止系统睡眠

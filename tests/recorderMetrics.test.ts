@@ -275,6 +275,57 @@ describe('formatRecorderMetricsSection 生成报告小节', () => {
     expect(text).not.toContain('历史版本')
   })
 
+  it('传入最近 24 小时趋势时追加摘要行：含样本数与峰值 RSS / 事件循环延迟 / 最高同时录制', () => {
+    const text = formatRecorderMetricsSection(FULL_METRICS, {
+      samples: 1440,
+      peakRssMB: 123.456,
+      peakHeapUsedMB: 60,
+      peakEventLoopP99Ms: 45.67,
+      maxRecording: 3,
+      peakBackoffRooms: 2,
+    }).join('\n')
+    expect(text).toContain(
+      '- 最近 24 小时（1440 个采样）：峰值 RSS 123.5 MB · 峰值事件循环延迟 45.7 ms · 最高同时录制 3 路'
+    )
+    // 趋势行位于实时指标之后、小节末尾空行之前
+    expect(text.indexOf('最近 24 小时')).toBeGreaterThan(text.indexOf('- 引擎：'))
+    expect(text).not.toContain('undefined')
+    expect(text).not.toContain('null')
+  })
+
+  it('趋势字段缺失时跳过对应片段；引擎当前不可达（metrics=null）时仍保留状态行并附趋势行', () => {
+    const partial = formatRecorderMetricsSection(FULL_METRICS, { samples: 5, peakRssMB: 100 }).join('\n')
+    expect(partial).toContain('- 最近 24 小时（5 个采样）：峰值 RSS 100.0 MB\n')
+    expect(partial).not.toContain('峰值事件循环延迟')
+    expect(partial).not.toContain('最高同时录制')
+    // 实时指标里的 p99 行仍保留（只缺趋势峰值片段）
+    expect(partial).toContain('- 事件循环延迟 p99：12.3 ms')
+    expect(partial).not.toContain('null')
+    expect(partial).not.toContain('undefined')
+
+    const offline = formatRecorderMetricsSection(null, { samples: 12, peakEventLoopP99Ms: 88.8, maxRecording: 4 }).join('\n')
+    expect(offline).toContain('- 录制引擎：未运行或暂时无法连接')
+    expect(offline).toContain('- 最近 24 小时（12 个采样）：峰值事件循环延迟 88.8 ms · 最高同时录制 4 路\n')
+    expect(offline).not.toContain('undefined')
+
+    // 全部峰值字段缺失时不输出空摘要行
+    const noPeaks = formatRecorderMetricsSection(FULL_METRICS, { samples: 7 }).join('\n')
+    expect(noPeaks).not.toContain('最近 24 小时')
+  })
+
+  it('无 trend、trend 为 null 或 samples=0 时不输出趋势行，与旧输出完全一致', () => {
+    const base = formatRecorderMetricsSection(FULL_METRICS)
+    expect(base.join('\n')).not.toContain('最近 24 小时')
+    expect(formatRecorderMetricsSection(FULL_METRICS, null)).toEqual(base)
+    expect(formatRecorderMetricsSection(FULL_METRICS, undefined)).toEqual(base)
+    expect(formatRecorderMetricsSection(FULL_METRICS, { samples: 0, peakRssMB: 99, maxRecording: 3 })).toEqual(base)
+    const zero = formatRecorderMetricsSection(null, { samples: 0, peakRssMB: 99 })
+    expect(zero.join('\n')).not.toContain('最近 24 小时')
+    expect(zero.join('\n')).toContain('- 录制引擎：未运行或暂时无法连接')
+    // metrics 为 undefined（写盘路径）时即使传了 trend 也不产生小节
+    expect(formatRecorderMetricsSection(undefined, { samples: 10, peakRssMB: 50 })).toEqual([])
+  })
+
   it('字符串字段中的换行/控制字符被清理并限长，不破坏 Markdown 结构', () => {
     const text = formatRecorderMetricsSection({
       ok: true,

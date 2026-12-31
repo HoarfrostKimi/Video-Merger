@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { formatRecorderMetricsSection } from './recorderMetrics'
+import { formatRecorderMetricsSection, type RecorderMetricsTrend } from './recorderMetrics'
 
 export type DiagnosticKind = 'error' | 'unhandled-rejection' | 'hang' | 'jank' | 'crash' | 'unclean-exit' | 'info' | string
 
@@ -67,6 +67,12 @@ export interface DiagnosticReportExtras {
    * - null：报告仍输出该小节并注明「未运行或暂时无法连接」，便于排查引擎没起的情况。
    */
   engineMetrics?: Record<string, unknown> | null
+  /**
+   * 录制引擎指标最近 24 小时趋势摘要（metricsHistory.readMetricsTrend 的返回值，结构兼容 RecorderMetricsTrend）：
+   * - undefined / null / samples<=0：不输出趋势行，保持旧报告格式；
+   * - samples>0：在「录制引擎指标」小节追加一行峰值摘要。
+   */
+  engineMetricsTrend?: RecorderMetricsTrend | null
 }
 
 const MAX_INCIDENTS_PER_DAY = 120
@@ -310,7 +316,7 @@ export class DiagnosticsStore {
     }
     lines.push('')
     // 录制引擎指标（仅按需附加在「今日概览」之后、「给 AI 的排查说明」之前；无 extras 时不输出，保持旧格式）
-    const engineMetricsLines = formatRecorderMetricsSection(extras?.engineMetrics)
+    const engineMetricsLines = formatRecorderMetricsSection(extras?.engineMetrics, extras?.engineMetricsTrend)
     if (engineMetricsLines.length > 0) lines.push(...engineMetricsLines)
     lines.push('## 给 AI 的排查说明')
     lines.push('')

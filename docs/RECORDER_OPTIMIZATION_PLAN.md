@@ -465,3 +465,10 @@
 - 新增 `src/main/notifier.ts`：自动合并完成、磁盘低于阈值（30 分钟去重）弹系统通知。
 - 测试：新增 `tests/notifier.test.ts`、`tests/recordingPush.test.tsx`，`tests/recordingService.test.ts` 增加推送订阅断言。
 - 验证：相关 Vitest（notifier/recordingService/push/panels/settings 等）与双端 tsc/ESLint 通过（未运行全量 `check:all`/未打包）。
+
+### 2027-01-01 第 10 批（封面预热 + 指标趋势 + 任务栏/托盘反馈）
+
+- 录制完成预热封面：引擎写入 `dataDir/thumbs/<sha1>.jpg` 与 sidecar.thumb；录像库读取并随磁盘索引保留 meta；`media.ensureThumb` 直接复用（新增 `thumb-sidecar.test.js` 5 项、引擎回归断言）。
+- 指标趋势：主进程每 60s 采样引擎指标写入 `recorder/metrics-history.jsonl`，诊断报告追加 24h 峰值摘要（新增 `metricsHistory.ts` 13 项测试 + 指标/诊断补测）。
+- 任务栏进度条（合并/转码）与托盘录制路数提示。
+- 验证：`test:engine` 5 项、`test:recording` 113 项、相关 Vitest 通过、双 tsc/ESLint/check:docs 通过（未跑全量 `check:all`/未打包）。

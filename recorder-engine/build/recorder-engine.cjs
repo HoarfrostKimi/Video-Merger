@@ -181280,6 +181280,83 @@ function readVideoSidecar(videoFile) {
     return null;
   }
 }
+var THUMB_TIMEOUT_MS = 2e4;
+function thumbTargetFor(dataDir2, videoFile) {
+  const hash = import_node_crypto8.default.createHash("sha1").update(String(videoFile)).digest("hex");
+  const dir = import_node_path10.default.join(dataDir2, "thumbs");
+  return { hash, dir, thumbPath: import_node_path10.default.join(dir, `${hash}.jpg`) };
+}
+function isValidThumbFile(file) {
+  try {
+    const st = import_node_fs6.default.statSync(file);
+    if (!st.isFile() || st.size < 4) return false;
+    const fd = import_node_fs6.default.openSync(file, "r");
+    try {
+      const head = Buffer.alloc(2);
+      const n2 = import_node_fs6.default.readSync(fd, head, 0, 2, 0);
+      return n2 === 2 && head[0] === 255 && head[1] === 216;
+    } finally {
+      import_node_fs6.default.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+function execFfmpegQuiet(ffmpegPath3, args2, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      (0, import_node_child_process3.execFile)(ffmpegPath3, args2, { timeout: timeoutMs, windowsHide: true }, (err, _stdout, stderr) => {
+        if (!err) return resolve(null);
+        const detail = String(stderr || "").trim().split("\n").slice(-2).join(" | ");
+        resolve(detail || err.message || String(err));
+      });
+    } catch (e) {
+      resolve(e?.message || String(e));
+    }
+  });
+}
+async function generateVideoThumb({ dataDir: dataDir2, ffmpegPath: ffmpegPath3, videoFile, log: log3 = () => {
+} }) {
+  if (!ffmpegPath3) return null;
+  const { hash, dir, thumbPath } = thumbTargetFor(dataDir2, videoFile);
+  if (isValidThumbFile(thumbPath)) return thumbPath;
+  if (!import_node_fs6.default.existsSync(videoFile)) return null;
+  try {
+    import_node_fs6.default.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    log3("warn", `\u521B\u5EFA\u5C01\u9762\u76EE\u5F55\u5931\u8D25\uFF08\u5DF2\u8DF3\u8FC7\u5C01\u9762\u9884\u70ED\uFF09\uFF1A${e?.message || e}`);
+    return null;
+  }
+  let lastErr = "";
+  for (const ss of [2, 0]) {
+    const tmp = import_node_path10.default.join(dir, `${hash}.${process.pid}.${Date.now().toString(36)}.${ss}.tmp.jpg`);
+    const args2 = ["-hide_banner", "-loglevel", "error", "-y", "-ss", String(ss), "-i", videoFile, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp];
+    const err = await execFfmpegQuiet(ffmpegPath3, args2, THUMB_TIMEOUT_MS);
+    if (!err && isValidThumbFile(tmp)) {
+      try {
+        import_node_fs6.default.renameSync(tmp, thumbPath);
+        return thumbPath;
+      } catch (e) {
+        lastErr = `\u91CD\u547D\u540D\u5C01\u9762\u5931\u8D25\uFF1A${e?.message || e}`;
+        if (isValidThumbFile(thumbPath)) {
+          try {
+            import_node_fs6.default.unlinkSync(tmp);
+          } catch {
+          }
+          return thumbPath;
+        }
+      }
+    } else {
+      lastErr = err ? `ffmpeg\uFF1A${err}` : `-ss ${ss} \u672A\u4EA7\u51FA\u6709\u6548\u5E27`;
+    }
+    try {
+      import_node_fs6.default.unlinkSync(tmp);
+    } catch {
+    }
+  }
+  log3("warn", `\u751F\u6210\u5C01\u9762\u5931\u8D25\uFF08\u5DF2\u8DF3\u8FC7\uFF0C\u4E0D\u5F71\u54CD\u5F55\u5236\uFF09\uFF1A${videoFile}\uFF1A${lastErr || "\u672A\u77E5\u9519\u8BEF"}`);
+  return null;
+}
 function probeDuration(file, { ffprobePath: ffprobePath2, ffmpegPath: ffmpegPath3 }) {
   return new Promise((resolve) => {
     const finish = (v2) => resolve(Number.isFinite(v2) && v2 > 0 ? Math.floor(v2) : null);
@@ -181643,6 +181720,7 @@ async function createEngine(opts) {
       log3("error", `\u66F4\u65B0\u5F55\u5236\u5386\u53F2\u5931\u8D25\uFF1A${e?.message || e}`);
     }
     const prev = readVideoSidecar(filename) || {};
+    const prevThumb = typeof prev.thumb === "string" && prev.thumb && isValidThumbFile(prev.thumb) ? prev.thumb : void 0;
     writeVideoSidecar(filename, {
       ...prev,
       status: "completed",
@@ -181654,10 +181732,20 @@ async function createEngine(opts) {
       liveId: liveInfo.liveId ?? prev.liveId ?? null,
       recordEndTime: endTime,
       durationSec: duration != null ? Number(duration) : prev.durationSec ?? null,
+      thumb: prevThumb,
       updatedAt: Date.now()
     });
     log3("info", `\u5F55\u5236\u6587\u4EF6\u5B8C\u6210\uFF1A${filename}${duration ? `\uFF08${duration}s\uFF09` : ""}`);
     scheduleState(300);
+    try {
+      const thumb = await generateVideoThumb({ dataDir: dataDir2, ffmpegPath: ffmpegPath3, videoFile: filename, log: log3 });
+      if (thumb) {
+        const cur = readVideoSidecar(filename) || {};
+        writeVideoSidecar(filename, { ...cur, thumb, updatedAt: Date.now() });
+      }
+    } catch (e) {
+      log3("warn", `\u9884\u70ED\u5C01\u9762\u5F02\u5E38\uFF08\u5DF2\u5FFD\u7565\uFF0C\u4E0D\u5F71\u54CD\u5F55\u5236\uFF09\uFF1A${e?.message || e}`);
+    }
   });
   manager.on("RecorderDebugLog", ({ recorder, text, type }) => {
     if (!text) return;

@@ -130,6 +130,92 @@ function readVideoSidecar(videoFile) {
   }
 }
 
+// ---- 封面缩略图预热（录制完成即生成，录像库封面请求直接复用，不再等首次请求现截） ----
+const THUMB_TIMEOUT_MS = 20000;
+
+/** 封面输出路径：dataDir/thumbs/<sha1(录制文件路径)>.jpg（同一文件稳定映射，重跑可复用） */
+function thumbTargetFor(dataDir, videoFile) {
+  const hash = crypto.createHash('sha1').update(String(videoFile)).digest('hex');
+  const dir = path.join(dataDir, 'thumbs');
+  return { hash, dir, thumbPath: path.join(dir, `${hash}.jpg`) };
+}
+
+/** 文件存在、非空且是 JPEG（FF D8 头）——避免把 0 字节/半成品/非图片当封面 */
+function isValidThumbFile(file) {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size < 4) return false;
+    const fd = fs.openSync(file, 'r');
+    try {
+      const head = Buffer.alloc(2);
+      const n = fs.readSync(fd, head, 0, 2, 0);
+      return n === 2 && head[0] === 0xff && head[1] === 0xd8;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** 跑一次 ffmpeg：成功 resolve(null)，失败 resolve(错误摘要)；超时/杀进程统一走回调，不抛异常 */
+function execFfmpegQuiet(ffmpegPath, args, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      execFile(ffmpegPath, args, { timeout: timeoutMs, windowsHide: true }, (err, _stdout, stderr) => {
+        if (!err) return resolve(null);
+        const detail = String(stderr || '').trim().split('\n').slice(-2).join(' | ');
+        resolve(detail || err.message || String(err));
+      });
+    } catch (e) {
+      resolve(e?.message || String(e));
+    }
+  });
+}
+
+/**
+ * 生成录制文件封面：ffmpeg 抽第 2 秒一帧缩放到 480 宽 JPEG，先写临时文件再原子改名。
+ * 附加物：ffmpeg 未配置 / 文件不存在 / 抽帧失败只记 warn 并返回 null（调用方不写 thumb），不影响录制与历史。
+ * 很短的文件在 -ss 2 处可能没有输出：回退一次 -ss 0 再试。
+ */
+async function generateVideoThumb({ dataDir, ffmpegPath, videoFile, log = () => {} }) {
+  if (!ffmpegPath) return null;
+  const { hash, dir, thumbPath } = thumbTargetFor(dataDir, videoFile);
+  if (isValidThumbFile(thumbPath)) return thumbPath; // 已有有效封面：直接复用
+  if (!fs.existsSync(videoFile)) return null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    log('warn', `创建封面目录失败（已跳过封面预热）：${e?.message || e}`);
+    return null;
+  }
+  let lastErr = '';
+  for (const ss of [2, 0]) {
+    // 临时文件名必须以 .jpg 结尾（ffmpeg 靠扩展名判断输出格式）
+    const tmp = path.join(dir, `${hash}.${process.pid}.${Date.now().toString(36)}.${ss}.tmp.jpg`);
+    const args = ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(ss), '-i', videoFile, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', tmp];
+    const err = await execFfmpegQuiet(ffmpegPath, args, THUMB_TIMEOUT_MS);
+    if (!err && isValidThumbFile(tmp)) {
+      try {
+        fs.renameSync(tmp, thumbPath);
+        return thumbPath;
+      } catch (e) {
+        lastErr = `重命名封面失败：${e?.message || e}`;
+        // 目标可能已被并发生成/旧缓存占好且有效：直接复用
+        if (isValidThumbFile(thumbPath)) {
+          try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+          return thumbPath;
+        }
+      }
+    } else {
+      lastErr = err ? `ffmpeg：${err}` : `-ss ${ss} 未产出有效帧`;
+    }
+    try { fs.unlinkSync(tmp); } catch { /* 临时文件不存在/删不掉都不影响主流程 */ }
+  }
+  log('warn', `生成封面失败（已跳过，不影响录制）：${videoFile}：${lastErr || '未知错误'}`);
+  return null;
+}
+
 function probeDuration(file, { ffprobePath, ffmpegPath }) {
   return new Promise((resolve) => {
     const finish = (v) => resolve(Number.isFinite(v) && v > 0 ? Math.floor(v) : null);
@@ -535,6 +621,8 @@ export async function createEngine(opts) {
       log('error', `更新录制历史失败：${e?.message || e}`);
     }
     const prev = readVideoSidecar(filename) || {};
+    // 之前预热过且仍然有效的封面沿用；失效（被清理/损坏）的不带进 completed sidecar，交给下面重新生成
+    const prevThumb = typeof prev.thumb === 'string' && prev.thumb && isValidThumbFile(prev.thumb) ? prev.thumb : undefined;
     writeVideoSidecar(filename, {
       ...prev,
       status: 'completed',
@@ -546,10 +634,23 @@ export async function createEngine(opts) {
       liveId: liveInfo.liveId ?? prev.liveId ?? null,
       recordEndTime: endTime,
       durationSec: duration != null ? Number(duration) : prev.durationSec ?? null,
+      thumb: prevThumb,
       updatedAt: Date.now()
     });
     log('info', `录制文件完成：${filename}${duration ? `（${duration}s）` : ''}`);
     scheduleState(300);
+
+    // 封面预热：先让 status=completed 落盘（历史/列表不被封面生成阻塞），再异步抽帧并把 thumb 回写进 sidecar。
+    // 失败只记 warn，不写 thumb（录像库仍可按需现截）。
+    try {
+      const thumb = await generateVideoThumb({ dataDir, ffmpegPath, videoFile: filename, log });
+      if (thumb) {
+        const cur = readVideoSidecar(filename) || {};
+        writeVideoSidecar(filename, { ...cur, thumb, updatedAt: Date.now() });
+      }
+    } catch (e) {
+      log('warn', `预热封面异常（已忽略，不影响录制）：${e?.message || e}`);
+    }
   });
 
   // 录制进度只在内存中供列表接口读取，不再触发 state.json 全量落盘（避免录制期间高频同步写）

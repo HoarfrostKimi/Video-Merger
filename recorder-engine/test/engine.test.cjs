@@ -212,6 +212,25 @@ test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落�
     assert.ok(sidecar.recordStartTime > 0);
     assert.ok(sidecar.recordEndTime >= sidecar.recordStartTime);
 
+    // 封面预热：录制完成后引擎异步抽帧并把 thumb 回写到 sidecar（轮询等待，生成不阻塞 completed 落盘）
+    const thumbFile = await waitFor(() => {
+      try {
+        const sc = JSON.parse(fs.readFileSync(completed.video_file + '.meta.json', 'utf8'));
+        return typeof sc.thumb === 'string' && sc.thumb && fs.statSync(sc.thumb).size > 0 ? sc.thumb : null;
+      } catch {
+        return null;
+      }
+    }, 10000);
+    assert.equal(path.dirname(thumbFile), path.join(dataDir, 'thumbs'), '封面应预热在 dataDir/thumbs 下');
+    assert.ok(fs.statSync(thumbFile).size > 0, '封面文件应非空');
+    const head = fs.readFileSync(thumbFile).subarray(0, 2);
+    assert.deepEqual([...head], [0xff, 0xd8], '封面应为有效 JPEG（FF D8 头）');
+    // completed 状态在封面生成前就已落盘，重读 sidecar 仍保留原有字段
+    const sidecarAfter = JSON.parse(fs.readFileSync(completed.video_file + '.meta.json', 'utf8'));
+    assert.equal(sidecarAfter.status, 'completed');
+    assert.equal(sidecarAfter.liveId, 'fake-live-1');
+    assert.equal(sidecarAfter.thumb, thumbFile);
+
     // 状态快照落盘
     engine.flushState();
     const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));

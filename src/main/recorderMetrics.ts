@@ -25,6 +25,16 @@ export interface RecorderMetricsSnapshot {
   [key: string]: unknown
 }
 
+/** 最近窗口（默认 24h）趋势摘要，结构与 metricsHistory.MetricsTrendSummary 兼容（缺失字段不输出） */
+export interface RecorderMetricsTrend {
+  samples?: number
+  peakRssMB?: number | null
+  peakHeapUsedMB?: number | null
+  peakEventLoopP99Ms?: number | null
+  maxRecording?: number | null
+  peakBackoffRooms?: number | null
+}
+
 export interface FetchRecorderMetricsOptions {
   /** 请求超时（毫秒），默认 1200ms，避免拖慢「复制报告给 AI」 */
   timeoutMs?: number
@@ -186,9 +196,14 @@ function formatUptime(uptimeMs: number): string {
  * 把引擎指标格式化成 Markdown 行（含 `## 录制引擎指标` 标题，行尾带空行，便于直接拼进报告）。
  * - metrics === undefined：调用方未提供指标（如写盘路径），返回空数组，报告保持原有段落不变；
  * - metrics === null 或没有任何可识别字段：输出明确的状态行，便于排查「引擎没起」；
- * - 只读取白名单字段，未知字段一律忽略。
+ * - 只读取白名单字段，未知字段一律忽略；
+ * - trend：最近 24 小时趋势摘要（见 metricsHistory.ts）。仅当 samples > 0 时追加一行摘要，
+ *   缺失的峰值字段跳过对应片段；未传或 samples=0 时不输出该行（与旧报告兼容）。
  */
-export function formatRecorderMetricsSection(metrics: Record<string, unknown> | null | undefined): string[] {
+export function formatRecorderMetricsSection(
+  metrics: Record<string, unknown> | null | undefined,
+  trend?: RecorderMetricsTrend | null
+): string[] {
   if (metrics === undefined) return []
   const body: string[] = []
   const snap = metrics && typeof metrics === 'object' && !Array.isArray(metrics) ? metrics : null
@@ -240,5 +255,23 @@ export function formatRecorderMetricsSection(metrics: Record<string, unknown> | 
     }
   }
   if (body.length === 0) body.push(RECORDER_METRICS_EMPTY_LINE)
+  const trendLine = formatTrendLine(trend)
+  if (trendLine) body.push(trendLine)
   return [RECORDER_METRICS_HEADING, '', ...body, '']
+}
+
+/** 最近 24 小时趋势摘要行；trend 非对象、samples<=0 或所有峰值字段缺失时返回 null */
+function formatTrendLine(trend: RecorderMetricsTrend | null | undefined): string | null {
+  if (!trend || typeof trend !== 'object' || Array.isArray(trend)) return null
+  const samples = toNumber(trend.samples)
+  if (samples === null || samples <= 0) return null
+  const parts: string[] = []
+  const peakRssMB = toNumber(trend.peakRssMB)
+  if (peakRssMB !== null) parts.push(`峰值 RSS ${formatMegabytes(peakRssMB)}`)
+  const peakP99 = toNumber(trend.peakEventLoopP99Ms)
+  if (peakP99 !== null) parts.push(`峰值事件循环延迟 ${peakP99.toFixed(1)} ms`)
+  const maxRecording = toNumber(trend.maxRecording)
+  if (maxRecording !== null) parts.push(`最高同时录制 ${Math.round(maxRecording)} 路`)
+  if (parts.length === 0) return null
+  return `- 最近 24 小时（${Math.round(samples)} 个采样）：${parts.join(' · ')}`
 }

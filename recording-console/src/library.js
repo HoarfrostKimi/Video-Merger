@@ -70,7 +70,9 @@ async function readSidecarFor(dir, name) {
       recordStartMs: num(j.recordStartTime),
       recordEndMs: num(j.recordEndTime),
       durationSec: num(j.durationSec),
-      status: typeof j.status === 'string' ? j.status : ''
+      status: typeof j.status === 'string' ? j.status : '',
+      // 录制完成时引擎预热好的封面（dataDir/thumbs/<sha1>.jpg），供 media.ensureThumb 直接复用
+      thumb: typeof j.thumb === 'string' && j.thumb ? j.thumb : null
     };
   } catch (e) {
     return null;
@@ -170,7 +172,20 @@ function normalizeIndexEntry(key, ent) {
       const size = Number(f.size);
       const fm = Number(f.mtimeMs);
       if (!Number.isFinite(size) || !Number.isFinite(fm)) continue;
-      files.push({ name: f.name, size, mtimeMs: fm, part: typeof f.part === 'string' ? f.part : null });
+      // 保留 sidecar 元数据（liveId/标题/封面等），避免控制台重启命中磁盘索引后丢失（影响封面预热复用/历史归并）
+      const meta = f.meta && typeof f.meta === 'object' && !Array.isArray(f.meta) ? {
+        liveId: f.meta.liveId == null ? null : String(f.meta.liveId),
+        title: typeof f.meta.title === 'string' ? f.meta.title : '',
+        owner: typeof f.meta.owner === 'string' ? f.meta.owner : '',
+        platform: typeof f.meta.platform === 'string' ? f.meta.platform : '',
+        liveStartMs: Number.isFinite(Number(f.meta.liveStartMs)) && Number(f.meta.liveStartMs) > 0 ? Number(f.meta.liveStartMs) : null,
+        recordStartMs: Number.isFinite(Number(f.meta.recordStartMs)) && Number(f.meta.recordStartMs) > 0 ? Number(f.meta.recordStartMs) : null,
+        recordEndMs: Number.isFinite(Number(f.meta.recordEndMs)) && Number(f.meta.recordEndMs) > 0 ? Number(f.meta.recordEndMs) : null,
+        durationSec: Number.isFinite(Number(f.meta.durationSec)) && Number(f.meta.durationSec) > 0 ? Number(f.meta.durationSec) : null,
+        status: typeof f.meta.status === 'string' ? f.meta.status : '',
+        thumb: typeof f.meta.thumb === 'string' && f.meta.thumb ? f.meta.thumb : null
+      } : null;
+      files.push({ name: f.name, size, mtimeMs: fm, part: typeof f.part === 'string' ? f.part : null, meta });
     }
   }
   return { dir: typeof ent.dir === 'string' ? ent.dir : '', mtimeMs, statAt, files };

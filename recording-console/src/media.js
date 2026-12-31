@@ -1025,6 +1025,17 @@ const thumbJobs = new Map();
 async function ensureThumb(session) {
   const out = thumbPath(session);
   if (fs.existsSync(out)) return out;
+  // 引擎在录制完成时已预热封面并写进 sidecar.thumb：直接复用该文件，不再现截（不做拷贝，server 直接 sendFile）
+  // 校验存在且非空：文件夹被清理/写坏成 0 字节时回退到下面的按需生成
+  const prewarmed = session.meta && typeof session.meta.thumb === 'string' ? session.meta.thumb : '';
+  if (prewarmed) {
+    try {
+      const st = fs.statSync(prewarmed);
+      if (st.isFile() && st.size > 0) return prewarmed;
+    } catch (e) {
+      /* sidecar 指向的封面不存在/不可读：回退按需生成 */
+    }
+  }
   const running = thumbJobs.get(session.id);
   if (running) return running;
   const file = session.files[0];

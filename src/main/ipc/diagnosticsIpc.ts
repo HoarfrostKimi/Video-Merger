@@ -4,6 +4,7 @@ import { writeFileSync } from 'fs'
 import { join } from 'path'
 import { formatDateKey, type DiagnosticsStore } from '../diagnosticsStore'
 import { fetchRecorderMetrics } from '../recorderMetrics'
+import { readMetricsTrend } from '../metricsHistory'
 import { getErrorMessage } from '../../shared/errorMessage'
 
 export interface DiagnosticsIpcDeps {
@@ -63,8 +64,11 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
     try {
       const day = typeof date === 'string' && DATE_RE.test(date) ? date : formatDateKey()
       // 附加录制引擎实时指标：取不到时为 null，报告仍会输出「未运行或暂时无法连接」状态小节
-      const engineMetrics = await fetchRecorderMetrics(app.getPath('userData'))
-      const report = store.buildReport(day, { engineMetrics })
+      const userDataDir = app.getPath('userData')
+      const engineMetrics = await fetchRecorderMetrics(userDataDir)
+      // 最近 24 小时趋势摘要（同步读小文件，异常在 readMetricsTrend 内部吞掉返回空摘要）
+      const engineMetricsTrend = readMetricsTrend(userDataDir)
+      const report = store.buildReport(day, { engineMetrics, engineMetricsTrend })
       return {
         success: true,
         data: { date: report.date, path: report.path, markdown: report.markdown, summary: report.summary },
@@ -77,8 +81,10 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
   ipcMain.handle('diagnostics:exportReport', async (_event, date?: unknown) => {
     try {
       const day = typeof date === 'string' && DATE_RE.test(date) ? date : formatDateKey()
-      const engineMetrics = await fetchRecorderMetrics(app.getPath('userData'))
-      const report = store.buildReport(day, { engineMetrics })
+      const userDataDir = app.getPath('userData')
+      const engineMetrics = await fetchRecorderMetrics(userDataDir)
+      const engineMetricsTrend = readMetricsTrend(userDataDir)
+      const report = store.buildReport(day, { engineMetrics, engineMetricsTrend })
       const opts: SaveDialogOptions = {
         title: '导出每日故障报告（可交给 AI）',
         defaultPath: join(app.getPath('desktop'), `video-merger-故障报告-${report.date}.md`),
