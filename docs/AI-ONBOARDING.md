@@ -66,8 +66,8 @@
 ### 数据流 D：内置录播工作区（左侧「录播」）
 
 1. `src/main/index.ts` 应用就绪后调用 `startRecordingConsole()`；`src/main/recordingService.ts` 把录制/输出目录从合并 App 配置写入 `userData/recording-console/config.json`，用带 `ELECTRON_RUN_AS_NODE=1` 的 Electron 可执行文件 fork `recording-console/server.js`，只监听 `127.0.0.1` 随机端口（只提供 `/api` 与 `/media`，自身不再带前端页面）。
-2. 子进程 stdout 输出 `__RECORDING_CONSOLE_READY__ {"port":...}`，主进程解析并校验回环 URL 后通过 `recording:getStatus` 返回渲染层；`src/renderer/src/components/RecordingConsoleView.tsx` 渲染原生 React 工作区（`RoomsPanel.tsx` 房间管理、`VideosPanel.tsx` 录像回放、`SettingsPanel.tsx` 录播设置、`QuickAddModal.tsx` 快捷添加，均在 `src/renderer/src/components/recording/`），接口统一走主进程受控 IPC `recording:api` 代理，媒体流（`<video>` / hls.js）直连回环 `/media/`。
-3. 「打开监控室」由主进程开独立窗口 `src/renderer/src/components/MonitorWallWindow.tsx`（单例；内含 `MonitorWall.tsx` / `MonitorWallCell.tsx`，布局与每房间跨度存 localStorage `vm-rec-monitor-wall-v2`，纯函数在 `monitorWallLayout.ts`）；`recording-console/src/blt.js` 继续通过 18010 控制 biliLive-tools，`library.js`/`media.js` 负责场次归并与 HLS/转封装。
+2. 子进程 stdout 输出 `__RECORDING_CONSOLE_READY__ {"port":...}`，主进程解析并校验回环 URL 后通过 `recording:getStatus` 返回渲染层；`src/renderer/src/components/RecordingConsoleView.tsx` 渲染原生 React 工作区（`RoomsPanel.tsx` 房间管理、`VideosPanel.tsx` 录像回放、`SettingsPanel.tsx` 录播设置、`QuickAddModal.tsx` 快捷添加，均在 `src/renderer/src/components/recording/`），接口统一走主进程受控 IPC `recording:api` 代理，媒体流（`<video>` / hls.js / mpegts.js）直连回环 `/media/` 或原始直播地址。
+3. 「打开监控室」由主进程开独立窗口 `src/renderer/src/components/MonitorWallWindow.tsx`（单例；内含 `MonitorWall.tsx` / `MonitorWallCell.tsx`，布局与每房间跨度存 localStorage `vm-rec-monitor-wall-v2`，纯函数在 `monitorWallLayout.ts`）；监控室与页内直播预览走 `liveStream.ts` + `livePlayer.ts`：拿 biliLive-tools 原始直播地址（FLV）用 mpegts.js 直连播放，直连失败才兜底服务端 HLS。`recording-console/src/blt.js` 继续通过 18010 控制 biliLive-tools，`library.js`/`media.js` 负责场次归并与 HLS/转封装。
 4. 失败时渲染层显示「重启录播服务」调用 `recording:retry`；关闭 App 只停子进程，biliLive-tools 录制继续。打包由 `electron-builder.yml` 的 `recording-console/**` + `asarUnpack` 带入，`verify:pack` 校验服务入口存在。
 
 ## 3. 「我想改 X」去哪里改 + 跑哪组测试（速查表）

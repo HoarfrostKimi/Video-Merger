@@ -150,6 +150,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
           poster={thumbFor(previewVideo.id)}
           url={preview.url}
           isHls={preview.isHls}
+          isFlv={preview.isFlv}
           loading={preview.loading}
           loadingText={preview.loadingText}
           error={preview.error}

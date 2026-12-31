@@ -234,7 +234,8 @@ function RoomsPanel({
           title={preview.title}
           subtitle={preview.subtitle}
           url={preview.url}
-          isHls
+          isHls={!preview.isFlv}
+          isFlv={!!preview.isFlv}
           loading={preview.loading}
           loadingText="正在接直播流，请稍等…"
           error={preview.error}

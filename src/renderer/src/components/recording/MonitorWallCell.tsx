@@ -1,6 +1,5 @@
-// MonitorWallCell.tsx - 监播墙单格：独立 HLS 会话，开播后拉临时流；换格/停播/清空/卸载时销毁实例并停止推流
+// MonitorWallCell.tsx - 监播墙单格：直连原始直播链接（FLV 低延迟播放，失败兜底服务端 HLS）；换格/停播/清空/卸载时销毁会话
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
-import Hls from 'hls.js'
 import { Button, Spin } from 'antd'
 import {
   FullscreenOutlined,
@@ -12,11 +11,9 @@ import {
 } from '@ant-design/icons'
 import {
   PLATFORM_NAMES,
-  formatApiError,
-  recRequest,
-  resolveMediaUrl,
   type RecordingRoom,
 } from './recordingApi'
+import { startRoomLivePlayback } from './livePlayer'
 
 interface MonitorWallCellProps {
   slot: number
@@ -51,28 +48,18 @@ function MonitorWallCell({ slot, roomId, room, baseUrl, style }: MonitorWallCell
     video.volume = volume
   }, [muted, volume, phase])
 
-  // 单格 HLS 生命周期：仅在格子处于「直播中」时启动；依赖变化（换房间、停播、重连、卸载）时先销毁旧实例并停旧 key。
+  // 单格直播生命周期：直连原始直播链接（FLV 低延迟，失败兜底服务端 HLS）；换房间/停播/重连/卸载时销毁会话。
   useEffect(() => {
     const video = videoRef.current
     if (phase !== 'live' || !video || !roomId) return
 
     let disposed = false
-    let hls: Hls | null = null
-    let startedKey: string | null = null
-    const timers: number[] = []
     let stallTimer = 0
     let hadPlayback = false
     let lastAdvance = Date.now()
-    let netRetry = 0
-    let mediaRecoverAt = 0
 
     setLoading(true)
     setError('')
-
-    const stopSession = (key: string | null): void => {
-      if (!key) return
-      void recRequest(`/api/hls/${encodeURIComponent(key)}/stop`, { method: 'POST' }).catch(() => undefined)
-    }
 
     const requestPlay = (): void => {
       const p = video.play()
@@ -81,89 +68,23 @@ function MonitorWallCell({ slot, roomId, room, baseUrl, style }: MonitorWallCell
       }
     }
 
-    const boot = async (): Promise<void> => {
-      let res: { url: string; key: string }
-      try {
-        res = await recRequest<{ url: string; key: string }>(
-          `/api/rooms/${encodeURIComponent(roomId)}/live`,
-          { method: 'POST' },
-        )
-      } catch (e) {
-        if (!disposed) {
-          setLoading(false)
-          setError(formatApiError(e, '无法获取直播流'))
-        }
-        return
-      }
-      if (disposed) {
-        stopSession(res.key)
-        return
-      }
-      startedKey = res.key
-      const url = resolveMediaUrl(baseUrl, res.url)
-
-      if (Hls.isSupported()) {
-        const instance = new Hls({
-          lowLatencyMode: false,
-          enableWorker: true,
-          backBufferLength: 30,
-          liveSyncDurationCount: 3,
-          liveMaxLatencyDurationCount: 8,
-          maxBufferLength: 15,
-          maxMaxBufferLength: 30,
-          manifestLoadingTimeOut: 8000,
-          manifestLoadingMaxRetry: 3,
-          manifestLoadingRetryDelay: 500,
-        })
-        hls = instance
-        instance.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (disposed) return
-          setLoading(false)
-          requestPlay()
-        })
-        instance.on(Hls.Events.ERROR, (_event, data) => {
-          if (disposed || !data.fatal) return
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (netRetry < 3) {
-              netRetry += 1
-              timers.push(
-                window.setTimeout(() => {
-                  if (!disposed && hls === instance) instance.startLoad()
-                }, 600 * netRetry),
-              )
-            } else {
-              setLoading(false)
-              setError('直播流中断，点击重试')
-            }
-            return
-          }
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            const now = Date.now()
-            if (now - mediaRecoverAt > 5000) {
-              mediaRecoverAt = now
-              instance.recoverMediaError()
-            } else {
-              setLoading(false)
-              setError('画面解码异常，点击重试')
-            }
-            return
-          }
-          setLoading(false)
-          setError(`播放出错：${data.details || '未知错误'}`)
-        })
-        instance.loadSource(url)
-        instance.attachMedia(video)
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = url
+    const session = startRoomLivePlayback({
+      video,
+      baseUrl,
+      roomId,
+      onReady: () => {
+        if (disposed) return
+        setLoading(false)
         requestPlay()
-      } else {
-        video.src = url
-        requestPlay()
-      }
-    }
-    void boot()
+      },
+      onFatal: (_kind, message) => {
+        if (disposed) return
+        setLoading(false)
+        setError(message ? `${message}，点击重试` : '直播流中断，点击重试')
+      },
+    })
 
-    // 转流进程退出后播放列表可能仍在但不再增长，8 秒没有画面推进就交给上层重接。
+    // 直连断流（或兜底转流停更）后画面长时间不推进，8 秒没有 timeupdate 就提示重试。
     stallTimer = window.setInterval(() => {
       if (disposed) return
       if (!hadPlayback || video.paused || video.ended) {
@@ -189,17 +110,12 @@ function MonitorWallCell({ slot, roomId, room, baseUrl, style }: MonitorWallCell
 
     return () => {
       disposed = true
-      timers.forEach((t) => window.clearTimeout(t))
       if (stallTimer) window.clearInterval(stallTimer)
       video.removeEventListener('timeupdate', onTimeUpdate)
       video.removeEventListener('playing', onTimeUpdate)
       video.removeEventListener('play', onPlay)
       video.removeEventListener('pause', onPause)
-      if (hls) {
-        try { hls.destroy() } catch { /* ignore */ }
-        hls = null
-      }
-      stopSession(startedKey)
+      session.destroy()
       try {
         video.pause()
         video.removeAttribute('src')

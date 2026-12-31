@@ -5,12 +5,13 @@ import React from 'react'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import type { RecordingOverview, RecordingOwnerSummary, RecordingRoom, RecordingVideo } from '../src/renderer/src/components/recording/recordingApi'
 
-// 预览播放器依赖 hls.js 与真实 <video> 媒体事件，这里只保留可断言的标题/地址外壳
+// 预览播放器依赖 hls.js / mpegts.js 与真实 <video> 媒体事件，这里只保留可断言的标题/地址外壳
 vi.mock('../src/renderer/src/components/recording/VideoPreviewPlayer', () => ({
-  default: (props: { title: string; url?: string | null; loadingText?: string; error?: string }) => (
+  default: (props: { title: string; url?: string | null; loadingText?: string; error?: string; onFatal?: (kind: string) => void }) => (
     <div data-testid="preview-dock" data-url={props.url || ''}>
       <span>{props.title}</span>
       {props.error ? <span>{props.error}</span> : null}
+      <button type="button" onClick={() => props.onFatal?.('network')}>模拟播放失败</button>
     </div>
   ),
 }))
@@ -73,6 +74,9 @@ function mockApi(payload: ApiRequest): Promise<{ ok: boolean; status: number; da
   }
   if (path === '/api/videos/v3/follow') {
     return Promise.resolve({ ok: true, status: 200, data: { url: '/media/hls/k3/index.m3u8', key: 'k3' } })
+  }
+  if (path === '/api/rooms/r1/stream') {
+    return Promise.resolve({ ok: true, status: 200, data: { url: 'https://cdn.example/live/r1.flv?sign=abc', protocol: 'flv' } })
   }
   if (path === '/api/rooms/r1/live') {
     return Promise.resolve({ ok: true, status: 200, data: { url: '/media/live/r1.m3u8', key: 'live-r1' } })
@@ -214,14 +218,19 @@ describe('RoomsPanel 真实交互', () => {
     expect(screen.queryByText('小明')).toBeNull()
   })
 
-  it('点击主操作按钮：录制中的房间看直播并弹出预览栏，未监控房间开启监控后触发刷新', async () => {
+  it('点击主操作按钮：录制中的房间直连原始直播链接打开预览，播放失败自动切服务端 HLS 兜底；未监控房间开启监控后触发刷新', async () => {
     render(<RoomsPanel {...baseProps} />)
-    // 小明正在录制 → 主按钮为「看直播」，点击后 POST /api/rooms/r1/live
+    // 小明正在录制 → 主按钮为「看直播」，点击后 POST /api/rooms/r1/stream 拿原始直播链接
     fireEvent.click(screen.getByRole('button', { name: /看直播/ }))
     const dock = await screen.findByTestId('preview-dock')
-    expect(requests.some((r) => r.path === '/api/rooms/r1/live' && r.method === 'POST')).toBe(true)
-    await waitFor(() => expect(dock.getAttribute('data-url')).toBe('http://127.0.0.1:43123/media/live/r1.m3u8'))
+    expect(requests.some((r) => r.path === '/api/rooms/r1/stream' && r.method === 'POST')).toBe(true)
+    await waitFor(() => expect(dock.getAttribute('data-url')).toBe('https://cdn.example/live/r1.flv?sign=abc'))
     expect(dock.textContent).toContain('小明 · 直播预览')
+
+    // 直连播放失败一次 → 自动改用服务端 ffmpeg HLS 兜底线路（/api/rooms/r1/live）
+    fireEvent.click(screen.getByRole('button', { name: '模拟播放失败' }))
+    await waitFor(() => expect(requests.some((r) => r.path === '/api/rooms/r1/live' && r.method === 'POST')).toBe(true))
+    await waitFor(() => expect(dock.getAttribute('data-url')).toBe('http://127.0.0.1:43123/media/live/r1.m3u8'))
 
     // 小刚未监控 → 主按钮为「开启监控」，点击后 PUT 翻转 autoCheck 并刷新
     fireEvent.click(screen.getByRole('button', { name: /开启监控/ }))

@@ -1,4 +1,4 @@
-// VideoPreviewPlayer.tsx - 录播工作区共用的原生页内视频预览（HLS 直播/跟录 + MP4 回放）
+// VideoPreviewPlayer.tsx - 录播工作区共用的原生页内视频预览（FLV 直连直播 / HLS 直播跟录 + MP4 回放）
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import Hls from 'hls.js'
@@ -10,6 +10,7 @@ import {
   ShrinkOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
+import { attachLivePlayer, type LivePlayerHandle } from './livePlayer'
 
 export type PreviewFatalKind = 'network' | 'media' | 'stall' | 'play'
 
@@ -20,6 +21,8 @@ interface PreviewDockProps {
   poster?: string
   url: string | null
   isHls?: boolean
+  /** 原始 FLV 直播流：用 mpegts.js 直连播放（不经服务端 ffmpeg 转封装） */
+  isFlv?: boolean
   loading?: boolean
   loadingText?: string
   error?: string
@@ -34,12 +37,13 @@ interface PreviewDockProps {
 interface VideoPreviewPlayerProps {
   url: string | null
   isHls?: boolean
+  isFlv?: boolean
   reloadToken?: number
   poster?: string
   onFatal?: (kind: PreviewFatalKind) => void
 }
 
-function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: VideoPreviewPlayerProps): JSX.Element {
+function VideoPreviewPlayer({ url, isHls, isFlv, reloadToken = 0, poster, onFatal }: VideoPreviewPlayerProps): JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const fatalRef = useRef(onFatal)
   fatalRef.current = onFatal
@@ -54,6 +58,7 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
 
     let disposed = false
     let hls: Hls | null = null
+    let liveHandle: LivePlayerHandle | null = null
     let keepAliveTimer = 0
     let lastAdvance = Date.now()
     let hadPlayback = false
@@ -80,7 +85,21 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
     video.addEventListener('timeupdate', onTimeUpdate)
     video.addEventListener('playing', onTimeUpdate)
 
-    if (isHls && Hls.isSupported()) {
+    if (isFlv) {
+      // 原始直播链接直连播放（FLV → mpegts.js），不经过本地 ffmpeg 转 HLS
+      liveHandle = attachLivePlayer(video, { url, protocol: 'flv' }, {
+        onReady: () => {
+          if (disposed) return
+          setMediaError('')
+          requestPlay()
+        },
+        onFatal: (kind, message) => {
+          if (disposed) return
+          setMediaError(message)
+          fatalRef.current?.(kind)
+        },
+      })
+    } else if (isHls && Hls.isSupported()) {
       const instance = new Hls({
         lowLatencyMode: false,
         enableWorker: true,
@@ -137,8 +156,16 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
       })
       instance.loadSource(url)
       instance.attachMedia(video)
+    } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = url
+      requestPlay()
+    } else {
+      video.src = url
+      requestPlay()
+    }
 
-      // 转流进程退出后播放列表可能仍在但不再增长，8 秒没有画面推进就交给上层重接。
+    if (isFlv || (isHls && Hls.isSupported())) {
+      // 直播流断掉后播放列表/连接可能还在但不再出新画面，8 秒没有画面推进就交给上层重接。
       keepAliveTimer = window.setInterval(() => {
         if (disposed) return
         if (!hadPlayback || video.paused || video.ended) {
@@ -149,12 +176,6 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
         lastAdvance = Date.now()
         fatalRef.current?.('stall')
       }, 2000)
-    } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = url
-      requestPlay()
-    } else {
-      video.src = url
-      requestPlay()
     }
 
     return () => {
@@ -163,6 +184,10 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
       if (retryTimer) window.clearTimeout(retryTimer)
       video.removeEventListener('timeupdate', onTimeUpdate)
       video.removeEventListener('playing', onTimeUpdate)
+      if (liveHandle) {
+        liveHandle.destroy()
+        liveHandle = null
+      }
       if (hls) {
         try { hls.destroy() } catch { /* ignore */ }
         hls = null
@@ -173,7 +198,7 @@ function VideoPreviewPlayer({ url, isHls, reloadToken = 0, poster, onFatal }: Vi
         video.load()
       } catch { /* ignore */ }
     }
-  }, [url, isHls, reloadToken])
+  }, [url, isHls, isFlv, reloadToken])
 
   return (
     <>
@@ -216,6 +241,7 @@ function PreviewDock({
   poster,
   url,
   isHls,
+  isFlv,
   loading,
   loadingText,
   error,
@@ -266,6 +292,7 @@ function PreviewDock({
         <VideoPreviewPlayer
           url={url}
           isHls={isHls}
+          isFlv={isFlv}
           reloadToken={reloadToken}
           poster={poster}
           onFatal={onFatal}

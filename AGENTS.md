@@ -208,7 +208,8 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
 - **录播监控模块（`recording-console/`，改这块先看 `src/main/recordingService.ts` 与 `recording-console/README.md`）**：
   - 录制引擎仍是外部 biliLive-tools；主进程只托管控制台子进程，退出时只停子进程，绝不结束 biliLive-tools。
   - 子进程只监听 `127.0.0.1` 随机端口；运行配置、房间头像缓存、MP4/HLS/封面缓存全部写 `userData/recording-console/`，不写安装目录，不携带原独立目录的 `cache/logs/config`。
-  - 录播前端是 App 内原生 React 组件（`RecordingConsoleView.tsx` + `components/recording/*`，监控室为独立窗口 `MonitorWallWindow.tsx`），**不要退回 iframe / `?embed=1` / `recording-console/public/`**；渲染层只通过受控 IPC `recording:api` 代理调用 `/api/`，媒体流由 `<video>`/hls.js 直连回环 `/media/`；合并反代固定关闭，不要恢复 8080/8081 固定端口抢占。
+  - 录播前端是 App 内原生 React 组件（`RecordingConsoleView.tsx` + `components/recording/*`，监控室为独立窗口 `MonitorWallWindow.tsx`），**不要退回 iframe / `?embed=1` / `recording-console/public/`**；渲染层只通过受控 IPC `recording:api` 代理调用 `/api/`，媒体流由 `<video>`/hls.js/mpegts.js 直连回环 `/media/`；合并反代固定关闭，不要恢复 8080/8081 固定端口抢占。
+  - 直播流（监控室单格 / 页内直播预览）**默认直连 biliLive-tools 返回的原始直播地址**：`POST /api/rooms/:id/stream` 只返回 `{ url, protocol }`，FLV 用 mpegts.js（`src/renderer/src/components/recording/livePlayer.ts`，低延迟配置 + 延迟追帧）直接播放，`.m3u8` 用 hls.js；直连播不出来才兜底 `POST /api/rooms/:id/live`（服务端 ffmpeg 转 HLS，延迟高）。不要改回「所有直播都走 ffmpeg 转 HLS」；跟录/点播仍走服务端 HLS/MP4 转封装。
   - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**` 白名单 + asarUnpack，`verify:pack` 必须继续校验服务入口 `server.js` 与 `src/` 核心模块存在。
 - **数据安全**：
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。

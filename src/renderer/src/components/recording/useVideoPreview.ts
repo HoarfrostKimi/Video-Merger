@@ -1,4 +1,4 @@
-// useVideoPreview.ts - 录像回放页内预览：点播转封装轮询 / 跟录 / 直播流切换、断流自动重试与临时 HLS 会话清理
+// useVideoPreview.ts - 录像回放页内预览：点播转封装轮询 / 跟录 / 直播流（直连原始直播链接）切换、断流自动重试与临时 HLS 会话清理
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { message } from 'antd'
 import type { PreviewFatalKind } from './VideoPreviewPlayer'
@@ -10,6 +10,7 @@ import {
   type RecordingRoom,
   type RecordingVideo,
 } from './recordingApi'
+import { requestRoomLiveSource } from './liveStream'
 
 export type VideoPreviewMode = 'live' | 'follow' | 'vod'
 
@@ -19,6 +20,8 @@ export interface VideoPreviewState {
   mode: VideoPreviewMode
   url: string | null
   isHls: boolean
+  /** 直播模式：true 表示 FLV 原始直播流（mpegts.js 直连播放） */
+  isFlv?: boolean
   loading: boolean
   loadingText: string
   error: string
@@ -50,6 +53,8 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
   const seqRef = useRef(0)
   const stopKeyRef = useRef<string | null>(null)
   const retryCountRef = useRef(0)
+  // 直连原始直播流失败后，本轮预览改用服务端 ffmpeg 转 HLS 兜底（手动重新点直播会复位）
+  const legacyLiveRef = useRef(false)
   const previewRef = useRef<VideoPreviewState | null>(null)
   const remuxFailedRef = useRef(false)
   previewRef.current = preview
@@ -62,6 +67,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
   const closePreview = useCallback((): void => {
     seqRef.current += 1
     retryCountRef.current = 0
+    legacyLiveRef.current = false
     remuxFailedRef.current = false
     const key = stopKeyRef.current
     stopKeyRef.current = null
@@ -90,6 +96,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
       mode: 'vod',
       url: null,
       isHls: false,
+      isFlv: false,
       loading: true,
       loadingText: '正在准备视频…',
       error: '',
@@ -110,6 +117,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
             mediaKey: `vod-${video.id}-${r.url}`,
             url: resolveMediaUrl(baseUrl, r.url),
             isHls: false,
+            isFlv: false,
             loading: false,
             loadingText: '',
             error: '',
@@ -167,6 +175,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
         mode: 'follow',
         url: resolveMediaUrl(baseUrl, res.url),
         isHls: true,
+        isFlv: false,
         loading: false,
         loadingText: '',
         error: '',
@@ -190,7 +199,10 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
   const playMode = useCallback(async (video: RecordingVideo, mode: VideoPreviewMode, resetRetries = true): Promise<void> => {
     seqRef.current += 1
     const seq = seqRef.current
-    if (resetRetries) retryCountRef.current = 0
+    if (resetRetries) {
+      retryCountRef.current = 0
+      legacyLiveRef.current = false
+    }
     remuxFailedRef.current = false
     stopSession(stopKeyRef.current)
     stopKeyRef.current = null
@@ -203,6 +215,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
           mode: 'vod',
           url: null,
           isHls: false,
+          isFlv: false,
           loading: true,
           loadingText: '正在准备视频…',
           error: '',
@@ -222,6 +235,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
         mode: 'follow',
         url: null,
         isHls: true,
+        isFlv: false,
         loading: true,
         loadingText: '正在准备跟录流…',
         error: '',
@@ -239,7 +253,8 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
       video,
       mode: 'live',
       url: null,
-      isHls: true,
+      isHls: false,
+      isFlv: false,
       loading: true,
       loadingText: '正在接直播流…',
       error: '',
@@ -261,23 +276,44 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
     }
     try {
       const roomId = room!.id
-      const res = await recRequest<{ url: string; key: string }>(`/api/rooms/${encodeURIComponent(roomId)}/live`, { method: 'POST' })
+      let url: string
+      let isHls: boolean
+      let isFlv: boolean
+      let key: string | null = null
+      if (legacyLiveRef.current) {
+        // 兜底线路：服务端 ffmpeg 转 HLS
+        const res = await recRequest<{ url: string; key: string }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/live`,
+          { method: 'POST' },
+        )
+        url = resolveMediaUrl(baseUrl, res.url)
+        isHls = true
+        isFlv = false
+        key = res.key
+      } else {
+        // 主线路：biliLive-tools 原始直播链接（FLV 直连 mpegts.js，延迟最低）
+        const source = await requestRoomLiveSource(roomId)
+        url = source.url
+        isFlv = source.protocol === 'flv'
+        isHls = !isFlv
+      }
       if (seq !== seqRef.current) {
-        stopSession(res.key)
+        stopSession(key)
         return
       }
-      stopKeyRef.current = res.key
+      stopKeyRef.current = key
       setPreview((prev) => prev ? {
         ...prev,
-        mediaKey: `live-${video.id}-${res.key}`,
+        mediaKey: `live-${video.id}-${key || Date.now()}`,
         mode: 'live',
-        url: resolveMediaUrl(baseUrl, res.url),
-        isHls: true,
+        url,
+        isHls,
+        isFlv,
         loading: false,
         loadingText: '',
         error: '',
         reloadToken: 0,
-        stopKey: res.key,
+        stopKey: key,
       } : prev)
     } catch (e) {
       if (seq !== seqRef.current) return
@@ -298,7 +334,20 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
     const cur = previewRef.current
     if (!cur) return
     if (cur.mode === 'vod') return
-    if (retryCountRef.current < 3) {
+    if (cur.mode === 'live') {
+      // 直连原始直播流播不出来时，第一次先切服务端 HLS 兜底，再失败才开始计数重试。
+      if (!legacyLiveRef.current) {
+        legacyLiveRef.current = true
+        retryCountRef.current += 1
+        void playMode(cur.video, cur.mode, false)
+        return
+      }
+      if (retryCountRef.current < 3) {
+        retryCountRef.current += 1
+        void playMode(cur.video, cur.mode, false)
+        return
+      }
+    } else if (retryCountRef.current < 3) {
       retryCountRef.current += 1
       void playMode(cur.video, cur.mode, false)
       return

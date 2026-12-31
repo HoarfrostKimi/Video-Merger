@@ -36,6 +36,15 @@ const PROVIDER_URL = {
   DouYu: (id) => `https://www.douyu.com/${id}`
 };
 
+// 原始直播地址的封装类型：.m3u8 走 HLS 播放器，其余（FLV）交给 mpegts.js 直连播放
+function liveStreamProtocol(streamUrl) {
+  try {
+    return new URL(String(streamUrl)).pathname.toLowerCase().endsWith('.m3u8') ? 'hls' : 'flv';
+  } catch (e) {
+    return 'flv';
+  }
+}
+
 // ---------------- 工具 ----------------
 // JSON 一律带 gzip：/api/videos 实测 109KB，压完 15KB 左右，弱 Wi-Fi 上差别明显。
 // gzip 走异步：同步压缩会把事件循环占住几毫秒，HLS 分片请求跟着排队。
@@ -639,6 +648,20 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { results });
   }
 
+  // 直连原始直播链接：把 biliLive-tools 返回的直播地址原样给播放器（FLV 由 mpegts.js 直接播放，不经 ffmpeg 转封装，延迟最低）
+  const roomStream = p.match(/^\/api\/rooms\/([^/]+)\/stream$/);
+  if (roomStream && method === 'POST') {
+    const id = decodeURIComponent(roomStream[1]);
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) return sendJson(res, 400, { error: '房间 id 不合法' });
+    try {
+      const streamUrl = await blt.getStreamUrl(id);
+      if (!streamUrl) return sendJson(res, 400, { error: '拿不到直播流地址（可能没在直播）' });
+      return sendJson(res, 200, { url: streamUrl, protocol: liveStreamProtocol(streamUrl) });
+    } catch (e) {
+      return sendJson(res, 500, { error: e.message });
+    }
+  }
+
   const roomAction = p.match(/^\/api\/rooms\/([^/]+)\/(start|stop|cut|live)$/);
   if (roomAction && method === 'POST') {
     const id = decodeURIComponent(roomAction[1]);
@@ -647,6 +670,7 @@ async function handleApi(req, res, url) {
     if (!/^[A-Za-z0-9_-]+$/.test(id)) return sendJson(res, 400, { error: '房间 id 不合法' });
     try {
       if (action === 'live') {
+        // 兜底线路：直连原始直播地址播不出来时，才由 ffmpeg 把直播流转封装成 HLS（延迟比直连高）
         const streamUrl = await blt.getStreamUrl(id);
         if (!streamUrl) return sendJson(res, 400, { error: '拿不到直播流地址（可能没在直播）' });
         const key = media.hlsKeyFor('live', id);

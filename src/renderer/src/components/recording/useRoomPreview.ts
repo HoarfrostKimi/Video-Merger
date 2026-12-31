@@ -1,4 +1,4 @@
-// useRoomPreview.ts - 直播间页内预览：直播流 / 跟录切换、断流自动重试与临时 HLS 会话清理
+// useRoomPreview.ts - 直播间页内预览：直播流（直连原始直播链接）/ 跟录切换、断流自动重试与临时 HLS 会话清理
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PreviewFatalKind } from './VideoPreviewPlayer'
 import {
@@ -8,6 +8,7 @@ import {
   type RecordingRoom,
   type RecordingVideoList,
 } from './recordingApi'
+import { requestRoomLiveSource } from './liveStream'
 
 export type RoomPreviewMode = 'live' | 'follow'
 
@@ -18,6 +19,8 @@ export interface RoomPreviewState {
   title: string
   subtitle: string
   url: string | null
+  /** 直播模式：true 表示 FLV 原始直播流（mpegts.js 直连播放） */
+  isFlv?: boolean
   loading: boolean
   error: string
   reloadToken: number
@@ -44,6 +47,8 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
   const seqRef = useRef(0)
   const stopKeyRef = useRef<string | null>(null)
   const retryCountRef = useRef(0)
+  // 直连原始直播流失败后，本轮预览改用服务端 ffmpeg 转 HLS 兜底（手动重新看直播会复位）
+  const legacyHlsRef = useRef(false)
   const previewRef = useRef<RoomPreviewState | null>(null)
   previewRef.current = preview
 
@@ -55,6 +60,7 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
   const closePreview = useCallback((): void => {
     seqRef.current += 1
     retryCountRef.current = 0
+    legacyHlsRef.current = false
     const key = stopKeyRef.current
     stopKeyRef.current = null
     stopSession(key)
@@ -115,7 +121,10 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
   const startLivePreview = useCallback(async (room: RecordingRoom, resetRetries = true): Promise<void> => {
     seqRef.current += 1
     const seq = seqRef.current
-    if (resetRetries) retryCountRef.current = 0
+    if (resetRetries) {
+      retryCountRef.current = 0
+      legacyHlsRef.current = false
+    }
     stopSession(stopKeyRef.current)
     stopKeyRef.current = null
     setPreview({
@@ -125,24 +134,43 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
       title: `${room.name} · 直播预览`,
       subtitle: room.title || (room.living ? '正在直播' : '正在接直播流'),
       url: null,
+      isFlv: false,
       loading: true,
       error: '',
       reloadToken: 0,
     })
     try {
-      const res = await recRequest<{ url: string; key: string }>(`/api/rooms/${encodeURIComponent(room.id)}/live`, { method: 'POST' })
+      let url: string
+      let isFlv: boolean
+      let key: string | null = null
+      if (legacyHlsRef.current) {
+        // 兜底线路：服务端 ffmpeg 转 HLS
+        const res = await recRequest<{ url: string; key: string }>(
+          `/api/rooms/${encodeURIComponent(room.id)}/live`,
+          { method: 'POST' },
+        )
+        url = resolveMediaUrl(baseUrl, res.url)
+        isFlv = false
+        key = res.key
+      } else {
+        // 主线路：biliLive-tools 原始直播链接（FLV 直连 mpegts.js，延迟最低）
+        const source = await requestRoomLiveSource(room.id)
+        url = source.url
+        isFlv = source.protocol === 'flv'
+      }
       if (seq !== seqRef.current) {
-        stopSession(res.key)
+        stopSession(key)
         return
       }
-      stopKeyRef.current = res.key
+      stopKeyRef.current = key
       setPreview({
-        mediaKey: `live-${room.id}-${res.key}`,
+        mediaKey: `live-${room.id}-${key || Date.now()}`,
         roomId: room.id,
         mode: 'live',
         title: `${room.name} · 直播预览`,
         subtitle: room.title || '实时直播流',
-        url: resolveMediaUrl(baseUrl, res.url),
+        url,
+        isFlv,
         loading: false,
         error: '',
         reloadToken: 0,
@@ -154,6 +182,7 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
       if (seq !== seqRef.current) return
       setPreview((prev) => prev ? {
         ...prev,
+        isFlv: false,
         loading: false,
         error: formatApiError(e, '接直播流失败（可能已下播）'),
         reloadToken: prev.reloadToken + 1,
@@ -189,10 +218,22 @@ export function useRoomPreview({ baseUrl, rooms }: UseRoomPreviewOptions): RoomP
       setPreview((prev) => prev ? { ...prev, error: '房间已不在列表中' } : prev)
       return
     }
-    if (retryCountRef.current < 3) {
+    if (cur.mode === 'live') {
+      // 直连原始直播流播不出来时，第一次先切服务端 HLS 兜底，再失败才开始计数重试。
+      if (!legacyHlsRef.current) {
+        legacyHlsRef.current = true
+        retryCountRef.current += 1
+        void startLivePreview(room, false)
+        return
+      }
+      if (retryCountRef.current < 3) {
+        retryCountRef.current += 1
+        void startLivePreview(room, false)
+        return
+      }
+    } else if (retryCountRef.current < 3) {
       retryCountRef.current += 1
-      if (cur.mode === 'live') void startLivePreview(room, false)
-      else void startFollowManual(room)
+      void startFollowManual(room)
       return
     }
     setPreview((prev) => prev ? {
