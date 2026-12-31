@@ -1,5 +1,6 @@
 'use strict';
-// 回归测试脚手架：起真实 server.js（独立端口/独立配置/临时目录），blt 与合并面板用本地 stub。
+// 回归测试脚手架：起真实 server.js（独立端口/独立配置/临时目录），biliLive-tools 用本地 stub。
+// 录播服务已是纯本机 API 版（不再托管网页、不再启动合并面板反代），故不再起合并面板 stub。
 // 不触碰用户正在运行的 8080/8081 实例，也不读写用户的录制目录。
 const http = require('http');
 const fs = require('fs');
@@ -92,24 +93,6 @@ function startBltStub() {
   });
 }
 
-// ---- 合并面板 stub ----
-function startMergerStub() {
-  const state = { counts: 0, lastToken: null };
-  const srv = http.createServer((rq, rs) => {
-    state.counts++;
-    state.lastToken = rq.headers['x-token'] || null;
-    if (rq.url.startsWith('/api/status')) {
-      rs.writeHead(200, { 'Content-Type': 'application/json' });
-      return rs.end(JSON.stringify({ ok: true, tasks: [] }));
-    }
-    rs.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY' });
-    rs.end('<html><head><title>panel</title></head><body>merger-panel</body></html>');
-  });
-  return new Promise((resolve) => {
-    srv.listen(0, '127.0.0.1', () => resolve({ srv, state, port: srv.address().port }));
-  });
-}
-
 // ---- 录制文件名：间隔 31 分钟，保证不被并成一场 ----
 function sessionFileName(i, ext = '.mp4', title = '测试标题') {
   const d = new Date(2026, 10, 1, 12, 0, 0, 0); // 2026-11-01 12:00:00
@@ -136,6 +119,8 @@ function runFfmpeg(ffmpeg, args) {
   });
 }
 
+// 录播服务已改为纯本机 API（不再托管网页、不再启动合并面板反代）：
+// 仍保留一个 mergerProxy 端口配置，专门用来断言「即使配置里写了也不会监听」。
 // ---- 起被测服务 ----
 // opts: { token, fileCount, files:[{name,content}], historyIntervalMs, listDelayMs, historyDelayMs, ffmpeg:{ffmpeg,ffprobe} }
 async function startDashboard(opts = {}) {
@@ -173,14 +158,11 @@ async function startDashboard(opts = {}) {
   }
 
   const blt = await startBltStub();
-  const merger = await startMergerStub();
   blt.state.listDelayMs = opts.listDelayMs || 0;
   blt.state.historyDelayMs = opts.historyDelayMs || 0;
 
   const appCfgPath = path.join(tmp, 'appConfig.json');
   fs.writeFileSync(appCfgPath, JSON.stringify(opts.ffmpeg ? { ffmpegPath: opts.ffmpeg.ffmpeg, ffprobePath: opts.ffmpeg.ffprobe } : {}));
-  const mergerCfgPath = path.join(tmp, 'merger-config.json');
-  fs.writeFileSync(mergerCfgPath, JSON.stringify({ controlPort: merger.port, controlPassword: 'merger-token' }));
 
   const port = await freePort();
   const proxyPort = await freePort();
@@ -192,12 +174,12 @@ async function startDashboard(opts = {}) {
     recordRoots: [path.join(tmp, 'record', 'DouYin')],
     mergedDir: path.join(tmp, 'merged'),
     sessionGapMs: 30 * 60 * 1000,
-    merger: { base: 'http://127.0.0.1:1', configPaths: [mergerCfgPath] },
+    merger: { base: 'http://127.0.0.1:1' },
     mergerProxy: { enabled: true, port: proxyPort },
     cacheDir: path.join(tmp, 'cache'),
     scanIntervalMs: 5000,
     historyIntervalMs: opts.historyIntervalMs ?? 600000,
-    hls: { idleTimeoutMs: 90000, listSize: 12, segmentSeconds: 1, copyOnly: true, transcodeFallback: false },
+    hls: { idleTimeoutMs: 90000, listSize: 12, segmentSeconds: 1, copyOnly: true, transcodeFallback: false, ...(opts.hls || {}) },
     remuxConcurrency: 2
   }));
 
@@ -221,7 +203,7 @@ async function startDashboard(opts = {}) {
 
   const handle = {
     port, proxyPort, tmp, ownerDir, files, proc, api,
-    bltState: blt.state, mergerState: merger.state,
+    bltState: blt.state,
     getStdout: () => stdout, getStderr: () => stderr,
     async stop() {
       // 先记下 ffmpeg 子进程：proc.kill 在 Windows 上是强杀，不会触发被测服务的清理逻辑，
@@ -236,7 +218,6 @@ async function startDashboard(opts = {}) {
       }
       try { proc.channel && proc.disconnect(); } catch (e) { /* ignore */ }
       await new Promise((r) => blt.srv.close(r));
-      await new Promise((r) => merger.srv.close(r));
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   };

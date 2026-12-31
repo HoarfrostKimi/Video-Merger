@@ -91,7 +91,8 @@ describe('P1 HLS 上限与优雅退出（需要本机 ffmpeg）', () => {
     ]);
     const content = fs.readFileSync(flv);
     const files = Array.from({ length: 5 }, (_, i) => ({ name: h.sessionFileName(i, '.flv'), content }));
-    d = await h.startDashboard({ ffmpeg: ff, files });
+    // 显式把会话上限钳到 4，第 5 路应 429（默认上限已提高到 12，不能再靠默认值）
+    d = await h.startDashboard({ ffmpeg: ff, files, hls: { maxSessions: 4 } });
   });
 
   after(async () => {

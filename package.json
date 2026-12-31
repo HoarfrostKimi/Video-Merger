@@ -5,13 +5,17 @@
   "main": "./out/main/index.js",
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
-    "pack": "npm run build && electron-builder --dir",
-    "dist": "node scripts/build-dist.mjs",
+    "pack": "node scripts/check-all.mjs --pack",
+    "dist": "npm run pack",
+    "dist:raw": "node scripts/build-dist.mjs",
     "test:unit": "node scripts/run-vitest.mjs",
     "test:recording": "node --test \"recording-console/test/*.test.js\"",
     "test": "npm run test:unit && npm run test:recording && node scripts/check-extension-dist.mjs && node scripts/check-docs.mjs && node scripts/check-boundaries.mjs",
@@ -34,6 +38,7 @@
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "fflate": "^0.8.4",
     "fluent-ffmpeg": "^2.1.3",
+    "hls.js": "^1.7.5",
     "ws": "^8.23.1"
   },
   "devDependencies": {

@@ -1,0 +1,526 @@
+/* monitor-wall.css - 监控室黑底多画面监播墙（网格 / 悬浮胶囊 / 格子控件 / 管理弹窗） */
+
+.vm-mw-wall {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: 12px;
+  padding: 4px 2px 2px;
+}
+
+/* ---------- 网格与格子 ---------- */
+
+.vm-mw-grid {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: 10px;
+}
+
+/* window 模式：墙铺满视口，全黑、无外边距/圆角，胶囊悬浮右上 */
+.vm-mw-wall--window {
+  width: 100vw;
+  height: 100vh;
+  gap: 0;
+  padding: 0;
+  background: #000;
+}
+
+.vm-mw-wall--window .vm-mw-grid {
+  gap: 10px;
+  padding: 10px;
+}
+
+.vm-mw-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 14px;
+  background: #15181c;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.vm-mw-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+/* 空格：深灰空白格 */
+.vm-mw-cell-empty {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  background: #121518;
+  border: 1px dashed rgba(255, 255, 255, 0.08);
+  border-radius: inherit;
+}
+
+.vm-mw-cell-empty-hint {
+  color: rgba(255, 255, 255, 0.22);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+
+/* 未开播 / 信息缺失提示 */
+.vm-mw-cell-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px;
+  text-align: center;
+  color: #cfd4db;
+}
+
+.vm-mw-cell-notice-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.vm-mw-cell-notice-sub {
+  max-width: 100%;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vm-mw-cell-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 11px;
+}
+
+/* 格子底部标题条 */
+.vm-mw-cell-label {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  color: #eef1f5;
+  font-size: 12px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+.vm-mw-cell-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 加载 / 错误遮罩 */
+.vm-mw-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #e6e9ee;
+  font-size: 13px;
+}
+
+.vm-mw-overlay.is-error {
+  background: rgba(20, 10, 10, 0.55);
+  color: #ffb4b4;
+}
+
+/* 格子控件：悬停显示，不遮挡画面 */
+.vm-mw-controls {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.vm-mw-cell:hover .vm-mw-controls,
+.vm-mw-cell:focus-within .vm-mw-controls {
+  opacity: 1;
+}
+
+.vm-mw-ctrl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e6e9ee;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.vm-mw-ctrl:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.vm-mw-volume {
+  flex: 1;
+  min-width: 40px;
+  height: 4px;
+  accent-color: #4a90ff;
+  cursor: pointer;
+}
+
+/* ---------- 右上角悬浮胶囊 ---------- */
+
+.vm-mw-capsule {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 14px;
+  border-radius: 999px;
+  background: rgba(18, 21, 25, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(8px);
+  color: #e6e9ee;
+}
+
+.vm-mw-capsule-text {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.vm-mw-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 13, 16, 0.7);
+  color: #cfd4db;
+  font-size: 13px;
+}
+
+/* ---------- 管理弹窗（弹窗内跟随主应用明暗主题，不继承监播墙黑底配色） ---------- */
+
+.vm-mw-modal-wrap {
+  padding: 12px;
+  overflow: auto;
+}
+
+/* 选择器层级抬高：全局 `.ant-modal .ant-modal-content` 在后且带 !important，这里用双类保持同优先级胜出 */
+.vm-mw-modal.ant-modal .ant-modal-content {
+  border: 1px solid var(--vm-glass-border) !important;
+  border-radius: 22px !important;
+  background: #f8fafc !important;
+  color: var(--vm-text);
+  box-shadow: var(--vm-shadow-card) !important;
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+}
+
+[data-theme='dark'] .vm-mw-modal.ant-modal .ant-modal-content {
+  background: #18213a !important;
+}
+
+.vm-mw-modal .ant-modal-header {
+  margin-bottom: 14px;
+  background: transparent;
+}
+
+.vm-mw-modal .ant-modal-title {
+  color: var(--vm-text);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.vm-mw-modal .ant-modal-body {
+  color: var(--vm-text);
+}
+
+.vm-mw-modal .ant-modal-close {
+  color: var(--vm-text-2);
+}
+
+.vm-mw-manage-layout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.vm-mw-manage-label {
+  color: var(--vm-text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vm-mw-layout-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.vm-mw-layout-btn {
+  padding: 6px 14px;
+  border: 1px solid var(--vm-glass-border);
+  border-radius: 10px;
+  background: var(--vm-glass-soft);
+  color: var(--vm-text-2);
+  cursor: pointer;
+  font-size: 13px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.vm-mw-layout-btn:hover {
+  color: var(--vm-text);
+  border-color: var(--vm-accent);
+}
+
+.vm-mw-layout-btn.is-active {
+  border-color: var(--vm-accent);
+  background: rgba(10, 132, 255, 0.12);
+  color: var(--vm-accent);
+}
+
+.vm-mw-manage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.vm-mw-manage-hint {
+  color: var(--vm-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 共享列模板：表头 / 添加行 / 已添加行严格同列对齐；父容器仅负责纵向堆叠 */
+.vm-mw-manage-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vm-mw-manage-head,
+.vm-mw-manage-add,
+.vm-mw-manage-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 88px 88px 72px;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.vm-mw-manage-head span {
+  padding: 0 2px;
+  color: var(--vm-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.vm-mw-manage-add-select {
+  min-width: 0;
+}
+
+.vm-mw-manage-add-select .ant-select-selection-item,
+.vm-mw-manage-room {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-mw-manage-room {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--vm-text);
+  font-size: 13px;
+}
+
+.vm-mw-manage-span {
+  flex: none;
+  width: 88px;
+}
+
+.vm-mw-manage-unplaced {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 159, 10, 0.12);
+  color: var(--vm-warning);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vm-mw-manage-empty {
+  grid-column: 1 / -1;
+  padding: 10px 2px;
+  color: var(--vm-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vm-mw-manage-notice {
+  margin-bottom: 10px;
+  color: var(--vm-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vm-mw-manage-warning {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 159, 10, 0.12);
+  color: var(--vm-warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 弹窗宽度足够放下网格，窄窗不溢出 */
+.vm-mw-modal {
+  max-width: 94vw;
+}
+
+/* 弹窗内按钮：尺寸克制、不撑成大胶囊（覆盖全局 999px 圆角） */
+.vm-mw-modal .ant-btn {
+  border-radius: 10px !important;
+}
+
+.vm-mw-manage-grid .ant-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px !important;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 工具栏「自动填入」按钮：正常次要按钮尺寸，不与说明文字挤压；浅色底用明确白底+描边，避免白色半透明看不清（需 !important 压过全局 .ant-btn-default） */
+.vm-mw-modal .vm-mw-manage-toolbar .ant-btn {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid rgba(15, 23, 42, 0.18) !important;
+  border-radius: 10px !important;
+  background: #ffffff !important;
+  color: var(--vm-text) !important;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.vm-mw-modal .vm-mw-manage-toolbar .ant-btn:hover:not(:disabled) {
+  border-color: var(--vm-accent) !important;
+  background: rgba(10, 132, 255, 0.08) !important;
+  color: var(--vm-accent) !important;
+}
+
+[data-theme='dark'] .vm-mw-modal .vm-mw-manage-toolbar .ant-btn {
+  border-color: var(--vm-glass-border) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: var(--vm-text) !important;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .vm-mw-modal .vm-mw-manage-toolbar .ant-btn:hover:not(:disabled) {
+  border-color: var(--vm-accent) !important;
+  background: rgba(10, 132, 255, 0.18) !important;
+  color: #ffffff !important;
+}
+
+/* 行内 Select 与按钮同高，保持基线对齐 */
+.vm-mw-manage-add .ant-select-selector,
+.vm-mw-manage-row .ant-select-selector {
+  height: 34px;
+}
+
+.vm-mw-manage-add .ant-select-selection-search,
+.vm-mw-manage-row .ant-select-selection-search {
+  inset-inline-start: 12px;
+}
+
+/* 删除按钮：轻描边危险色（白底上清楚可读），hover 才填充；提高层级并加 !important 压过全局 .ant-btn-default */
+.vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(217, 48, 42, 0.4) !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  color: #d9302a !important;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous:hover:not(:disabled),
+.vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous:focus-visible {
+  border-color: #d9302a !important;
+  background: rgba(255, 69, 58, 0.1) !important;
+  color: #d9302a !important;
+}
+
+[data-theme='dark'] .vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous {
+  border-color: rgba(255, 69, 58, 0.42) !important;
+  background: transparent !important;
+  color: var(--vm-danger) !important;
+}
+
+[data-theme='dark'] .vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous:hover:not(:disabled),
+[data-theme='dark'] .vm-mw-modal .vm-mw-manage-row .ant-btn.ant-btn-dangerous:focus-visible {
+  border-color: var(--vm-danger) !important;
+  background: rgba(255, 69, 58, 0.14) !important;
+  color: var(--vm-danger) !important;
+}
+
+@media (max-width: 700px) {
+  .vm-mw-manage-head,
+  .vm-mw-manage-add,
+  .vm-mw-manage-row {
+    grid-template-columns: minmax(150px, 1fr) 76px 76px 64px;
+    column-gap: 8px;
+  }
+
+  .vm-mw-manage-span {
+    width: 76px;
+  }
+}

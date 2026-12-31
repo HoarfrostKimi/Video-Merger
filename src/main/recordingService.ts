@@ -231,7 +231,7 @@ function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Prom
     const onReady = (line: string): void => {
       const port = parseReadyLine(line)
       if (!port || settled) return
-      const url = `http://127.0.0.1:${port}/?embed=1`
+      const url = `http://127.0.0.1:${port}`
       if (!isTrustedRecordingUrl(url, port)) {
         setError('录播监控返回了不可信地址')
         finish(status)
@@ -328,9 +328,97 @@ export function stopRecordingConsole(): Promise<void> {
   })
 }
 
-/** 查询状态时顺带探测 18010：引擎掉线不影响控制台页面加载，但要给用户明确提示。 */
+/** 查询状态时顺带探测 18010：引擎掉线不影响控制台加载，但要给用户明确提示。 */
 export async function getRecordingConsoleStatus(): Promise<RecordingConsoleStatus> {
   const bltBase = currentConfig?.blt.base || 'http://127.0.0.1:18010'
   const bltOnline = await probeBiliLiveTools(bltBase)
   return statusSnapshot(bltOnline)
+}
+
+export type RecordingApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+export interface RecordingApiRequest {
+  method?: RecordingApiMethod
+  path: string
+  body?: unknown
+}
+
+export interface RecordingApiResult {
+  ok: boolean
+  status: number
+  data?: unknown
+  error?: string
+}
+
+const RECORDING_API_METHODS = new Set<RecordingApiMethod>(['GET', 'POST', 'PUT', 'DELETE'])
+const MAX_RECORDING_API_BODY = 64 * 1024
+
+/** 只放行录播服务自身 /api/ 下的只读或受控写入接口，杜绝渲染层借代理访问任意地址。 */
+export function buildRecordingApiUrl(base: string, rawPath: string): string | null {
+  if (typeof rawPath !== 'string' || rawPath.length > 512) return null
+  if (!rawPath.startsWith('/api/') || rawPath.startsWith('//')) return null
+  if (/[\\\u0000-\u001f]/.test(rawPath) || rawPath.includes('..')) return null
+  try {
+    const target = new URL(rawPath, base.endsWith('/') ? base : `${base}/`)
+    return target.pathname.startsWith('/api/') ? target.toString() : null
+  } catch {
+    return null
+  }
+}
+
+/** 主进程替渲染层转发到回环录播服务；媒体流不走这里，直接由 <video>/hls.js 拉回环地址。 */
+export async function requestRecordingApi(req: RecordingApiRequest): Promise<RecordingApiResult> {
+  if (status.state !== 'ready' || !status.url || status.port <= 0) {
+    return { ok: false, status: 503, error: status.message || '录播监控尚未就绪' }
+  }
+  const method = (req?.method || 'GET').toUpperCase() as RecordingApiMethod
+  if (!RECORDING_API_METHODS.has(method)) {
+    return { ok: false, status: 400, error: '不支持的请求方式' }
+  }
+  const url = buildRecordingApiUrl(status.url, req?.path)
+  if (!url || !isTrustedRecordingUrl(url, status.port)) {
+    return { ok: false, status: 400, error: '不合法的录播接口地址' }
+  }
+  let body: string | undefined
+  if (method !== 'GET' && req.body !== undefined) {
+    try {
+      body = JSON.stringify(req.body ?? {})
+    } catch {
+      return { ok: false, status: 400, error: '请求内容无法序列化' }
+    }
+    if (Buffer.byteLength(body, 'utf-8') > MAX_RECORDING_API_BODY) {
+      return { ok: false, status: 413, error: '请求内容过大' }
+    }
+  }
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 90000)
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body,
+      signal: ctrl.signal,
+    })
+    const text = await res.text()
+    let data: unknown = undefined
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = { error: text.slice(0, 300) }
+      }
+    }
+    if (!res.ok) {
+      const message = isRecord(data) && typeof data.error === 'string'
+        ? data.error
+        : `录播服务返回 ${res.status}`
+      return { ok: false, status: res.status, data, error: message }
+    }
+    return { ok: true, status: res.status, data }
+  } catch (e) {
+    const aborted = (e as Error)?.name === 'AbortError'
+    return { ok: false, status: aborted ? 504 : 502, error: aborted ? '录播服务响应超时' : '无法连接录播服务' }
+  } finally {
+    clearTimeout(timer)
+  }
 }

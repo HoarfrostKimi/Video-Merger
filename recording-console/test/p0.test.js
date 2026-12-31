@@ -83,22 +83,32 @@ test('P0-2 CORS 通配已移除（旧：*）', async () => {
   assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
 });
 
-test('P0-1 主服务设口令时反代同样要求（旧：免鉴权放行）', async () => {
-  const r = await h.req(dash.proxyPort, '/');
-  assert.strictEqual(r.status, 401);
+test('P0-1 合并面板反代已移除：配置里开启 mergerProxy 也不监听反代端口', async () => {
+  await assert.rejects(
+    h.req(dash.proxyPort, '/'),
+    (e) => !!e && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET'),
+    '反代端口应拒绝连接'
+  );
 });
 
-test('P0-1 反代带口令转发并注入上游凭据', async () => {
-  const r = await h.req(dash.proxyPort, '/', { headers: { 'x-token': 't0ken' } });
+test('P0-1 合并面板联动已移除：overview 不再探测合并面板，/api/merger/* 返回 404', async () => {
+  const r = await dash.api('/api/overview');
   assert.strictEqual(r.status, 200);
-  assert.strictEqual(dash.mergerState.lastToken, 'merger-token');
-  assert.ok(r.body.toString().includes('merger-panel'));
+  const j = JSON.parse(r.body.toString());
+  assert.strictEqual(j.merger, undefined, 'overview 不应再返回 merger 字段');
+  const m = await dash.api('/api/merger/status');
+  assert.strictEqual(m.status, 404);
 });
 
-test('P0-1 不变量：主服务免登录时反代同样放行', async () => {
-  const r = await h.req(dashOpen.proxyPort, '/');
-  assert.strictEqual(r.status, 200);
-  assert.ok(r.body.toString().includes('merger-panel'));
+test('P0-1 不变量：免登录实例同样不监听反代端口、不托管网页', async () => {
+  await assert.rejects(
+    h.req(dashOpen.proxyPort, '/'),
+    (e) => !!e && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET')
+  );
+  const root = await dashOpen.api('/');
+  assert.strictEqual(root.status, 404);
+  const health = await dashOpen.api('/api/health');
+  assert.strictEqual(health.status, 200);
 });
 
 test('P0-2 畸形 cookie 不再 500（旧：URIError→500）', async () => {

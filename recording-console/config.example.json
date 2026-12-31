@@ -28,7 +28,7 @@
     "segmentSeconds": 3,
     "copyOnly": true,
     "transcodeFallback": false,
-    "maxSessions": 4
+    "maxSessions": 12
   },
   "cache": {
     "mp4MaxBytes": 21474836480

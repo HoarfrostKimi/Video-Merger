@@ -3,15 +3,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { JSDOM } from 'jsdom'
 import type { AddressInfo } from 'node:net'
 import {
+  buildRecordingApiUrl,
   buildRecordingRuntimeConfig,
   getRecordingConsoleDataDir,
   getRecordingConsoleStatus,
   isTrustedRecordingUrl,
   parseReadyLine,
   probeBiliLiveTools,
+  requestRecordingApi,
   resolveRecordingConsoleRoot,
   startRecordingConsole,
   stopRecordingConsole,
@@ -54,6 +55,28 @@ describe('recording console runtime helpers', () => {
     await new Promise<void>((resolve) => srv.close(() => resolve()))
     expect(await probeBiliLiveTools(`http://127.0.0.1:${port}`)).toBe(false)
   })
+
+  it('IPC 代理路径白名单：只放行录播服务自身的 /api/ 路径', () => {
+    const base = 'http://127.0.0.1:43123'
+    expect(buildRecordingApiUrl(base, '/api/config')).toBe('http://127.0.0.1:43123/api/config')
+    expect(buildRecordingApiUrl(base, '/api/videos?limit=5&offset=0')).toBe('http://127.0.0.1:43123/api/videos?limit=5&offset=0')
+    expect(buildRecordingApiUrl(`${base}/`, '/api/rooms')).toBe('http://127.0.0.1:43123/api/rooms')
+    const rejected: unknown[] = [
+      '', '/', '/index.html', '/media/raw/xyz', '/go/merger', '/API/config',
+      '//evil.example/api/x', 'http://evil.example/api/x', 'https://127.0.0.1:43123/api/x',
+      '/api/../secret', '/api/rooms/..%5C..%5Cx', '/api/a\\b', '/api/x\nHeader: 1',
+      '/api/x\u0000', `/api/${'a'.repeat(600)}`, 123, null, undefined,
+    ]
+    for (const bad of rejected) {
+      expect(buildRecordingApiUrl(base, bad as string), `应拒绝 ${JSON.stringify(bad)}`).toBeNull()
+    }
+  })
+
+  it('未就绪时 IPC 代理明确返回 503，不会连接任何地址', async () => {
+    const r = await requestRecordingApi({ path: '/api/health' })
+    expect(r.ok).toBe(false)
+    expect(r.status).toBe(503)
+  })
 })
 
 describe('内置录播控制台真实子进程', () => {
@@ -70,7 +93,7 @@ describe('内置录播控制台真实子进程', () => {
     if (tmp) rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
-  it('用随机回环端口启动，配置写入 userData，内嵌页面可取到，退出后不残留', async () => {
+  it('用随机回环端口启动，配置写入 userData，只提供纯本机 API 与媒体流，退出后不残留', async () => {
     const st = await startRecordingConsole(
       {
         appPath: process.cwd(),
@@ -85,6 +108,7 @@ describe('内置录播控制台真实子进程', () => {
     )
     expect(st.state).toBe('ready')
     expect(st.port).toBeGreaterThan(0)
+    expect(st.url).toBe(`http://127.0.0.1:${st.port}`)
     expect(isTrustedRecordingUrl(st.url, st.port)).toBe(true)
 
     const runtimeCfgPath = join(getRecordingConsoleDataDir(tmp), 'config.json')
@@ -92,26 +116,58 @@ describe('内置录播控制台真实子进程', () => {
     const runtimeCfg = JSON.parse(readFileSync(runtimeCfgPath, 'utf-8'))
     expect(runtimeCfg.port).toBe(0)
     expect(runtimeCfg.host).toBe('127.0.0.1')
+    expect(runtimeCfg.auth.token).toBe('')
     expect(runtimeCfg.mergerProxy.enabled).toBe(false)
 
     const configRes = await fetch(`http://127.0.0.1:${st.port}/api/config`)
     expect(configRes.status).toBe(200)
-    const apiCfg = await configRes.json() as { port: number; recordRoots: string[]; mergedDir: string; merger: { proxyPort: number | null } }
+    const apiCfg = await configRes.json() as Record<string, any>
     expect(apiCfg.port).toBe(st.port)
     expect(apiCfg.recordRoots).toEqual([join(tmp, 'records')])
     expect(apiCfg.mergedDir).toBe(join(tmp, 'merged'))
-    expect(apiCfg.merger.proxyPort).toBeNull()
+    // 纯 API 版：不再暴露合并面板、局域网地址与网页口令标记
+    expect(apiCfg).not.toHaveProperty('merger')
+    expect(apiCfg).not.toHaveProperty('lan')
+    expect(apiCfg).not.toHaveProperty('lanDetail')
+    expect(apiCfg).not.toHaveProperty('authRequired')
+    expect(apiCfg.hlsLimit).toBeGreaterThan(0)
 
-    const page = await (await fetch(st.url)).text()
-    expect(page).toContain("get('embed')==='1'")
-    expect(page).toContain('only-standalone')
-    // 内嵌模式要把页签吸顶在顶部：导航节点必须在 main 之前，否则 sticky 只会停在长列表末尾。
-    const dom = new JSDOM(page)
-    const doc = dom.window.document
-    const nav = doc.querySelector('nav.tabbar')
-    const main = doc.querySelector('main#main')
-    expect(nav && main).toBeTruthy()
-    expect(nav!.compareDocumentPosition(main!) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // 静态页面与旧前端/合并面板路由全部 404，不再返回 HTML
+    for (const p of ['/', '/index.html', '/app.js', '/go/merger', '/some/client/path', '/api/merger/status']) {
+      const res = await fetch(`http://127.0.0.1:${st.port}${p}`)
+      expect(res.status, p).toBe(404)
+      expect(res.headers.get('content-type') || '', p).not.toContain('text/html')
+    }
+
+    // 就绪后受控 IPC 代理：路径白名单、方法白名单、请求体上限、错误透传
+    const proxied = await requestRecordingApi({ path: '/api/config' })
+    expect(proxied.ok).toBe(true)
+    expect(proxied.status).toBe(200)
+    expect((proxied.data as { port: number }).port).toBe(st.port)
+    expect((await requestRecordingApi({ method: 'get' as any, path: '/api/health' })).ok).toBe(true)
+
+    for (const method of ['PATCH', 'TRACE', 'HEAD', 'CONNECT']) {
+      const bad = await requestRecordingApi({ method: method as any, path: '/api/health' })
+      expect(bad.ok, method).toBe(false)
+      expect(bad.status, method).toBe(400)
+    }
+    for (const badPath of ['/', '/media/raw/abc', '/go/merger', 'http://127.0.0.1:1/api/config', '/api/../secret']) {
+      const bad = await requestRecordingApi({ path: badPath })
+      expect(bad.ok, badPath).toBe(false)
+      expect(bad.status, badPath).toBe(400)
+    }
+    const tooBig = await requestRecordingApi({ method: 'POST', path: '/api/rooms', body: { pad: 'x'.repeat(70 * 1024) } })
+    expect(tooBig.ok).toBe(false)
+    expect(tooBig.status).toBe(413)
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    const unserializable = await requestRecordingApi({ method: 'POST', path: '/api/rooms', body: circular })
+    expect(unserializable.ok).toBe(false)
+    expect(unserializable.status).toBe(400)
+    const missing = await requestRecordingApi({ path: '/api/definitely-not-here' })
+    expect(missing.ok).toBe(false)
+    expect(missing.status).toBe(404)
+    expect(missing.error).toBeTruthy()
 
     const status = await getRecordingConsoleStatus()
     expect(status.state).toBe('ready')

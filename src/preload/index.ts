@@ -11,6 +11,15 @@ interface DiagnosticSummaryPayload {
   reportPath: string
 }
 
+type RecordingApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+interface RecordingApiResult {
+  ok: boolean
+  status: number
+  data?: any
+  error?: string
+}
+
 /**
  * 调用 IPC 接口并自动解包返回结果
  * 后端统一返回 { success, data?, message? } 格式
@@ -55,6 +64,9 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getBuildInfo: () => invokeApi('app:getBuildInfo'),
   getRecordingConsoleStatus: () => invokeApi('recording:getStatus'),
   retryRecordingConsole: () => invokeApi('recording:retry'),
+  openRecordingMonitorWall: () => invokeApi<{ success?: boolean; message?: string }>('recording:openMonitorWall'),
+  requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }): Promise<RecordingApiResult> =>
+    invokeApi('recording:api', payload),
   exportDiagnostics: () => invokeApi('app:exportDiagnostics'),
 
   // 每日故障报告 / 首页健康通知

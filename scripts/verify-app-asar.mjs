@@ -1,5 +1,5 @@
 // scripts/verify-app-asar.mjs - 校验打包产物 app.asar 包含必需运行时文件、不含杂项，且构建版本信息已注入
-// 用法：先 npm run dist，再 npm run verify:pack
+// 用法：先 npm run pack（或 check:all --pack 内部的 dist:raw），再 npm run verify:pack
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,7 @@ const asar = require('@electron/asar')
 function main() {
   const asarPath = join(ROOT, 'dist', 'win-unpacked', 'resources', 'app.asar')
   const unpackedRoot = asarPath + '.unpacked'
-  if (!existsSync(asarPath)) throw new Error(`找不到 ${asarPath}，请先执行 npm run dist`)
+  if (!existsSync(asarPath)) throw new Error(`找不到 ${asarPath}，请先执行 npm run dist:raw（或合流入口 npm run pack）`)
 
   const files = asar.listPackage(asarPath).map((f) => f.replace(/\\/g, '/'))
   const has = (suffix) => files.some((f) => f.endsWith(suffix) || f.includes(suffix))
@@ -44,9 +44,6 @@ function main() {
     'recording-console/server.js',
     'recording-console/src/config.js',
     'recording-console/src/media.js',
-    'recording-console/public/index.html',
-    'recording-console/public/app.js',
-    'recording-console/public/vendor/hls.min.js',
     'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe',
   ]
   const missingUnpacked = unpackedRequired.filter((rel) => !existsSync(join(unpackedRoot, rel)))

@@ -50,11 +50,8 @@ function main() {
     console.log(`[release] CHANGELOG [Unreleased] 将归档为 "## [${plan.tag}] - ${dateStr}"（dry-run 不写盘）`)
   }
 
-  // 1. 先发前门禁（确保提交的版本代码本身通过测试与类型检查）
-  runCommand('npm', ['test'], { cwd: ROOT })
-  runCommand('npm', ['run', 'typecheck'], { cwd: ROOT })
-  runCommand('npm', ['run', 'dist'], { cwd: ROOT, cleanCi: true })
-  runCommand('npm', ['run', 'verify:pack'], { cwd: ROOT })
+  // 1. 走合流入口一次：全部门禁 → 构建 → NSIS 安装包 → verify:pack（不再重复跑 test/typecheck/dist/verify）
+  runCommand('npm', ['run', 'pack'], { cwd: ROOT, cleanCi: true })
 
   // 2. 更新版本号（package.json + package-lock.json）
   runCommand('npm', ['version', plan.nextVersion, '--no-git-tag-version'], { cwd: ROOT })

@@ -69,9 +69,17 @@ describe('check:all 错误摘要与 JSON 模式', () => {
     expect(badR.summary).toContain('FAIL  A')
   })
 
-  it('buildCheckSteps 默认 8 步含依赖边界、类型检查、Vitest、录播回归、构建与一致性检查；--pack 增加安装包步骤', () => {
+  it('buildCheckSteps 默认 8 步；--pack 增加裸打包与 verify 两步，且裸打包直调 build-dist.mjs（禁止回环 dist/pack）', () => {
     expect(buildCheckSteps().length).toBe(8)
-    expect(buildCheckSteps({ pack: true }).length).toBe(10)
+    const packed = buildCheckSteps({ pack: true })
+    expect(packed.length).toBe(10)
+    const packStep = packed.find((s) => s.name.includes('安装包'))
+    expect(packStep?.command).toBe(process.execPath)
+    expect(packStep?.args).toContain('scripts/build-dist.mjs')
+    const verifyStep = packed.find((s) => s.name.includes('打包产物'))
+    expect(verifyStep?.args).toContain('scripts/verify-app-asar.mjs')
+    const all = packed.map((s) => [s.command, ...s.args].join(' ')).join(' ')
+    expect(all).not.toMatch(/npm run (dist|pack|dist:raw)/)
   })
 
   it('check-all.mjs --json --list 输出计划 JSON 但不执行子门禁（避免单测嵌套递归）', () => {

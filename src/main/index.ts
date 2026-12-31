@@ -55,7 +55,9 @@ import {
   startRecordingConsole,
   restartRecordingConsole,
   getRecordingConsoleStatus,
-  stopRecordingConsole
+  stopRecordingConsole,
+  requestRecordingApi,
+  type RecordingApiRequest,
 } from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFileForServe, registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
@@ -72,6 +74,7 @@ import {
 } from './mergedFiles'
 
 let mainWindow: BrowserWindow | null = null
+let monitorWallWindow: BrowserWindow | null = null // 监控室独立窗口（单例）
 let confirmedTaskQuit = false // 已确认过“带任务退出”，before-quit / window-all-closed 不再二次询问
 
 function hasRunningTasks(): boolean {
@@ -400,6 +403,64 @@ function createWindow(): void {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+/** 打开（或聚焦已存在的）监控室独立原生窗口；单例，关闭后清空引用，不影响主窗口 */
+function openMonitorWallWindow(): void {
+  if (monitorWallWindow && !monitorWallWindow.isDestroyed()) {
+    if (monitorWallWindow.isMinimized()) monitorWallWindow.restore()
+    monitorWallWindow.show()
+    monitorWallWindow.focus()
+    return
+  }
+
+  monitorWallWindow = new BrowserWindow({
+    width: 1366,
+    height: 820,
+    minWidth: 900,
+    minHeight: 560,
+    show: false,
+    title: '监控室',
+    backgroundColor: '#000000',
+    icon: resolveWindowIcon(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: false
+    }
+  })
+  attachWindowHealth(monitorWallWindow)
+
+  monitorWallWindow.on('ready-to-show', () => {
+    monitorWallWindow!.show()
+  })
+
+  monitorWallWindow.on('closed', () => {
+    monitorWallWindow = null
+  })
+
+  // 监控室页面不产生新窗口：一律拒绝（外链如需打开由主窗口流程处理）
+  monitorWallWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  // F11 切换全屏，Esc 退出全屏
+  monitorWallWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return
+    const win = monitorWallWindow
+    if (!win || win.isDestroyed()) return
+    if (input.key === 'F11') {
+      event.preventDefault()
+      win.setFullScreen(!win.isFullScreen())
+    } else if (input.key === 'Escape' && win.isFullScreen()) {
+      event.preventDefault()
+      win.setFullScreen(false)
+    }
+  })
+
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    void monitorWallWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#monitor-wall`)
+  } else {
+    void monitorWallWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'monitor-wall' })
   }
 }
 
@@ -1413,6 +1474,23 @@ ipcMain.handle('recording:retry', async () => {
   }
 })
 
+ipcMain.handle('recording:api', async (_event, payload: RecordingApiRequest) => {
+  try {
+    return { success: true, data: await requestRecordingApi(payload) }
+  } catch (e: any) {
+    return { success: false, message: e?.message || '调用录播接口失败' }
+  }
+})
+
+ipcMain.handle('recording:openMonitorWall', async () => {
+  try {
+    openMonitorWallWindow()
+    return { success: true, data: { success: true } }
+  } catch (e: any) {
+    return { success: false, message: e?.message || '打开监控室失败' }
+  }
+})
+
 // 设置用户数据目录（开发模式用项目内目录，打包后用系统默认目录）
 if (is.dev) {
   app.setPath('userData', join(__dirname, '../../user-data'))
@@ -1630,6 +1708,11 @@ app.on('before-quit', () => {
   stopControlServer()
   void stopRecordingConsole()
   destroyTray()
+  // 退出前销毁监控室独立窗口，避免孤儿窗口阻止进程退出
+  if (monitorWallWindow && !monitorWallWindow.isDestroyed()) {
+    try { monitorWallWindow.destroy() } catch { /* ignore */ }
+  }
+  monitorWallWindow = null
   // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O
   stopConfigWatcher()
   cleanup.stopAutoCleanup()

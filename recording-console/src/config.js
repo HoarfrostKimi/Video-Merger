@@ -39,7 +39,7 @@ const DEFAULTS = {
   historyIntervalMs: 120000,
   // copyOnly=true：直播/跟录一律 -c copy 转封装，不重编码（重编码太吃 CPU，也慢）
   // transcodeFallback=true 时，copy 起流失败才会退回 libx264 重编码（默认关）
-  hls: { idleTimeoutMs: 90000, listSize: 12, segmentSeconds: 3, copyOnly: true, transcodeFallback: false, maxSessions: 4 },
+  hls: { idleTimeoutMs: 90000, listSize: 12, segmentSeconds: 3, copyOnly: true, transcodeFallback: false, maxSessions: 12 },
   // 转封装 MP4 缓存上限，超出后按最旧优先清理（0 = 不清理）
   cache: { mp4MaxBytes: 20 * 1024 * 1024 * 1024 },
   // 同时允许的转封装任务数

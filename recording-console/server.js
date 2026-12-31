@@ -10,9 +10,8 @@ const cfg = require('./src/config');
 const blt = require('./src/blt');
 const library = require('./src/library');
 const media = require('./src/media');
-const merger = require('./src/merger');
 const roomMeta = require('./src/roomMeta');
-const { createProxyServer, sameOriginWriteAllowed } = require('./src/mergerProxy');
+const { sameOriginWriteAllowed } = require('./src/mergerProxy');
 const { normPath, safeJoin, Lru } = require('./src/util');
 
 // proxyfix-strip: 用户级环境变量残留 HTTP_PROXY=127.0.0.1:7897，代理未运行时会导致 ffmpeg 拉流全部走死代理报 -138
@@ -20,7 +19,6 @@ for (const _k of Object.keys(process.env)) {
   if (/^(http_proxy|https_proxy|all_proxy)$/i.test(_k)) delete process.env[_k];
 }
 
-const PUBLIC_DIR = path.join(__dirname, 'public');
 const PLATFORM_LABEL = {
   DouYin: '抖音',
   DouYu: '斗鱼',
@@ -36,22 +34,6 @@ const PROVIDER_URL = {
   Bilibili: (id) => `https://live.bilibili.com/${id}`,
   HuYa: (id) => `https://www.huya.com/${id}`,
   DouYu: (id) => `https://www.douyu.com/${id}`
-};
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.txt': 'text/plain; charset=utf-8'
 };
 
 // ---------------- 工具 ----------------
@@ -108,60 +90,6 @@ function readBody(req, limit = 2 * 1024 * 1024) {
     });
     req.on('error', reject);
   });
-}
-
-function lanAddresses() {
-  return lanDetail().map((d) => d.ip);
-}
-
-// 局域网地址详情：把「手机真正能连上的那个」排第一并标出来
-// 这里以前是 execSync 同步调 PowerShell，实测 /api/config 要 1.16 秒，
-// 而这 1.16 秒里整个进程（包括所有 HLS 分片请求）都在排队。
-// 现在改成：第一次先用「Wi-Fi/有线优先」的兜底排序，后台异步查真实默认路由，查到再换。
-let primaryAliasCache = { at: 0, alias: null, loading: false };
-const PRIMARY_ALIAS_TTL_MS = 10 * 60 * 1000;
-function refreshPrimaryAlias() {
-  if (primaryAliasCache.loading || Date.now() - primaryAliasCache.at < PRIMARY_ALIAS_TTL_MS) return;
-  primaryAliasCache.loading = true;
-  execFile(
-    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    ['-NoProfile', '-Command', '(Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object RouteMetric | Select-Object -First 1).InterfaceAlias'],
-    { encoding: 'utf8', timeout: 8000, windowsHide: true },
-    (err, stdout) => {
-      primaryAliasCache = { at: Date.now(), alias: err ? null : String(stdout || '').trim() || null, loading: false };
-    }
-  );
-}
-function primaryInterfaceAlias() {
-  if (Date.now() - primaryAliasCache.at >= PRIMARY_ALIAS_TTL_MS) refreshPrimaryAlias();
-  return primaryAliasCache.alias;
-}
-refreshPrimaryAlias(); // 启动时预热一次，别等第一个请求来触发
-
-function lanDetail() {
-  const nets = os.networkInterfaces();
-  const primary = primaryInterfaceAlias();
-  const out = [];
-  for (const [name, list] of Object.entries(nets)) {
-    for (const n of list || []) {
-      if (n.family !== 'IPv4' || n.internal) continue;
-      if (n.address.startsWith('169.254.')) continue; // 没拿到 DHCP 的地址，用不了
-      let kind = 'other';
-      if (/vmware|virtual|hyper-v|loopback|docker|vethernet/i.test(name)) kind = 'virtual';
-      else if (/^192\.168\.137\./.test(n.address)) kind = 'hotspot';
-      else if (/wlan|wi-?fi|无线/i.test(name)) kind = 'wifi';
-      else if (/以太网|ethernet/i.test(name)) kind = 'wired';
-      out.push({
-        ip: n.address,
-        name,
-        kind,
-        primary: primary ? name === primary : kind === 'wifi' || kind === 'wired'
-      });
-    }
-  }
-  const rank = (d) => (d.primary ? 0 : d.kind === 'hotspot' ? 1 : d.kind === 'virtual' ? 3 : 2);
-  out.sort((a, b) => rank(a) - rank(b));
-  return out;
 }
 
 async function diskInfo() {
@@ -546,21 +474,6 @@ function authorized(req, url) {
   return false;
 }
 
-// 口令认证通过后下发 HttpOnly cookie。Cookie 不区分端口，
-// 所以主服务 8080 下发的口令会在合并面板反代 8081 上继续生效。
-function authCookieFor(req) {
-  const token = (cfg.get().auth && cfg.get().auth.token) || '';
-  if (!token) return null;
-  const cookie = req.headers.cookie || '';
-  const m = cookie.match(/(?:^|;\s*)dash_token=([^;]+)/);
-  if (m) {
-    try {
-      if (tokenEq(decodeURIComponent(m[1]), token)) return null;
-    } catch (e) { /* 无效 cookie，按未提供处理 */ }
-  }
-  return `dash_token=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`;
-}
-
 // 停止某一路 HLS 推流，并在进程退出后清掉分片目录。
 // 直接 media.stopHls 只会把会话从表里移除，不走空闲清理循环，目录会留下来。
 function stopHlsAndCleanup(key) {
@@ -618,23 +531,14 @@ async function handleApi(req, res, url) {
 
   // 跳到视频合并 App 的手机面板（用它自带的 #token= 免登录，不改动 App）
   if (p === '/api/config' && method === 'GET') {
-    const mc = cfg.mergerConfig();
-    const proxy = cfg.get().mergerProxy || {};
     const addr = server.address();
     const livePort = addr && typeof addr === 'object' ? addr.port : cfg.get().port;
     return sendJson(res, 200, {
       port: livePort,
       recordRoots: cfg.get().recordRoots,
       mergedDir: cfg.get().mergedDir,
-      merger: {
-        base: mc.base,
-        hasToken: !!mc.token,
-        proxyPort: proxy.enabled !== false ? proxy.port || null : null
-      },
-      lan: lanAddresses(),
-      lanDetail: lanDetail(),
       ffmpeg: cfg.ffmpegPath(),
-      authRequired: !!(cfg.get().auth && cfg.get().auth.token)
+      hlsLimit: (cfg.get().hls && cfg.get().hls.maxSessions) || 4
     });
   }
 
@@ -646,17 +550,8 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/overview' && method === 'GET') {
-    // 房间、磁盘、合并面板探测互不依赖，并行等待，避免合并面板离线时拖慢整个轮询。
-    const [rooms, mergerPing, disk] = await Promise.all([getRooms(), merger.ping(), diskInfo()]);
+    const [rooms, disk] = await Promise.all([getRooms(), diskInfo()]);
     const lib = library.stats();
-    let mergerStatus = null;
-    if (mergerPing.ok) {
-      try {
-        mergerStatus = await merger.status();
-      } catch (e) {
-        mergerStatus = null;
-      }
-    }
     return sendJson(res, 200, {
       time: Date.now(),
       bltError: rooms.error,
@@ -667,8 +562,7 @@ async function handleApi(req, res, url) {
         monitoring: rooms.list.filter((r) => r.autoCheck).length
       },
       library: lib,
-      disk,
-      merger: { online: mergerPing.ok, base: mergerPing.base, status: mergerStatus }
+      disk
     });
   }
 
@@ -933,25 +827,6 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // ---- 合并面板（只读 + 转发动作） ----
-  if (p.startsWith('/api/merger/')) {
-    const sub = p.slice('/api/merger/'.length);
-    try {
-      if (sub === 'status' && method === 'GET') return sendJson(res, 200, await merger.status());
-      if (sub === 'groups' && method === 'GET') return sendJson(res, 200, await merger.groups());
-      if (sub === 'scan' && method === 'POST') return sendJson(res, 200, await merger.scan());
-      if (sub === 'merge' && method === 'POST') {
-        const body = await readBody(req);
-        return sendJson(res, 200, await merger.merge(body.key));
-      }
-      if (sub === 'reset' && method === 'POST') return sendJson(res, 200, await merger.resetUpload());
-      if (sub === 'ping' && method === 'GET') return sendJson(res, 200, await merger.ping());
-      return sendJson(res, 404, { error: '没有这个接口' });
-    } catch (e) {
-      return sendJson(res, 502, { error: e.message });
-    }
-  }
-
   const hlsStop = p.match(/^\/api\/hls\/([A-Za-z0-9_-]+)\/stop$/);
   if (hlsStop && method === 'POST') {
     const stopped = stopHlsAndCleanup(hlsStop[1]);
@@ -1064,80 +939,6 @@ async function handleMedia(req, res, url) {
   return sendJson(res, 404, { error: '没有这个媒体文件' });
 }
 
-// 静态资源：文本类按 gzip 压缩并缓存压缩结果（hls.min.js 413KB → 约 110KB）
-const gzCache = new Map();
-function gzipStatic(file, st) {
-  const key = `${file}:${st.size}:${Math.round(st.mtimeMs)}`;
-  const hit = gzCache.get(key);
-  if (hit) return hit;
-  let buf = null;
-  try {
-    buf = zlib.gzipSync(fs.readFileSync(file));
-  } catch (e) {
-    return null;
-  }
-  if (gzCache.size > 20) gzCache.delete(gzCache.keys().next().value);
-  gzCache.set(key, buf);
-  return buf;
-}
-
-function handleStatic(req, res, url) {
-  let rel;
-  try {
-    rel = decodeURIComponent(url.pathname);
-  } catch (e) {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-    return res.end('bad request');
-  }
-  if (rel === '/' || rel === '') rel = '/index.html';
-  // '.' + rel：rel 以 / 开头，直接 resolve 会落到盘符根；safeJoin 用 resolve+relative 判定越界
-  const file = safeJoin(PUBLIC_DIR, '.' + rel);
-  if (!file) {
-    res.writeHead(403);
-    return res.end();
-  }
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
-    // 缺失的静态资源（带扩展名）必须是 404：返回 index.html 会让浏览器
-    // 把 HTML 当 JS/CSS 解析，报一个莫名其妙的语法错误。
-    if (path.extname(rel)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('not found');
-    }
-    // 无扩展名的前端导航路径才走 SPA 兜底
-    const index = path.join(PUBLIC_DIR, 'index.html');
-    if (fs.existsSync(index)) {
-      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
-      return fs.createReadStream(index).pipe(res);
-    }
-    res.writeHead(404);
-    return res.end('not found');
-  }
-  const ext = path.extname(file).toLowerCase();
-  const st = fs.statSync(file);
-  const headers = {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
-    Vary: 'Accept-Encoding',
-    'Last-Modified': new Date(st.mtimeMs).toUTCString()
-  };
-  const compressible = ['.js', '.css', '.html', '.svg', '.json', '.webmanifest', '.mjs'].includes(ext);
-  const acceptEncoding = String(req.headers['accept-encoding'] || '');
-  if (compressible && st.size > 4096 && /\bgzip\b/.test(acceptEncoding)) {
-    const gz = gzipStatic(file, st);
-    if (gz) {
-      headers['Content-Encoding'] = 'gzip';
-      headers['Content-Length'] = String(gz.length);
-      res.writeHead(200, headers);
-      if (req.method === 'HEAD') return res.end();
-      return res.end(gz);
-    }
-  }
-  headers['Content-Length'] = String(st.size);
-  res.writeHead(200, headers);
-  if (req.method === 'HEAD') return res.end();
-  return fs.createReadStream(file).pipe(res);
-}
-
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1160,38 +961,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: '跨站写请求被拒绝' });
     }
     if (!authorized(req, url)) {
-      if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/')) {
-        return sendJson(res, 401, { error: '需要访问口令' });
-      }
-      return handleStatic(req, res, url);
-    }
-    const authCookie = authCookieFor(req);
-    if (authCookie) res.setHeader('Set-Cookie', authCookie);
-    if (url.pathname === '/go/merger') {
-      const mc = cfg.mergerConfig();
-      const host = String(req.headers.host || '127.0.0.1').split(':')[0];
-      const proxy = cfg.get().mergerProxy || {};
-      let port = 9820;
-      try {
-        port = new URL(mc.base).port || 9820;
-      } catch (e) {
-        port = 9820;
-      }
-      // 优先走同源反代（免登录、不会被面板自己的 401 竞态打回登录页）
-      if (proxy.enabled !== false && proxy.port) {
-        res.writeHead(302, {
-          Location: `http://${host}:${proxy.port}/`,
-          'Cache-Control': 'no-store'
-        });
-        return res.end();
-      }
-      const target = `http://${host}:${port}/` + (mc.token ? `#token=${encodeURIComponent(mc.token)}` : '');
-      res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
-      return res.end();
+      return sendJson(res, 401, { error: '需要访问口令' });
     }
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     if (url.pathname.startsWith('/media/')) return await handleMedia(req, res, url);
-    return handleStatic(req, res, url);
+    // 本服务只给桌面 App 提供本机 API 与媒体流，不再托管任何网页或合并面板。
+    return sendJson(res, 404, { error: '录播服务只提供本机 API 与媒体流' });
   } catch (e) {
     if (!res.headersSent) sendJson(res, 500, { error: e.message || '服务器内部错误' });
     else res.destroy();
@@ -1207,32 +982,12 @@ server.listen(c.port, c.host, () => {
   const addr = server.address();
   const livePort = addr && typeof addr === 'object' ? addr.port : c.port;
   cfg.get().port = livePort;
-  const addrs = lanAddresses().slice().sort((a, b) => (a === '192.168.137.1' ? -1 : b === '192.168.137.1' ? 1 : 0));
-  console.log(`[lan-dashboard] 已启动  http://127.0.0.1:${livePort}`);
-  for (const a of addrs) {
-    const tip = a === '192.168.137.1' ? '手机连电脑热点时用这个' : '手机与电脑同一路由器Wi-Fi时用这个';
-    console.log(`[lan-dashboard] 手机访问  http://${a}:${livePort}  （${tip}）`);
-  }
-  console.log(`[lan-dashboard] biliLive-tools: ${c.blt.base}`);
-  console.log(`[lan-dashboard] 合并面板: ${cfg.mergerConfig().base}`);
-  // 主进程靠这一行拿到动态端口；固定端口/独立运行时多打印一行也没有副作用。
+  console.log(`[recording-console] 已启动  http://127.0.0.1:${livePort}`);
+  console.log(`[recording-console] biliLive-tools: ${c.blt.base}`);
+  // 主进程靠这一行拿到动态端口。
   console.log(`__RECORDING_CONSOLE_READY__ ${JSON.stringify({ port: livePort, host: c.host })}`);
   startLoop();
 });
-
-// 合并面板反代（免登录）
-const proxyCfg = c.mergerProxy || {};
-let proxyServer = null;
-if (proxyCfg.enabled !== false && proxyCfg.port) {
-  // 反代与主服务同一套鉴权/Host 策略：主服务设了口令，反代同样要求；免登录则同样放行
-  proxyServer = createProxyServer({ authorized, hostAllowed, authCookie: authCookieFor });
-  proxyServer.on('error', (e) => {
-    console.error(`[lan-dashboard] 合并面板反代端口 ${proxyCfg.port} 启动失败：${e.message}`);
-  });
-  proxyServer.listen(proxyCfg.port, c.host, () => {
-    console.log(`[lan-dashboard] 合并面板反代  http://127.0.0.1:${proxyCfg.port}/  → ${cfg.mergerConfig().base}`);
-  });
-}
 
 // ---------------- 优雅退出 ----------------
 // 退出前清理所有 ffmpeg 子进程，不留孤儿继续吃 CPU/上行带宽。
@@ -1245,9 +1000,6 @@ function shutdown(reason, code = 0) {
   if (loopTimer) clearTimeout(loopTimer);
   try {
     server.close();
-  } catch (e) { /* ignore */ }
-  try {
-    if (proxyServer) proxyServer.close();
   } catch (e) { /* ignore */ }
   try {
     media.shutdownAll();

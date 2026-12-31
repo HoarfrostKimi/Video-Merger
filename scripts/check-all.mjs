@@ -1,7 +1,7 @@
 // scripts/check-all.mjs - AI 一站式自检门禁（一条命令跑完所有质量门禁，不依赖人手工看多个日志）
 // 用法：
 //   npm run check:all              # 跑完所有门禁；失败项自动提取关键错误行打印
-//   npm run check:all -- --pack    # 额外打 NSIS 安装包并跑 verify:pack
+//   npm run check:all -- --pack    # 追加裸打包(dist:raw) + verify:pack；pack/dist 合流入口内部复用本模式
 //   npm run check:all -- --json    # 输出纯 JSON 结果到 stdout（日志写到 node_modules/.cache/ai-check/）
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, realpathSync } from 'node:fs'
@@ -22,13 +22,12 @@ export function buildCheckSteps({ pack = false } = {}) {
     { name: 'electron-vite 生产构建', command: node, args: ['node_modules/electron-vite/bin/electron-vite.js', 'build'] },
   ]
   if (pack) {
-    const isWin = process.platform === 'win32'
-    const npmCmd = isWin ? (process.env.ComSpec || 'cmd.exe') : 'npm'
+    // 裸打包直接调 build-dist.mjs（dist:raw）；禁止回环调 npm run dist/pack，避免门禁递归
     steps.push({
       name: 'NSIS 安装包打包',
-      command: npmCmd,
-      args: isWin ? ['/d', '/s', '/c', 'npm run dist'] : ['run', 'dist'],
-      env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false', __DELETE_CI__: '1' },
+      command: node,
+      args: ['scripts/build-dist.mjs'],
+      env: { cleanCi: true },
     })
     steps.push({ name: '打包产物白名单与依赖校验', command: node, args: ['scripts/verify-app-asar.mjs'] })
   }

@@ -3400,7 +3400,7 @@ button {
   flex: 1;
   min-width: 0;
   height: 100vh;
-  padding: 18px 24px 18px 0;
+  padding: 18px 30px 18px 24px;
 }
 
 .vm-recording-card {
@@ -3491,6 +3491,6 @@ button {
 
 @media (max-width: 980px) {
   .vm-recording-stage {
-    padding: 14px 14px 14px 0;
+    padding: 14px;
   }
 }

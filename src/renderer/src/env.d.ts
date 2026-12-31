@@ -26,6 +26,15 @@ interface RecordingConsoleStatus {
   message: string
 }
 
+type RecordingApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+interface RecordingApiResult {
+  ok: boolean
+  status: number
+  data?: any
+  error?: string
+}
+
 interface Window {
   api: {
     // 配置
@@ -49,6 +58,8 @@ interface Window {
     getBuildInfo: () => Promise<{ version: string; commit: string; branch: string; builtAt: string; appVersion: string; electron: string; chrome: string; node: string; packaged: boolean }>
     getRecordingConsoleStatus: () => Promise<RecordingConsoleStatus>
     retryRecordingConsole: () => Promise<RecordingConsoleStatus>
+    openRecordingMonitorWall: () => Promise<{ success?: boolean; message?: string }>
+    requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }) => Promise<RecordingApiResult>
     exportDiagnostics: () => Promise<{ canceled: boolean; filePath?: string; screenshots?: number }>
     // 每日故障报告 / 首页健康通知
     getDiagnosticSummary: () => Promise<DiagnosticSummary>

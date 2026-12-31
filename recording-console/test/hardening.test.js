@@ -48,15 +48,21 @@ test('POST /api/hls/:key/stop 可幂等停止（不依赖 ffmpeg）', async () =
   assert.strictEqual(bad.status, 404);
 });
 
-test('缺失的带扩展名静态资源返回 404，导航路径回退 index.html', async () => {
-  const miss = await open.api('/not-exist-xyz.js');
-  assert.strictEqual(miss.status, 404, `缺失 js 应 404，实际 ${miss.status}`);
-  const root = await open.api('/');
-  assert.strictEqual(root.status, 200);
-  assert.ok(root.body.toString().includes('录播控制台'));
-  const spa = await open.api('/some/client/path');
-  assert.strictEqual(spa.status, 200);
-  assert.ok(spa.body.toString().includes('录播控制台'));
+test('纯 API 边界：静态页、旧网页路由与导航路径一律 404（不再托管任何前端页面）', async () => {
+  for (const p of ['/', '/index.html', '/app.js', '/not-exist-xyz.js', '/some/client/path', '/go/merger', '/?embed=1']) {
+    const r = await open.api(p);
+    assert.strictEqual(r.status, 404, `${p} 应 404，实际 ${r.status}`);
+    assert.ok(!/text\/html/i.test(String(r.headers['content-type'] || '')), `${p} 不应返回 HTML`);
+    const j = JSON.parse(r.body.toString());
+    assert.match(String(j.error), /只提供本机 API/, `${p} 应明确说明只提供本机 API：${r.body}`);
+  }
+  // 旧合并面板接口全部下线
+  for (const p of ['/api/merger/status', '/api/merger/groups']) {
+    const r = await open.api(p);
+    assert.strictEqual(r.status, 404, `${p} 应 404，实际 ${r.status}`);
+  }
+  const merge = await open.api('/api/merger/merge', { method: 'POST', body: { key: 'x' } });
+  assert.strictEqual(merge.status, 404);
 });
 
 test('安全响应头存在', async () => {
@@ -65,32 +71,31 @@ test('安全响应头存在', async () => {
   assert.strictEqual(r.headers['referrer-policy'], 'no-referrer');
 });
 
-test('口令认证通过后下发 HttpOnly cookie，后续仅靠 cookie 可访问', async () => {
+test('纯 API 鉴权：x-token 可访问、无口令 401、不再下发浏览器会话 cookie；合法 cookie 仍兼容', async () => {
   const r = await dash.api('/api/health');
   assert.strictEqual(r.status, 200);
-  const setCookie = r.headers['set-cookie'];
-  assert.ok(Array.isArray(setCookie) && setCookie.length >= 1, '应返回 Set-Cookie');
-  const raw = setCookie.find((c) => c.startsWith('dash_token='));
-  assert.ok(raw, `Set-Cookie 缺 dash_token：${setCookie}`);
-  assert.match(raw, /HttpOnly/);
-  assert.match(raw, /SameSite=Lax/);
-  const cookie = raw.split(';')[0];
-  const c = await h.req(dash.port, '/api/health', { headers: { Cookie: cookie } });
-  assert.strictEqual(c.status, 200, '仅带 cookie 应访问成功');
-  const again = await h.req(dash.port, '/api/health', { headers: { Cookie: cookie } });
-  assert.strictEqual(again.headers['set-cookie'], undefined, '已有合法 cookie 不应重复下发');
+  assert.strictEqual(r.headers['set-cookie'], undefined, '纯 API 由桌面端代理调用，不下发 Set-Cookie');
+  const noAuth = await h.req(dash.port, '/api/health');
+  assert.strictEqual(noAuth.status, 401);
+  const viaQuery = await h.req(dash.port, '/api/health?token=t0ken');
+  assert.strictEqual(viaQuery.status, 200, 'query 口令仍可用');
+  const cookie = await h.req(dash.port, '/api/health', { headers: { Cookie: 'dash_token=t0ken' } });
+  assert.strictEqual(cookie.status, 200, '仅带合法 cookie 仍可访问（向后兼容）');
+  const wrong = await h.req(dash.port, '/api/health', { headers: { Cookie: 'dash_token=bad' } });
+  assert.strictEqual(wrong.status, 401);
 });
 
-test('开启口令后 /go/merger?token= 认证并携 cookie 跳转反代', async () => {
+test('纯 API 边界：设口令后旧 /go/merger 也不得放行或跳转（一律 404）', async () => {
   const g = await h.req(dash.port, '/go/merger?token=t0ken');
-  assert.strictEqual(g.status, 302);
-  assert.ok(String(g.headers.location).startsWith(`http://127.0.0.1:${dash.proxyPort}/`), `Location 异常：${g.headers.location}`);
-  const setCookie = g.headers['set-cookie'];
-  assert.ok(Array.isArray(setCookie) && setCookie.length >= 1, '跳转响应应下发 cookie');
-  const cookie = setCookie.find((c) => c.startsWith('dash_token=')).split(';')[0];
-  const p = await h.req(dash.proxyPort, '/', { headers: { Cookie: cookie } });
-  assert.strictEqual(p.status, 200, `反代应接受 cookie，实际 ${p.status}`);
-  assert.ok(p.body.toString().includes('merger-panel'));
+  assert.strictEqual(g.status, 404);
+  assert.strictEqual(g.headers.location, undefined, '不得再 302 跳转到合并面板/反代');
+  assert.strictEqual(g.headers['set-cookie'], undefined);
+  // 反代端口即使配置为 enabled:true 也不监听
+  await assert.rejects(
+    h.req(dash.proxyPort, '/'),
+    (e) => !!e && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET'),
+    '合并面板反代端口不应被监听'
+  );
 });
 
 test('同一批重复添加只成功一次（服务端兜底）', async () => {

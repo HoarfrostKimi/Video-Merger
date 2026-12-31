@@ -1,4 +1,6 @@
-// scripts/build-dist.mjs - 纯本地 NSIS 安装包打包（不联网上传、不走 npx 解析、自动关闭代码签名与 CI 发布探测）
+// scripts/build-dist.mjs - dist:raw 裸打包（只做 electron-vite 构建 + electron-builder NSIS，不跑门禁/verify）
+// 纯本地、不联网上传、不走 npx 解析、自动关闭代码签名与 CI 发布探测。
+// 仅供 check:all --pack 内部调用；外部请走合流入口 npm run pack / npm run dist（门禁 → 裸打包 → verify）。
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
