@@ -1,0 +1,594 @@
+// engine.js - 无头录制引擎：复用 @bililive-tools 系列录制器 + liveManager，去掉弹幕/通知/上传/Electron 依赖
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+
+import { createRecorderManager, setFFMPEGPath, FFmpegDownloader } from '@bililive-tools/manager';
+import { provider as providerForDouYin } from '@bililive-tools/douyin-recorder';
+import { provider as providerForHuYa } from '@bililive-tools/huya-recorder';
+import { provider as providerForBiliBili } from '../vendor/BilibiliRecorder/index.ts';
+
+import { readAppConfig, resolveRecorderConfigFromApp } from './config.js';
+import { resolveRoomConfig, pickRoomFields, isSupportedProvider } from './resolve.js';
+import { createRoomsStore, createStateWriter, ensureDir } from './store.js';
+import { createHistoryStore } from './history.js';
+
+// 只保留实际使用的平台（不引入斗鱼/StreamGet，避免 undici 等 Node 22 专属依赖在 Electron 33 的 Node 20 下不可用）
+const DEFAULT_PROVIDERS = [providerForHuYa, providerForBiliBili, providerForDouYin];
+const CONFIG_KEY_BY_PROVIDER = { Bilibili: 'bilibili', DouYin: 'douyin', HuYa: 'huya' };
+
+/** 运行时/身份字段：热更新写回 recorder 实例时必须排除，避免覆盖运行状态 */
+const RUNTIME_RECORDER_FIELDS = new Set([
+  'id', 'channelId', 'providerId', 'extra', 'cache', 'recordHandle', 'liveInfo', 'state',
+  'availableStreams', 'availableSources', 'usedStream', 'usedSource', 'timeline', 'appendTimeline'
+]);
+
+function omitRuntime(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (RUNTIME_RECORDER_FIELDS.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function clonePlain(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+/**
+ * 修正 ffmpeg 停止方式：biliLive-tools 对 .ts 输出发 SIGINT，但老版 ffmpeg（App 内置 2018 构建）
+ * 在 Windows 上收到 SIGINT 会直接退出、不刷盘，留下 0 字节文件；统一改为写 q 并等到进程退出后再收尾改名。
+ */
+function patchFfmpegDownloaderStop() {
+  if (FFmpegDownloader.prototype.__vmStopPatched) return;
+  FFmpegDownloader.prototype.__vmStopPatched = true;
+  FFmpegDownloader.prototype.stop = async function stopPatched() {
+    try { this.timeoutChecker?.stop?.(); } catch { /* ignore */ }
+    const proc = this.command?.ffmpegProc;
+    if (proc && proc.exitCode === null && !proc.killed) {
+      try { proc.stdin?.write('q'); } catch { /* ignore */ }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (done) return; done = true; clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          finish();
+        }, 8000);
+        proc.once('exit', finish);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+    }
+    try { await this.streamManager?.handleVideoCompleted?.(); } catch { /* ignore */ }
+  };
+}
+
+function probeDuration(file, { ffprobePath, ffmpegPath }) {
+  return new Promise((resolve) => {
+    const finish = (v) => resolve(Number.isFinite(v) && v > 0 ? Math.floor(v) : null);
+    const bin = ffprobePath && fs.existsSync(ffprobePath) ? ffprobePath : null;
+    if (bin) {
+      execFile(bin, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { timeout: 15000, windowsHide: true }, (err, stdout) => {
+        if (err) return finish(null);
+        finish(Number(String(stdout).trim()));
+      });
+      return;
+    }
+    if (!ffmpegPath) return finish(null);
+    // 没有 ffprobe 时退回 ffmpeg -i 解析 stderr 里的 Duration
+    execFile(ffmpegPath, ['-hide_banner', '-i', file], { timeout: 15000, windowsHide: true }, (_err, _stdout, stderr) => {
+      const m = String(stderr || '').match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      if (!m) return finish(null);
+      finish(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]));
+    });
+  });
+}
+
+function normalizeRoom(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const providerId = String(raw.providerId || '');
+  const channelId = String(raw.channelId ?? '').trim();
+  if (!isSupportedProvider(providerId) || !channelId) return null;
+  const picked = pickRoomFields(raw);
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID();
+  const extra = picked.extra && typeof picked.extra === 'object' ? { ...picked.extra } : {};
+  if (!extra.createTimestamp) extra.createTimestamp = typeof raw.createTimestamp === 'number' ? raw.createTimestamp : Date.now();
+  return {
+    ...picked,
+    id,
+    providerId,
+    channelId,
+    remarks: typeof raw.remarks === 'string' ? raw.remarks : '',
+    disableAutoCheck: !!raw.disableAutoCheck,
+    extra
+  };
+}
+
+/**
+ * @param {object} opts
+ * @param {string} opts.appConfigPath App config.json 路径（只读）
+ * @param {string} opts.dataDir 录播数据目录（rooms.json / state.json / history.jsonl）
+ * @param {string} opts.ffmpegPath ffmpeg 可执行文件
+ * @param {string} [opts.ffprobePath] 可选 ffprobe
+ * @param {(level:string,msg:string)=>void} [opts.log]
+ */
+export async function createEngine(opts) {
+  const { appConfigPath, dataDir, ffmpegPath, ffprobePath, log = () => {} } = opts;
+  const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
+  ensureDir(dataDir);
+  patchFfmpegDownloaderStop();
+  if (ffmpegPath) setFFMPEGPath(ffmpegPath);
+
+  const startedAt = Date.now();
+  const history = createHistoryStore(dataDir);
+  const interrupted = history.markInterruptedOnStartup();
+  if (interrupted) log('info', `启动恢复：${interrupted} 条未收尾录制记录已标记为 interrupted`);
+  const roomsStore = createRoomsStore(dataDir);
+  const stateWriter = createStateWriter(dataDir);
+
+  // 首次启动/历史遗留：规范化 rooms.json，丢弃无效（缺平台/房间号）与已下线平台记录
+  let roomsChanged = false;
+  const normalizedRooms = [];
+  for (const raw of roomsStore.list()) {
+    const room = normalizeRoom(raw);
+    if (!room) {
+      roomsChanged = true;
+      log('warn', `忽略无效直播间配置：${JSON.stringify({ providerId: raw?.providerId, channelId: raw?.channelId })}`);
+      continue;
+    }
+    if (room.id !== raw.id || !raw.providerId) roomsChanged = true;
+    normalizedRooms.push(room);
+  }
+  if (roomsChanged) {
+    // 通过整表回写保持 rooms.json 与内存一致
+    const all = roomsStore.list();
+    for (const old of [...all]) {
+      const kept = normalizedRooms.find((r) => r.id === old.id);
+      if (kept) roomsStore.update(old.id, kept);
+      else roomsStore.remove(old.id);
+    }
+    for (const room of normalizedRooms) {
+      if (!roomsStore.get(room.id)) roomsStore.add(room);
+    }
+  }
+
+  let appConfig = readAppConfig(appConfigPath);
+  let cfg = resolveRecorderConfigFromApp(appConfig);
+  const stateMsg = new Map();
+
+  const buildManagerOptions = (recorderCfg) => {
+    const providerCheckConfig = {};
+    for (const p of PROVIDERS) {
+      const pconf = recorderCfg[CONFIG_KEY_BY_PROVIDER[p.id]] || {};
+      providerCheckConfig[p.id] = {
+        autoCheckInterval: (pconf.checkInterval ?? recorderCfg.checkInterval) * 1000,
+        maxThreadCount: pconf.maxThreadCount ?? recorderCfg.maxThreadCount,
+        waitTime: pconf.waitTime ?? recorderCfg.waitTime
+      };
+    }
+    return {
+      providers: PROVIDERS,
+      autoRemoveSystemReservedChars: true,
+      autoCheckInterval: recorderCfg.checkInterval * 1000,
+      savePathRule: path.join(recorderCfg.savePath, recorderCfg.nameRule),
+      biliBatchQuery: false,
+      recordRetryImmediately: recorderCfg.recordRetryImmediately,
+      maxThreadCount: recorderCfg.maxThreadCount,
+      waitTime: recorderCfg.waitTime,
+      providerCheckConfig
+    };
+  };
+
+  const manager = createRecorderManager(buildManagerOptions(cfg));
+
+  const clientRecorder = (r) => {
+    const li = r.liveInfo ? { ...r.liveInfo } : null;
+    let rh = null;
+    if (r.recordHandle) {
+      const h = r.recordHandle;
+      rh = {
+        id: h.id,
+        stream: h.stream,
+        source: h.source,
+        recorderType: h.recorderType,
+        url: h.url,
+        savePath: h.savePath,
+        progress: h.progress
+      };
+    }
+    const msg = stateMsg.get(r.id);
+    return {
+      id: r.id,
+      providerId: r.providerId,
+      channelId: r.channelId,
+      remarks: r.remarks,
+      disableAutoCheck: r.disableAutoCheck,
+      channelURL: typeof r.getChannelURL === 'function' ? r.getChannelURL() : '',
+      state: r.state,
+      liveInfo: li,
+      recordHandle: rh,
+      extra: r.extra || {},
+      usedSource: r.usedSource,
+      usedStream: r.usedStream,
+      tempStopIntervalCheck: !!r.tempStopIntervalCheck,
+      onlyAudio: !!r.onlyAudio,
+      stateMsg: msg?.msg || '',
+      stateMsgAt: msg?.at || null
+    };
+  };
+
+  function buildSnapshot() {
+    const rooms = {};
+    for (const r of manager.recorders) {
+      const c = clientRecorder(r);
+      rooms[r.id] = {
+        providerId: c.providerId,
+        channelId: c.channelId,
+        state: c.state,
+        stateMsg: c.stateMsg,
+        liveInfo: c.liveInfo,
+        recordHandle: c.recordHandle,
+        updatedAt: Date.now()
+      };
+    }
+    return {
+      version: 1,
+      updatedAt: Date.now(),
+      engine: { pid: process.pid, startedAt },
+      recordingCount: manager.recorders.filter((r) => r.recordHandle != null).length,
+      rooms
+    };
+  }
+  const scheduleState = (delay = 800) => stateWriter.schedule(buildSnapshot, delay);
+
+  function attachRecorder(recorder) {
+    if (!recorder || typeof recorder.on !== 'function') return;
+    recorder.on('stateChange', ({ state, msg }) => {
+      if (msg) stateMsg.set(recorder.id, { msg: String(msg), at: Date.now() });
+      else if (state === 'idle') stateMsg.delete(recorder.id);
+      scheduleState(300);
+    });
+  }
+
+  // ---- manager 事件：历史记录 + 状态落盘 ----
+  manager.on('RecordStart', ({ recorder }) => {
+    const r = manager.getRecorder(recorder.id);
+    if (r) {
+      if (!r.extra || typeof r.extra !== 'object') r.extra = {};
+      r.extra.lastRecordTime = Date.now();
+    }
+    log('info', `开始录制 ${recorder.remarks || recorder.channelId} (${recorder.providerId}/${recorder.channelId})`);
+    scheduleState(300);
+  });
+
+  manager.on('RecordStop', ({ recorder, reason }) => {
+    log('info', `停止录制 ${recorder.remarks || recorder.channelId}${reason ? `：${reason}` : ''}`);
+    scheduleState(300);
+  });
+
+  manager.on('videoFileCreated', ({ recorder, filename, rawFilename }) => {
+    const liveInfo = recorder?.liveInfo || {};
+    try {
+      history.addWithStreamer({
+        live_start_time: liveInfo.liveStartTime ? new Date(liveInfo.liveStartTime).getTime() : null,
+        live_id: liveInfo.liveId ?? null,
+        record_start_time: Date.now(),
+        room_id: recorder.channelId,
+        title: liveInfo.title || '',
+        video_file: filename,
+        name: liveInfo.owner || recorder.remarks || '',
+        platform: recorder.providerId
+      });
+    } catch (e) {
+      log('error', `写入录制历史失败：${e?.message || e}`);
+    }
+    log('info', `创建录制文件：${filename}${rawFilename && rawFilename !== filename ? `（源 ${rawFilename}）` : ''}`);
+    scheduleState(300);
+  });
+
+  manager.on('videoFileCompleted', async ({ recorder, filename }) => {
+    const liveInfo = recorder?.liveInfo || {};
+    const endTime = Date.now();
+    let duration = null;
+    try {
+      duration = await probeDuration(filename, { ffprobePath, ffmpegPath });
+    } catch { /* ignore */ }
+    try {
+      history.upadteLive(
+        { video_file: filename, live_id: liveInfo.liveId ?? null },
+        { record_end_time: endTime, video_duration: duration, status: 'completed' }
+      );
+    } catch (e) {
+      log('error', `更新录制历史失败：${e?.message || e}`);
+    }
+    log('info', `录制文件完成：${filename}${duration ? `（${duration}s）` : ''}`);
+    scheduleState(300);
+  });
+
+  manager.on('RecorderProgress', () => scheduleState(2500));
+
+  manager.on('RecorderDebugLog', ({ recorder, text }) => {
+    if (!text) return;
+    log('debug', `[${recorder?.remarks || recorder?.channelId || 'recorder'}] ${text}`);
+  });
+
+  manager.on('error', (err) => {
+    log('error', `manager error ${err?.source || ''}: ${err?.err?.message || err?.message || String(err?.err || err)}`);
+  });
+
+  function hydrateLastRecordTimes() {
+    const map = history.lastRecordTimes();
+    for (const r of manager.recorders) {
+      const t = map.get(`${r.providerId}|${r.channelId}`);
+      if (t) {
+        if (!r.extra || typeof r.extra !== 'object') r.extra = {};
+        r.extra.lastRecordTime = t;
+      }
+    }
+  }
+
+  // 启动时按 rooms.json 建立录制器（不触发录制；自动监控由检查循环负责）
+  for (const room of roomsStore.list()) {
+    const resolved = resolveRoomConfig(cfg, room);
+    if (!resolved) continue;
+    try {
+      const recorder = manager.addRecorder(resolved);
+      attachRecorder(recorder);
+    } catch (e) {
+      log('error', `加载直播间失败 ${room.remarks || room.channelId}：${e?.message || e}`);
+    }
+  }
+  hydrateLastRecordTimes();
+  if (cfg.autoRecord) manager.startCheckLoop();
+
+  // ---- 引擎对外操作 ----
+  function requireRecorder(id) {
+    const r = manager.getRecorder(id);
+    if (!r) throw new Error('未找到录制器');
+    return r;
+  }
+
+  async function addRecorder(args) {
+    const picked = pickRoomFields(args);
+    const providerId = String(picked.providerId || '');
+    const channelId = String(picked.channelId || '').trim();
+    if (!isSupportedProvider(providerId)) throw new Error(`不支持的平台：${providerId || '空'}`);
+    if (!channelId) throw new Error('直播间号不能为空');
+    if (manager.recorders.some((r) => r.providerId === providerId && String(r.channelId) === channelId)) {
+      throw new Error('不可重复添加');
+    }
+    const room = normalizeRoom({
+      ...picked,
+      id: crypto.randomUUID(),
+      providerId,
+      channelId,
+      remarks: picked.remarks || '',
+      extra: { ...(picked.extra || {}), createTimestamp: Date.now() }
+    });
+    roomsStore.add(room);
+    const resolved = resolveRoomConfig(cfg, room);
+    const recorder = manager.addRecorder(resolved);
+    attachRecorder(recorder);
+    if (!resolved.disableAutoCheck) {
+      try {
+        await manager.startRecord(recorder.id, { ignoreDataLimit: true });
+      } catch (e) {
+        log('warn', `添加后立即检查失败：${e?.message || e}`);
+      }
+    }
+    scheduleState(200);
+    return clientRecorder(manager.getRecorder(room.id) || recorder);
+  }
+
+  async function updateRecorder(args) {
+    const id = args?.id;
+    if (!id) throw new Error('缺少直播间 id');
+    const existing = roomsStore.get(id);
+    if (!existing) throw new Error('配置不存在');
+    const patch = pickRoomFields(args, { allowIdentity: false });
+    const updated = roomsStore.update(id, patch);
+    const resolved = resolveRoomConfig(cfg, updated);
+    const recorder = manager.getRecorder(id);
+    if (recorder && resolved) {
+      Object.assign(recorder, omitRuntime(clonePlain(resolved)));
+    }
+    scheduleState(300);
+    return recorder ? clientRecorder(recorder) : clientRecorder({ ...resolved, id, state: 'idle', getChannelURL: () => '' });
+  }
+
+  async function removeRecorder(id, removeHistory = false) {
+    const recorder = manager.getRecorder(id);
+    if (!recorder) return null;
+    try {
+      if (recorder.recordHandle) await recorder.recordHandle.stop('remove recorder');
+    } catch (e) {
+      log('warn', `停止录制失败：${e?.message || e}`);
+    }
+    manager.removeRecorder(recorder);
+    roomsStore.remove(id);
+    stateMsg.delete(id);
+    if (removeHistory) {
+      try {
+        history.removeRecords(recorder.channelId, recorder.providerId);
+      } catch (e) {
+        log('error', `删除录制历史失败：${e?.message || e}`);
+      }
+    }
+    scheduleState(200);
+    return null;
+  }
+
+  async function startRecord(id) {
+    requireRecorder(id);
+    await manager.startRecord(id);
+    scheduleState(200);
+  }
+
+  async function stopRecord(id) {
+    requireRecorder(id);
+    await manager.stopRecord(id);
+    scheduleState(200);
+  }
+
+  /** ffmpeg 不支持 cut 指令：停止当前文件后立刻重新检查开播并起新文件，实现“切割分段” */
+  async function cutRecord(id) {
+    const recorder = requireRecorder(id);
+    if (!recorder.recordHandle) return;
+    await manager.stopRecord(id);
+    await manager.startRecord(id, { ignoreDataLimit: true });
+    scheduleState(200);
+  }
+
+  async function resolveChannel(url) {
+    const input = String(url || '').trim();
+    if (!input) return null;
+    for (const provider of PROVIDERS) {
+      const info = await provider.resolveChannelInfoFromURL(input);
+      if (!info) continue;
+      return {
+        providerId: provider.id,
+        channelId: String(info.id),
+        owner: info.owner || '',
+        uid: info.uid,
+        avatar: info.avatar || '',
+        title: info.title || ''
+      };
+    }
+    return null;
+  }
+
+  async function getStreamUrl(id) {
+    const recorder = requireRecorder(id);
+    let url = null;
+    if (recorder.recordHandle && recorder.providerId === 'DouYin') url = recorder.recordHandle.url;
+    if (!url) {
+      let formatName;
+      let formatPriorities;
+      if (recorder.providerId === 'Bilibili') formatName = 'fmp4';
+      const stream = await recorder.getStream({ formatName, formatPriorities });
+      url = stream?.url;
+    }
+    if (!url) throw new Error('拿不到直播流地址（可能没在直播）');
+    return url;
+  }
+
+  function listRecorders(params = {}) {
+    let list = manager.recorders.map(clientRecorder);
+    if (params.platform) list = list.filter((r) => r.providerId === params.platform);
+    if (params.status) list = list.filter((r) => r.state === params.status);
+    if (params.name) list = list.filter((r) => String(r.remarks || '').includes(params.name) || String(r.channelId).includes(params.name));
+    if (params.autoCheck) list = list.filter((r) => (r.disableAutoCheck ? '2' : '1') === String(params.autoCheck));
+    const dir = params.sortDirection === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const rank = (r) => (r.state === 'recording' ? 0 : 1);
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
+      return String(a.remarks || a.channelId).localeCompare(String(b.remarks || b.channelId), 'zh-CN') * dir;
+    });
+    const page = Math.max(1, Number(params.page) || 1);
+    const pageSize = Math.min(1000, Math.max(1, Number(params.pageSize) || 10));
+    const start = (page - 1) * pageSize;
+    return {
+      data: list.slice(start, start + pageSize),
+      pagination: { total: list.length, page, pageSize }
+    };
+  }
+
+  function getRawRoom(id) {
+    const room = roomsStore.get(id);
+    if (!room) throw new Error('404');
+    return room;
+  }
+
+  async function reloadConfig() {
+    try {
+      const nextApp = readAppConfig(appConfigPath);
+      const nextCfg = resolveRecorderConfigFromApp(nextApp);
+      appConfig = nextApp;
+      cfg = nextCfg;
+      manager.autoCheckInterval = cfg.checkInterval * 1000;
+      manager.maxThreadCount = cfg.maxThreadCount;
+      manager.waitTime = cfg.waitTime;
+      manager.savePathRule = path.join(cfg.savePath, cfg.nameRule);
+      manager.recordRetryImmediately = cfg.recordRetryImmediately;
+      manager.providerCheckConfig = buildManagerOptions(cfg).providerCheckConfig;
+      for (const recorder of manager.recorders) {
+        const raw = roomsStore.get(recorder.id);
+        if (!raw) continue;
+        const resolved = resolveRoomConfig(cfg, raw);
+        if (resolved) Object.assign(recorder, omitRuntime(clonePlain(resolved)));
+      }
+      if (cfg.autoRecord && !manager.isCheckLoopRunning) manager.startCheckLoop();
+      if (!cfg.autoRecord && manager.isCheckLoopRunning) manager.stopCheckLoop();
+      log('info', `录制配置已热加载（自动录制=${cfg.autoRecord}，保存目录=${cfg.savePath}）`);
+      scheduleState(200);
+    } catch (e) {
+      log('error', `热加载录制配置失败：${e?.message || e}`);
+    }
+  }
+
+  let configWatcher = null;
+  let reloadTimer = null;
+  function watchAppConfig() {
+    if (!appConfigPath) return;
+    try {
+      fs.watchFile(appConfigPath, { interval: 1500 }, () => {
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          void reloadConfig();
+        }, 300);
+        if (typeof reloadTimer.unref === 'function') reloadTimer.unref();
+      });
+      configWatcher = () => fs.unwatchFile(appConfigPath);
+    } catch (e) {
+      log('warn', `监听 App 配置失败：${e?.message || e}`);
+    }
+  }
+  watchAppConfig();
+
+  async function shutdown() {
+    try { manager.stopCheckLoop(); } catch { /* ignore */ }
+    const active = manager.recorders.filter((r) => r.recordHandle);
+    await Promise.all(active.map(async (r) => {
+      try { await r.recordHandle.stop('engine shutdown'); } catch { /* ignore */ }
+    }));
+    stateWriter.flushNow(buildSnapshot);
+    stateWriter.close();
+    if (configWatcher) configWatcher();
+    if (reloadTimer) clearTimeout(reloadTimer);
+  }
+
+  return {
+    manager,
+    history,
+    roomsStore,
+    listRecorders,
+    getRawRoom,
+    addRecorder,
+    updateRecorder,
+    removeRecorder,
+    startRecord,
+    stopRecord,
+    cutRecord,
+    resolveChannel,
+    getStreamUrl,
+    reloadConfig,
+    shutdown,
+    ping() {
+      return {
+        ok: true,
+        engine: 'video-merger-recorder',
+        rooms: manager.recorders.length,
+        recording: manager.recorders.filter((r) => r.recordHandle != null).length,
+        uptimeMs: Date.now() - startedAt
+      };
+    },
+    getSnapshot: buildSnapshot,
+    flushState() { stateWriter.flushNow(buildSnapshot); },
+    getRecorder(id) {
+      const r = manager.getRecorder(id);
+      return r ? clientRecorder(r) : null;
+    }
+  };
+}

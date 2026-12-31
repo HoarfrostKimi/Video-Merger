@@ -97,17 +97,52 @@ function thumbDir() {
   return ensureDir(path.join(cfg.get().cacheDir, 'thumbs'));
 }
 
+// 没有 ffprobe（内置只带了 ffmpeg）时解析 ffmpeg -i 的 stderr，返回同一结构
+async function probeWithFfmpeg(target, key, { isUrl = false } = {}) {
+  return new Promise((resolve) => {
+    const args = ['-hide_banner'];
+    if (isUrl) args.push('-rw_timeout', '8000000');
+    args.push('-i', target);
+    execFile(cfg.ffmpegPath(), args, { timeout: isUrl ? 15000 : 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (_err, _stdout, stderr) => {
+      const text = String(stderr || '');
+      if (!/Input #0/.test(text)) {
+        const r = { ok: false, hasVideo: false, vcodec: null, acodec: null, duration: null };
+        if (!isUrl) probeCache.set(key, r);
+        return resolve(r);
+      }
+      const dm = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      const duration = dm ? Number(dm[1]) * 3600 + Number(dm[2]) * 60 + Number(dm[3]) : null;
+      const vm = text.match(/Stream #0:\d+[^\n]*: Video:\s*([a-zA-Z0-9_]+)[^\n]*?(\d{2,5})x(\d{2,5})/);
+      const am = text.match(/Stream #0:\d+[^\n]*: Audio:\s*([a-zA-Z0-9_]+)/);
+      const r = {
+        ok: true,
+        hasVideo: !!vm,
+        vcodec: vm ? vm[1] : null,
+        acodec: am ? am[1] : null,
+        width: vm ? Number(vm[2]) : null,
+        height: vm ? Number(vm[3]) : null,
+        duration: Number.isFinite(duration) ? duration : null
+      };
+      probeCache.set(key, r);
+      resolve(r);
+    });
+  });
+}
+
 // ---------------- 探测 ----------------
 async function probe(target, { isUrl = false } = {}) {
   // URL key 用完整哈希，避免前缀相同但后面不同的流地址互相串缓存
   const key = isUrl ? `url:${sha1(target)}` : `file:${target}:${await statSig(target)}`;
   const cached = probeCache.get(key);
   if (cached) return cached;
+  const bin = cfg.ffprobePath();
+  const hasFfprobe = !!bin && (bin === 'ffprobe' || fs.existsSync(bin));
+  if (!hasFfprobe) return probeWithFfmpeg(target, key, { isUrl });
   return new Promise((resolve) => {
     const args = ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height:format=duration', '-of', 'json'];
     if (isUrl) args.unshift('-rw_timeout', '8000');
     args.push(target);
-    execFile(cfg.ffprobePath(), args, { timeout: isUrl ? 15000 : 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+    execFile(bin, args, { timeout: isUrl ? 15000 : 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       if (err) {
         const r = { ok: false, hasVideo: false, vcodec: null, acodec: null, duration: null };
         // URL 探测失败可能是瞬时断流，不长期缓存失败结果；文件 key 自带 size/mtime，可安全缓存

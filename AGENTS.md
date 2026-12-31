@@ -14,7 +14,7 @@
 
 1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
-3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、ESLint、双 strict tsc、全量 Vitest、内置录播回归、生产构建 9 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、ESLint、双 strict tsc、全量 Vitest、内置录播控制台与录制引擎回归、生产构建 10 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
    - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
@@ -67,7 +67,7 @@
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
 把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎），以及内置「录播」页（直播录制控制、监控室、录像回放、快捷添加直播间）。
 
-录播页是 App 内的原生 React 工作区（`src/renderer/src/components/RecordingConsoleView.tsx` + `src/renderer/src/components/recording/*`：房间管理 / 录像回放 / 录播设置），「监控室」是独立原生窗口（`src/renderer/src/components/MonitorWallWindow.tsx`，2/3/4 网格 + 每房间跨度）；主进程托管的 `recording-console/` 子进程只提供 `/api` 与 `/media`（只监听 `127.0.0.1` 随机端口），**不再有 `public/` 前端、iframe 或 `?embed=1`**。真实录制引擎仍是外部 biliLive-tools（本机 18010）：视频合并 App 退出不结束它，已开始的录制继续。
+录播页是 App 内的原生 React 工作区（`src/renderer/src/components/RecordingConsoleView.tsx` + `src/renderer/src/components/recording/*`：房间管理 / 录像回放 / 录播设置），「监控室」是独立原生窗口（`src/renderer/src/components/MonitorWallWindow.tsx`，2/3/4 网格 + 每房间跨度）；主进程托管的 `recording-console/` 子进程只提供 `/api` 与 `/media`（只监听 `127.0.0.1` 随机端口），**不再有 `public/` 前端、iframe 或 `?embed=1`**。真实录制引擎是内置的无头录制服务 `recorder-engine/`（独立常驻 Node 进程，只读 `config.json` 的 `recorder` 块，房间/状态/历史在 `userData/recorder/`）：视频合并 App 退出不结束它，已开始的录制继续；不再需要另开 biliLive-tools。
 
 配套一个 Chrome MV3 扩展 `bilibili-extension/`（用户在浏览器里以「加载已解压扩展」方式加载该目录，**扩展目录刻意不打进安装包**）。
 
@@ -118,8 +118,13 @@ bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 tests/                           # Vitest 测试（直接测真实模块与实例行为）
 recording-console/               # 内置录播监控服务（零 npm 依赖，由主进程用独立 Node 子进程托管，只提供 /api 与 /media）
 ├── server.js                    # 录播 HTTP 服务：房间控制、录像库、HLS/转封装（前端已迁到 App 内原生 React，无 public/）
-├── src/                         # blt.js(18010 客户端)、library.js(扫描归并)、media.js(转封装/HLS)、config.js、roomMeta.js 等
+├── src/                         # blt.js(内置录制引擎客户端，兼容 biliLive-tools 子集 API)、library.js(扫描归并)、media.js(转封装/HLS)、config.js、roomMeta.js 等
 └── test/                        # node:test 回归测试（npm run test:recording）
+recorder-engine/                 # 内置无头录制引擎（@bililive-tools 录制器 + liveManager，无 Electron/无界面；仅自用打包）
+├── src/                         # config/resolve/engine/server/history/store/index（esbuild 打包源码）
+├── vendor/BilibiliRecorder/     # 从 GitHub 4.3.0 fork 拷入的 B 站录制器源码（已裁剪弹幕、更新 UA）
+├── build/recorder-engine.cjs    # 打包产物（提交入库；npm run build:engine 重建）
+└── test/                        # node:test 回归测试（npm run test:engine）
 scripts/check-extension-dist.mjs # 校验扩展 dist/content.js 与源码一致（接在 npm test 里）
 electron-builder.yml             # 唯一的 electron-builder 配置（NSIS 打包；旧的 .pack.yml 已删除）
 build.bat / build.sh             # 一键打包脚本（动态读 package.json version；build.bat 为 UTF-8 BOM）
@@ -134,7 +139,7 @@ npm run dev            # 开发模式（electron-vite，HMR）
 npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
 npm run check:docs     # 纯本地文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针 + 路径有效性，不碰 git 远端）
 npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
-npm run check:all      # AI 一站式 9 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
+npm run check:all      # AI 一站式 10 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
 npm run lint           # ESLint 静态检查（src + tests；含 @typescript-eslint 推荐规则、禁显式 any、react-hooks 规则）
 npm run lint:fix       # ESLint 自动修复可修项
 npm run format         # Prettier 格式化指定文件：npm run format -- <文件...>（未全仓强制，避免无关大 diff）
@@ -145,6 +150,8 @@ npm run ai:context     # 给外部任意 AI 生成自包含交接包（默认核
 npm run mcp:server     # 启动本项目的 MCP 维护服务器（stdio，供 AI 客户端接入只读探针/定向测试等工具）
 npm run test:unit      # 只跑 Vitest（vitest run）
 npm run test:recording # 只跑内置录播控制台 node:test 回归测试
+npm run test:engine    # 只跑内置录制引擎 node:test 回归测试（合成测试流，不访问外网）
+npm run build:engine   # 重建内置录制引擎单文件产物 recorder-engine/build/*.cjs
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
 npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
@@ -206,12 +213,12 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
   - **标签页卫生**：Chrome 非正常退出后重启会恢复上一轮空白「点击上传」上传首页；这些页在正文渲染出来后属于干净 idle 首页应关闭，只留正在投稿的页面。清理空闲页只能关“正文含点击上传/拖拽且无上传/等待痕迹”的页。
   - **安装版与源码同步**：改完 `biliUploader` 后要 `npm run check:all` 并本地提交；安装版需在**上传全部落地后**再 `npm run update:local`（会关闭运行中的 App/浏览器，上传中途装会取消自动提交）。
 - **录播监控模块（`recording-console/`，改这块先看 `src/main/recordingService.ts` 与 `recording-console/README.md`）**：
-  - 录制引擎仍是外部 biliLive-tools；主进程只托管控制台子进程，退出时只停子进程，绝不结束 biliLive-tools。
-  - 子进程只监听 `127.0.0.1` 随机端口；运行配置、房间头像缓存、MP4/HLS/封面缓存全部写 `userData/recording-console/`，不写安装目录，不携带原独立目录的 `cache/logs/config`。
+  - 录制引擎是内置无头服务 `recorder-engine/`（`@bililive-tools/manager` + 抖音/虎牙 npm 包（B 站录制器从源码拷入，斗鱼暂不支持）；FFmpeg 用 App 自带 `@ffmpeg-installer`；只保留录制核心，不含弹幕/上传/通知/界面）。主进程 `ensureRecorderEngine()` 负责发现/拉起独立常驻 daemon（写 `userData/recorder/daemon.json`，含随机 token 与 `entryMtimeMs`；引擎包更新时优雅重启），关闭 App 只停控制台，引擎继续录制；`recording-console` 的 `blt.js` 作为本地 HTTP 客户端访问引擎（兼容 biliLive-tools 子集接口），不再依赖 18010 外部程序。
+  - 配置分两处：全局录制设置写 `config.json` 的 `recorder` 块（`src/shared/recorderConfig.ts` 校验，主进程唯一写者，引擎轮询热加载；首次启动 `src/main/recorderMigration.ts` 从旧 `%APPDATA%/biliLive-tools/appConfig.json` 一次性导入并备份原文件）；房间与运行数据在 `userData/recorder/`：`rooms.json`、`state.json`、`history.jsonl`、`daemon.json`、`logs/`。`media.js` 在没有 ffprobe 时回退 `ffmpeg -i` 解析探测。
   - 录播前端是 App 内原生 React 组件（`RecordingConsoleView.tsx` + `components/recording/*`，监控室为独立窗口 `MonitorWallWindow.tsx`），**不要退回 iframe / `?embed=1` / `recording-console/public/`**；渲染层只通过受控 IPC `recording:api` 代理调用 `/api/`，媒体流由 `<video>`/hls.js/mpegts.js 直连回环 `/media/`；合并反代固定关闭，不要恢复 8080/8081 固定端口抢占。
-  - 直播流（监控室单格 / 页内直播预览）**默认直连 biliLive-tools 返回的原始直播地址**：`POST /api/rooms/:id/stream` 只返回 `{ url, protocol }`，FLV 用 mpegts.js（`src/renderer/src/components/recording/livePlayer.ts`，低延迟配置 + 延迟追帧）直接播放，`.m3u8` 用 hls.js；直连播不出来才兜底 `POST /api/rooms/:id/live`（服务端 ffmpeg 转 HLS，延迟高）。不要改回「所有直播都走 ffmpeg 转 HLS」；跟录/点播仍走服务端 HLS/MP4 转封装。
+  - 直播流（监控室单格 / 页内直播预览）**默认直连内置录制引擎返回的原始直播地址**：`POST /api/rooms/:id/stream` 只返回 `{ url, protocol }`，FLV 用 mpegts.js（`src/renderer/src/components/recording/livePlayer.ts`，低延迟配置 + 延迟追帧）直接播放，`.m3u8` 用 hls.js；直连播不出来才兜底 `POST /api/rooms/:id/live`（服务端 ffmpeg 转 HLS，延迟高）。不要改回「所有直播都走 ffmpeg 转 HLS」；跟录/点播仍走服务端 HLS/MP4 转封装。
   - 监控室顶部弹幕是**真实抖音直播间弹幕**（整合 biliLive-tools 的 DouYinDanma 方案）：主进程 `src/main/douyinDanmaku.ts` 取 `live.douyin.com` 游客 Cookie，用 `src/main/douyinWebmssdk.txt`（从 biliLive-tools 原样导出的 webmssdk 脚本，经 `?raw` 内联）生成签名后连接 `webcast/im/push/v2/`，按 PushFrame/Response/ChatMessage 最小 protobuf 解码并回发 ACK/心跳；`src/main/ipc/liveDanmakuIpc.ts` 通过 `live-danmaku:sync` / `live-danmaku:message` 与渲染层 `window.api.syncLiveDanmaku/onLiveDanmaku` 同步订阅，目标携带 `liveId`（`recording-console/server.js` 从 biliLive-tools `liveInfo.liveId` 透出，缺失时主进程从直播间页面解析）。渲染层 `MonitorDanmakuStrip.tsx` 只订阅正在直播的抖音房间，隐藏弹幕即退订断连，不要改回本地假弹幕或让渲染层直连外部接口。
-  - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**` 白名单 + asarUnpack，`verify:pack` 必须继续校验服务入口 `server.js` 与 `src/` 核心模块存在。
+  - `recordingService.ts` 的 READY 行解析、回环 URL 校验、随机端口和原子配置写入属于安全边界；打包用 `recording-console/**`、`recorder-engine/build/**` 白名单 + asarUnpack（排除测试用 `engine-api.cjs`），`verify:pack` 必须继续校验 `server.js`、`src/` 核心模块与 `recorder-engine/build/recorder-engine.cjs` 存在。
 - **数据安全**：
   - 自动清理默认关闭（`cfg.autoCleanEnabled === true` 才跑），清理走回收站；合并覆盖输出用原子 rename + 备份回滚，绝不先 `unlink` 原文件。
   - `config.json` 损坏时备份 `.bak` 并拒绝写入，绝不拿 `{}` 覆盖用户配置。
@@ -221,7 +228,7 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
 ## 6. 配置迁移与合并后动作行为矩阵
 
 ### 配置版本迁移（`src/shared/configMigrations.ts`）
-- `config.json` 含 `configVersion`（当前 `CURRENT_CONFIG_VERSION = 1`）。`loadConfig()` 读到低版本时执行 `migrateConfigData()` 迁移并原子回写（自动同步 `lastConfigMtime` 防 watcher 自触发）。
+- `config.json` 含 `configVersion`（当前 `CURRENT_CONFIG_VERSION = 1`）。录播全局设置位于 `config.json` 的 `recorder` 块（可选块，不参与版本号迁移；字段模型见 `src/shared/recorderConfig.ts`；`savePath` 为空时沿用第一个输入目录）。`loadConfig()` 读到低版本时执行 `migrateConfigData()` 迁移并原子回写（自动同步 `lastConfigMtime` 防 watcher 自触发）。
 - 以后做删字段/改含义类结构变更时：**递增 `CURRENT_CONFIG_VERSION` 并在 `migrateConfigData` 里加对应 `fromVersion < N` 分支**。不要删用户显式设置的开关；遇到高于当前版本的 `configVersion` 原样保留不降级。
 
 ### 合并后动作决策（`src/shared/postMergePlan.ts` → `computePostMergePlan`）

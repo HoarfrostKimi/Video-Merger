@@ -1,0 +1,223 @@
+'use strict';
+// 录制引擎核心回归：用本地 HTTP 测试流 + 假 provider 走完“开始录制 → 分段文件 → 停止 → 历史落盘”，不访问外网。
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { execFileSync } = require('node:child_process');
+
+const { createEngine, createDownloader, genRecordUUID, managerUtils } = require('../build/engine-api.cjs');
+
+const ffmpeg = require('@ffmpeg-installer/ffmpeg').path;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(fn, timeoutMs = 15000, stepMs = 100) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await Promise.resolve().then(fn).catch(() => null);
+    if (v) return v;
+    if (Date.now() - t0 > timeoutMs) throw new Error('waitFor timeout');
+    await sleep(stepMs);
+  }
+}
+
+function makeFakeProvider(streamUrl) {
+  function createRecorder(opts) {
+    const listeners = new Map();
+    const recorder = {
+      id: opts.id || genRecordUUID(),
+      providerId: 'DouYin',
+      channelId: String(opts.channelId),
+      remarks: opts.remarks || '',
+      disableAutoCheck: !!opts.disableAutoCheck,
+      extra: opts.extra || {},
+      quality: opts.quality,
+      qualityRetry: opts.qualityRetry ?? 0,
+      segment: opts.segment ?? 90,
+      videoFormat: opts.videoFormat || 'auto',
+      recorderType: 'ffmpeg',
+      state: 'idle',
+      cache: null,
+      appendTimeline: null,
+      recordHandle: null,
+      liveInfo: null,
+      on(evt, fn) {
+        if (!listeners.has(evt)) listeners.set(evt, []);
+        listeners.get(evt).push(fn);
+      },
+      emit(evt, payload) {
+        for (const fn of listeners.get(evt) || []) fn(payload);
+      },
+      getChannelURL() {
+        return `https://live.douyin.com/${this.channelId}`;
+      },
+      async getLiveInfo() {
+        return { living: true, owner: '假主播', title: '假标题', liveId: 'fake-live-1' };
+      },
+      async getStream() {
+        return { name: '原画', source: '自动', url: streamUrl };
+      },
+      checkLiveStatusAndRecord: managerUtils.singleton(async function ({ getSavePath }) {
+        if (this.recordHandle) return this.recordHandle;
+        this.liveInfo = {
+          living: true, owner: '假主播', title: '假标题', liveId: 'fake-live-1',
+          avatar: '', cover: '', liveStartTime: new Date(), recordStartTime: new Date()
+        };
+        this.emit('stateChange', { state: 'recording' });
+        let ended = false;
+        const onEnd = (reason) => {
+          if (ended) return;
+          ended = true;
+          this.recordHandle?.stop(String(reason));
+        };
+        const downloader = createDownloader('ffmpeg', {
+          url: streamUrl,
+          outputOptions: [],
+          inputOptions: ['-rw_timeout', '10000000'],
+          segment: 1,
+          getSavePath: (opts2) => getSavePath({
+            owner: '假主播', title: opts2.title ?? '假标题', startTime: opts2.startTime,
+            extraMs: opts2.extraMs, liveStartTime: this.liveInfo.liveStartTime, recordStartTime: this.liveInfo.recordStartTime
+          }),
+          formatName: 'flv',
+          disableDanma: true,
+          videoFormat: 'ts',
+          debugLevel: 'none',
+          headers: {}
+        }, onEnd, async () => ({ title: '假标题', cover: '' }));
+        downloader.on('videoFileCreated', (d) => this.emit('videoFileCreated', d));
+        downloader.on('videoFileCompleted', (d) => this.emit('videoFileCompleted', d));
+        downloader.on('DebugLog', (d) => this.emit('DebugLog', d));
+        downloader.on('progress', (p) => {
+          if (this.recordHandle) this.recordHandle.progress = p;
+          this.emit('progress', p);
+        });
+        downloader.run();
+        const stop = managerUtils.singleton(async (reason) => {
+          if (!this.recordHandle) return;
+          this.emit('stateChange', { state: 'stopping-record' });
+          try { await downloader.stop(); } catch { /* ignore */ }
+          this.emit('RecordStop', { recordHandle: this.recordHandle, reason });
+          this.recordHandle = null;
+          this.liveInfo = null;
+          this.emit('stateChange', { state: 'idle' });
+        });
+        this.recordHandle = {
+          id: genRecordUUID(), stream: '原画', source: '自动', recorderType: 'ffmpeg', url: streamUrl,
+          savePath: downloader.videoFilePath, progress: null, stop, cut: () => {}
+        };
+        this.emit('RecordStart', this.recordHandle);
+        return this.recordHandle;
+      }),
+      toJSON() {
+        return {
+          providerId: this.providerId, id: this.id, channelId: this.channelId, remarks: this.remarks,
+          disableAutoCheck: this.disableAutoCheck, extra: this.extra, liveInfo: this.liveInfo
+        };
+      }
+    };
+    return recorder;
+  }
+  return {
+    id: 'DouYin',
+    name: '抖音',
+    siteURL: 'https://live.douyin.com/',
+    matchURL(u) { return /douyin\.com/.test(u); },
+    async resolveChannelInfoFromURL() { return { id: 'fake', title: '假标题', owner: '假主播', uid: 'u1', avatar: '' }; },
+    createRecorder,
+    fromJSON: (json) => createRecorder(json),
+    setFFMPEGOutputArgs() {}
+  };
+}
+
+test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落盘', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-engine-test-'));
+  const dataDir = path.join(tmp, 'data');
+  const recordsDir = path.join(tmp, 'records');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const appConfigPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(appConfigPath, JSON.stringify({
+    inputFolders: [recordsDir],
+    recorder: { autoRecord: false, checkInterval: 20, maxThreadCount: 2, waitTime: 50, segment: 90, qualityRetry: 0, recordRetryImmediately: false }
+  }, null, 2));
+
+  // 生成 12 秒测试流，用本地 HTTP 慢慢吐给 ffmpeg
+  const streamFile = path.join(tmp, 'stream.ts');
+  execFileSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'testsrc=duration=12:size=160x120:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10', '-c:a', 'aac', '-f', 'mpegts', streamFile], { stdio: 'ignore' });
+  const streamBuf = fs.readFileSync(streamFile);
+  const streamServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': String(streamBuf.length) });
+    let off = 0;
+    const step = Math.max(1024, Math.floor(streamBuf.length / 60));
+    const timer = setInterval(() => {
+      if (off >= streamBuf.length) {
+        clearInterval(timer);
+        res.end();
+        return;
+      }
+      res.write(streamBuf.subarray(off, Math.min(streamBuf.length, off + step)));
+      off += step;
+    }, 50);
+    req.on('close', () => clearInterval(timer));
+  });
+  await new Promise((resolve) => streamServer.listen(0, '127.0.0.1', resolve));
+  const streamUrl = `http://127.0.0.1:${streamServer.address().port}/stream.ts`;
+
+  const engine = await createEngine({
+    appConfigPath, dataDir, ffmpegPath: ffmpeg,
+    providers: [makeFakeProvider(streamUrl)],
+    log: () => {}
+  });
+  try {
+    const added = await engine.addRecorder({ providerId: 'DouYin', channelId: 'fake', remarks: '假房间', disableAutoCheck: true });
+    assert.ok(added.id);
+    const id = added.id;
+
+    // 手动开始录制
+    await engine.startRecord(id);
+    const rec = await waitFor(() => {
+      const r = engine.getRecorder(id);
+      return r && r.recordHandle && r.state === 'recording' ? r : null;
+    }, 10000);
+    assert.ok(rec.recordHandle.savePath.includes(recordsDir));
+    const created = await waitFor(() => {
+      const h = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', pageSize: 10 });
+      return h.data.length ? h.data[0] : null;
+    }, 10000);
+
+    await sleep(900);
+    await engine.stopRecord(id);
+    const completed = await waitFor(() => {
+      const h = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', pageSize: 10 });
+      const r = h.data.find((x) => x.video_file === created.video_file);
+      return r && r.status === 'completed' ? r : null;
+    }, 15000);
+    assert.ok(fs.existsSync(completed.video_file), '录制文件应存在');
+    assert.ok(fs.statSync(completed.video_file).size > 0, '录制文件应非空');
+    assert.ok(completed.record_end_time >= completed.record_start_time);
+    assert.equal(completed.live_id, 'fake-live-1');
+    assert.equal(completed.room_id, 'fake');
+
+    // 状态快照落盘
+    engine.flushState();
+    const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
+    assert.equal(state.rooms[id].state, 'idle');
+
+    // 房间修改与删除
+    const updated = await engine.updateRecorder({ id, remarks: '改名', quality: 'hd' });
+    assert.equal(updated.remarks, '改名');
+    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, 'rooms.json'), 'utf8'));
+    assert.equal(raw.rooms[0].remarks, '改名');
+    await engine.removeRecorder(id, true);
+    assert.equal(engine.listRecorders({ pageSize: 100 }).pagination.total, 0);
+    const h2 = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', pageSize: 10 });
+    assert.equal(h2.data.length, 0);
+  } finally {
+    await engine.shutdown();
+    await new Promise((resolve) => streamServer.close(resolve));
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

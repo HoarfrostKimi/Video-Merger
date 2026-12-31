@@ -4,6 +4,7 @@
 
 import { PASSWORD_MASK } from './authUtils'
 import { CONFIG_LIMITS } from '../shared/configRules'
+import { sanitizeRecorderConfig } from '../shared/recorderConfig'
 
 export interface SanitizeOptions {
   /** true = 来自手机端 HTTP：仅放行 HTTP_ALLOWED_KEYS 中的键 */
@@ -94,6 +95,12 @@ export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}):
           .map((v) => v.trim())
           .filter(Boolean)
           .slice(0, 16)
+      }
+      continue
+    }
+    if (key === 'recorder') {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        out.recorder = sanitizeRecorderConfig(value)
       }
       continue
     }

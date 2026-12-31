@@ -1,0 +1,148 @@
+// config.js - 录播引擎配置：默认值、读取 App config.json 的 recorder 块、规范化与平台差异处理
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_NAME_RULE = '{platform}/{owner}/{year}-{month}-{date} {hour}-{min}-{sec}-{ms} {title}';
+
+export const DEFAULT_RECORDER_CONFIG = {
+  savePath: '',
+  nameRule: DEFAULT_NAME_RULE,
+  autoRecord: true,
+  quality: 'highest',
+  checkInterval: 20,
+  maxThreadCount: 6,
+  waitTime: 500,
+  segment: 90,
+  qualityRetry: 2,
+  videoFormat: 'auto',
+  recorderType: 'ffmpeg',
+  recordRetryImmediately: true,
+  debugLevel: 'none',
+  bilibili: {
+    quality: 20000,
+    formatName: 'auto',
+    codecName: 'auto',
+    uid: '',
+    cookie: '',
+    useM3U8Proxy: false,
+    segmentOnTitleChange: false,
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  douyin: {
+    quality: 'origin',
+    formatName: 'auto',
+    cookie: '',
+    doubleScreen: true,
+    api: 'auto',
+    cookieMode: 'all',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+  huya: {
+    quality: 0,
+    formatName: 'auto',
+    source: 'auto',
+    api: 'auto',
+    checkInterval: null,
+    maxThreadCount: null,
+    waitTime: null
+  },
+};
+
+export const SUPPORTED_PLATFORM_KEYS = ['bilibili', 'douyin', 'huya'];
+
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const numOr = (v, d, min, max) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return d;
+  return Math.min(max, Math.max(min, n));
+};
+const strOr = (v, d) => (typeof v === 'string' ? v : d);
+
+function normalizePlatform(raw, defaults) {
+  const src = isObj(raw) ? raw : {};
+  const out = { ...defaults };
+  for (const key of Object.keys(defaults)) {
+    if (key === 'checkInterval' || key === 'maxThreadCount' || key === 'waitTime') {
+      const v = src[key];
+      out[key] = v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+    } else if (key === 'doubleScreen' || key === 'useM3U8Proxy' || key === 'segmentOnTitleChange') {
+      if (typeof src[key] === 'boolean') out[key] = src[key];
+    } else if (key === 'quality') {
+      if (typeof defaults[key] === 'number') {
+        if (src[key] !== undefined && src[key] !== null && Number.isFinite(Number(src[key]))) out[key] = Number(src[key]);
+      } else if (typeof src[key] === 'string' && src[key]) {
+        out[key] = src[key];
+      } else if (typeof src[key] === 'number' && Number.isFinite(src[key])) {
+        out[key] = String(src[key]);
+      }
+    } else if (typeof src[key] === 'string') {
+      out[key] = src[key];
+    }
+  }
+  return out;
+}
+
+/** 规范化 App config.json 中的 recorder 块（只保留录制核心字段，未知字段丢弃）。 */
+export function normalizeRecorderConfig(raw) {
+  const src = isObj(raw) ? raw : {};
+  return {
+    savePath: strOr(src.savePath, '').trim(),
+    nameRule: strOr(src.nameRule, DEFAULT_NAME_RULE).trim() || DEFAULT_NAME_RULE,
+    autoRecord: src.autoRecord !== false,
+    quality: strOr(src.quality, 'highest') || 'highest',
+    checkInterval: numOr(src.checkInterval, 20, 5, 3600),
+    maxThreadCount: Math.round(numOr(src.maxThreadCount, 6, 1, 32)),
+    waitTime: Math.round(numOr(src.waitTime, 500, 0, 60000)),
+    segment: Math.round(numOr(src.segment, 90, 0, 1440)),
+    qualityRetry: Math.round(numOr(src.qualityRetry, 2, -1, 20)),
+    videoFormat: ['auto', 'flv', 'ts', 'm4v', 'm4s', 'mp4', 'mkv'].includes(src.videoFormat) ? src.videoFormat : 'auto',
+    // 仅支持 ffmpeg 引擎：旧配置里的 bililive/mesio 统一落到 ffmpeg，避免引用不存在的二进制
+    recorderType: 'ffmpeg',
+    recordRetryImmediately: src.recordRetryImmediately !== false,
+    debugLevel: ['none', 'basic', 'verbose'].includes(src.debugLevel) ? src.debugLevel : 'none',
+    bilibili: normalizePlatform(src.bilibili, DEFAULT_RECORDER_CONFIG.bilibili),
+    douyin: normalizePlatform(src.douyin, DEFAULT_RECORDER_CONFIG.douyin),
+    huya: normalizePlatform(src.huya, DEFAULT_RECORDER_CONFIG.huya)
+  };
+}
+
+/** 读取 App config.json（只读，不写回；主进程是唯一写者）。 */
+export function readAppConfig(appConfigPath) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(appConfigPath, 'utf8'));
+    return isObj(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 从 App 配置解析出生效的录制配置。
+ * savePath 为空时沿用 App 的第一个输入目录（与“录制目录沿用工作台输入目录”约定一致）。
+ */
+export function resolveRecorderConfigFromApp(appConfig) {
+  const rawRecorder = isObj(appConfig?.recorder) ? appConfig.recorder : {};
+  const recorder = normalizeRecorderConfig(rawRecorder);
+  let savePath = recorder.savePath;
+  if (!savePath) {
+    const folders = Array.isArray(appConfig?.inputFolders)
+      ? appConfig.inputFolders.filter((p) => typeof p === 'string' && p.trim())
+      : [];
+    if (folders.length) savePath = folders[0].trim();
+    else if (typeof appConfig?.inputFolder === 'string' && appConfig.inputFolder.trim()) savePath = appConfig.inputFolder.trim();
+  }
+  if (!savePath) savePath = path.join(process.cwd(), 'records');
+  recorder.savePath = savePath;
+  // 平台级检查配置：null 回落到全局
+  for (const p of SUPPORTED_PLATFORM_KEYS) {
+    const cf = recorder[p];
+    if (cf.checkInterval == null) cf.checkInterval = recorder.checkInterval;
+    if (cf.maxThreadCount == null) cf.maxThreadCount = recorder.maxThreadCount;
+    if (cf.waitTime == null) cf.waitTime = recorder.waitTime;
+  }
+  return recorder;
+}

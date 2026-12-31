@@ -15,7 +15,7 @@ import trayIconPath from '../../resources/tray.png?asset'
 import trayIconPath125 from '../../resources/tray@1.25x.png?asset'
 import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
 import trayIconPath2 from '../../resources/tray@2x.png?asset'
-import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, type MergeVideoOutcome } from './ffmpeg'
+import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, FFMPEG_PATH, type MergeVideoOutcome } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
 import { getErrorMessage } from '../shared/errorMessage'
 import {
@@ -47,10 +47,12 @@ import { isAllowedHttpUrl } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
 import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
-import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher } from './config'
+import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher, getConfigPath } from './config'
+import { migrateLegacyRecorderOnStartup } from './recorderMigration'
+import { sanitizeRecorderConfig } from '../shared/recorderConfig'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
-import { installMainLogger, installConsoleBridge, flushAppLogs } from './appLogger'
+import { installMainLogger, installConsoleBridge, flushAppLogs, appendAppLog } from './appLogger'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
 import { registerFileServerIpc } from './ipc/fileServerIpc'
 import { registerLiveDanmakuIpc, disposeLiveDanmaku } from './ipc/liveDanmakuIpc'
@@ -1446,12 +1448,21 @@ ipcMain.handle('bili:getStatus', () => {
   }
 })
 
-function getRecordingRuntimePaths(): { appPath: string; resourcesPath: string; packaged: boolean; userDataDir: string } {
+function getRecordingRuntimePaths(): {
+  appPath: string
+  resourcesPath: string
+  packaged: boolean
+  userDataDir: string
+  appConfigPath: string
+  ffmpegPath: string
+} {
   return {
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
     packaged: app.isPackaged,
     userDataDir: app.getPath('userData'),
+    appConfigPath: getConfigPath(),
+    ffmpegPath: FFMPEG_PATH,
   }
 }
 
@@ -1610,8 +1621,23 @@ app.whenReady().then(() => {
 
   // 启动手机控制服务器
   const config = loadConfig()
-  // 托管内置录播控制台（独立进程；biliLive-tools 录制引擎不由这里启停）
-  void startRecordingConsole(getRecordingRuntimePaths(), config).catch((e) => {
+  // 首次启动把旧 biliLive-tools 的录播设置/房间列表一次性导入本 App 配置（仅自用迁移，原文件保留备份）
+  try {
+    const migration = migrateLegacyRecorderOnStartup({
+      userDataDir: app.getPath('userData'),
+      hasRecorderConfig: !!config.recorder,
+      saveRecorder: (recorder) => saveConfig({ recorder: sanitizeRecorderConfig(recorder) }),
+    })
+    if (migration.migrated) {
+      appendAppLog('info', 'recorder-engine', `已从旧 biliLive-tools 导入录制配置与 ${migration.roomCount} 个直播间`)
+    } else if (migration.reason && !['app-config-has-recorder', 'already-imported', 'no-legacy-config'].includes(migration.reason)) {
+      appendAppLog('warn', 'recorder-engine', `旧 biliLive-tools 录播配置未导入：${migration.reason}`)
+    }
+  } catch (e) {
+    console.error('[App] 旧录播配置迁移失败:', e)
+  }
+  // 托管内置录播控制台与无头录制引擎（引擎独立常驻后台，关闭 App 录制继续）
+  void startRecordingConsole(getRecordingRuntimePaths(), loadConfig()).catch((e) => {
     console.error('[App] 录播监控启动失败:', e)
   })
   // 根据配置设置原生主题（窗口标题栏颜色跟随深色模式）

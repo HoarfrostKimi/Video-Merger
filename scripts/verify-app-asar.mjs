@@ -44,6 +44,7 @@ function main() {
     'recording-console/server.js',
     'recording-console/src/config.js',
     'recording-console/src/media.js',
+    'recorder-engine/build/recorder-engine.cjs',
     'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe',
   ]
   const missingUnpacked = unpackedRequired.filter((rel) => !existsSync(join(unpackedRoot, rel)))

@@ -20,6 +20,7 @@ export function buildCheckSteps({ pack = false } = {}) {
     { name: 'strict 类型检查 (tsconfig.web)', command: node, args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.web.json'] },
     { name: 'Vitest 全量单元与集成测试', command: node, args: ['scripts/run-vitest.mjs', 'run'] },
     { name: '内置录播控制台回归测试', command: node, args: ['--test', 'recording-console/test/*.test.js'] },
+    { name: '内置录制引擎回归测试', command: node, args: ['--test', 'recorder-engine/test/*.test.cjs'] },
     { name: 'electron-vite 生产构建', command: node, args: ['node_modules/electron-vite/bin/electron-vite.js', 'build'] },
   ]
   if (pack) {

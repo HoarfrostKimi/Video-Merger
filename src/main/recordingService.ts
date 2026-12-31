@@ -1,7 +1,8 @@
-// recordingService.ts - 托管内置录播控制台子进程（独立 Node 进程，只监听回环随机端口）
-// 录播引擎 biliLive-tools 不归本服务管理：关闭视频合并 App 只停控制台与临时推流，录制继续。
-import { fork, type ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+// recordingService.ts - 托管内置录播控制台子进程与无头录制引擎（都只监听回环随机端口）
+// 录制引擎（recorder-engine）是独立常驻 Node 进程：关闭视频合并 App 只停控制台与临时推流，录制在后台继续。
+import { fork, spawn, type ChildProcess } from 'child_process'
+import { randomBytes } from 'crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { AppConfig } from './config'
 import { getInputFolders } from '../shared/inputFolders'
@@ -22,13 +23,20 @@ export interface RecordingRuntimePaths {
   resourcesPath: string
   packaged: boolean
   userDataDir: string
+  /** App config.json 路径（录制引擎只读其中的 recorder 块并热加载） */
+  appConfigPath?: string
+  /** 内置 FFmpeg 可执行文件（录制引擎与预览转封装共用） */
+  ffmpegPath?: string
+  ffprobePath?: string
 }
 
 export interface RecordingRuntimeConfig {
   port: number
   host: string
   auth: { token: string }
-  blt: { base: string; timeoutMs?: number; appConfigPath?: string }
+  blt: { base: string; timeoutMs?: number; appConfigPath?: string; token?: string }
+  ffmpegPath?: string
+  ffprobePath?: string
   recordRoots: string[]
   mergedDir: string
   merger: { base: string; configPaths?: string[] }
@@ -55,6 +63,131 @@ export function getRecordingConsoleDataDir(userDataDir: string): string {
   return join(userDataDir, 'recording-console')
 }
 
+/** 录制引擎数据目录：rooms.json / state.json / history.jsonl / daemon.json / logs */
+export function getRecorderDataDir(userDataDir: string): string {
+  return join(userDataDir, 'recorder')
+}
+
+/** 开发态取项目目录，安装版取 asarUnpack 后的真实磁盘文件（子进程无法从 app.asar 内运行）。 */
+export function resolveRecorderEngineEntry(paths: Pick<RecordingRuntimePaths, 'appPath' | 'resourcesPath' | 'packaged'>): string {
+  if (paths.packaged) {
+    return join(paths.resourcesPath, 'app.asar.unpacked', 'recorder-engine', 'build', 'recorder-engine.cjs')
+  }
+  return join(paths.appPath, 'recorder-engine', 'build', 'recorder-engine.cjs')
+}
+
+interface RecorderDaemonInfo {
+  port: number
+  token: string
+  pid?: number
+  entryMtimeMs?: number
+}
+
+function readRecorderDaemon(dataDir: string): RecorderDaemonInfo | null {
+  try {
+    const p = join(dataDir, 'daemon.json')
+    if (!existsSync(p)) return null
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as Record<string, unknown>
+    const port = Number(raw.port)
+    if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null
+    return {
+      port,
+      token: typeof raw.token === 'string' ? raw.token : '',
+      pid: typeof raw.pid === 'number' ? raw.pid : undefined,
+      entryMtimeMs: typeof raw.entryMtimeMs === 'number' ? raw.entryMtimeMs : undefined
+    }
+  } catch {
+    return null
+  }
+}
+
+const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function shutdownRecorderDaemon(info: RecorderDaemonInfo): Promise<void> {
+  const base = `http://127.0.0.1:${info.port}`
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 2500)
+  try {
+    await fetch(`${base}/shutdown`, { method: 'POST', headers: { Authorization: info.token }, signal: ctrl.signal })
+  } catch {
+    /* 引擎可能已退出 */
+  } finally {
+    clearTimeout(timer)
+  }
+  const deadline = Date.now() + 6000
+  while (Date.now() < deadline) {
+    if (!(await probeBiliLiveTools(base, 400))) return
+    await sleepMs(150)
+  }
+}
+
+let engineStarting: Promise<{ base: string; token: string }> | null = null
+
+/**
+ * 确保无头录制引擎在后台运行：优先复用已存活的 daemon；引擎包更新/离线时拉起新进程。
+ * 录制引擎独立于 App 生命周期（detached），关闭 App 不会结束它，已开始的录制继续。
+ */
+export async function ensureRecorderEngine(paths: RecordingRuntimePaths): Promise<{ base: string; token: string }> {
+  if (engineStarting) return engineStarting
+  engineStarting = (async () => {
+    const entry = resolveRecorderEngineEntry(paths)
+    if (!existsSync(entry)) throw new Error(`找不到录制引擎入口：${entry}`)
+    const dataDir = getRecorderDataDir(paths.userDataDir)
+    mkdirSync(dataDir, { recursive: true })
+    const localMtime = Math.round(statSync(entry).mtimeMs)
+
+    const existing = readRecorderDaemon(dataDir)
+    if (existing) {
+      const base = `http://127.0.0.1:${existing.port}`
+      const online = await probeBiliLiveTools(base, 800)
+      if (online && existing.entryMtimeMs === localMtime) {
+        return { base, token: existing.token }
+      }
+      if (online) {
+        // 引擎包已更新：优雅停掉旧进程（正在录的文件会正常收尾），再启动新版本
+        appendAppLog('info', 'recorder-engine', '检测到录制引擎更新，正在重启后台引擎')
+        await shutdownRecorderDaemon(existing)
+      }
+    }
+
+    const token = randomBytes(16).toString('hex')
+    const args = [entry, '--data-dir', dataDir, '--ffmpeg', paths.ffmpegPath || 'ffmpeg', '--port', '0', '--token', token]
+    if (paths.appConfigPath) args.push('--app-config', paths.appConfigPath)
+    if (paths.ffprobePath) args.push('--ffprobe', paths.ffprobePath)
+    let proc: ChildProcess
+    try {
+      proc = spawn(process.execPath, args, {
+        cwd: dirname(entry),
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+    } catch (e) {
+      throw new Error(`启动录制引擎失败：${(e as Error).message}`)
+    }
+    proc.on('error', (err) => {
+      console.error('[recorder-engine] 启动失败:', err.message)
+    })
+    proc.unref()
+
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline) {
+      const daemon = readRecorderDaemon(dataDir)
+      if (daemon && daemon.token === token) {
+        const base = `http://127.0.0.1:${daemon.port}`
+        if (await probeBiliLiveTools(base, 500)) {
+          appendAppLog('info', 'recorder-engine', `录制引擎已就绪：${base}`)
+          return { base, token }
+        }
+      }
+      await sleepMs(150)
+    }
+    throw new Error('录制引擎启动超时（请检查 userData/recorder/logs 下的引擎日志）')
+  })().finally(() => { engineStarting = null })
+  return engineStarting
+}
+
 /**
  * 合并已有录播配置与合并 App 当前目录配置。
  * 目录只认合并 App 的输入/输出目录，避免两边各配一遍；端口固定为回环随机端口，不抢独立 8080。
@@ -62,7 +195,9 @@ export function getRecordingConsoleDataDir(userDataDir: string): string {
 export function buildRecordingRuntimeConfig(
   existing: unknown,
   appConfig: AppConfig,
-  userDataDir: string
+  userDataDir: string,
+  engine?: { base: string; token: string } | null,
+  extra?: { ffmpegPath?: string; ffprobePath?: string }
 ): RecordingRuntimeConfig {
   const prev = isRecord(existing) ? existing : {}
   const prevBlt = isRecord(prev.blt) ? prev.blt : {}
@@ -82,9 +217,12 @@ export function buildRecordingRuntimeConfig(
     auth: { token: '' },
     blt: {
       ...prevBlt,
-      base: typeof prevBlt.base === 'string' && prevBlt.base ? prevBlt.base : 'http://127.0.0.1:18010',
+      base: engine?.base || (typeof prevBlt.base === 'string' && prevBlt.base ? prevBlt.base : 'http://127.0.0.1:18010'),
+      token: engine?.token ?? (typeof prevBlt.token === 'string' ? prevBlt.token : ''),
       timeoutMs: typeof prevBlt.timeoutMs === 'number' ? prevBlt.timeoutMs : 20000,
     },
+    ffmpegPath: extra?.ffmpegPath || (typeof prev.ffmpegPath === 'string' ? prev.ffmpegPath : undefined),
+    ffprobePath: extra?.ffprobePath || (typeof prev.ffprobePath === 'string' ? prev.ffprobePath : undefined),
     recordRoots,
     mergedDir,
     // 合并页已由视频合并 App 原生提供：内嵌模式不再启动 8081 反代，也不去探测手机面板。
@@ -143,10 +281,10 @@ function setError(message: string): void {
   status = { state: 'error', url: '', port: 0, bltOnline: false, message }
 }
 
-export async function probeBiliLiveTools(base: string): Promise<boolean> {
+export async function probeBiliLiveTools(base: string, timeoutMs = 1200): Promise<boolean> {
   try {
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 1200)
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
       const res = await fetch(base, { signal: ctrl.signal })
       await res.arrayBuffer().catch(() => {})
@@ -163,7 +301,7 @@ function statusSnapshot(bltOnline: boolean): RecordingConsoleStatus {
   return { ...status, bltOnline }
 }
 
-function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Promise<RecordingConsoleStatus> {
+async function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Promise<RecordingConsoleStatus> {
   if (child && child.exitCode === null && status.state === 'ready') {
     return Promise.resolve(status)
   }
@@ -178,6 +316,18 @@ function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Prom
     return Promise.resolve(status)
   }
 
+  // 生产/开发主进程会传入 ffmpegPath：此时确保无头录制引擎在后台运行；单测不传则维持旧行为
+  let engine: { base: string; token: string } | null = null
+  if (paths.ffmpegPath) {
+    try {
+      engine = await ensureRecorderEngine(paths)
+    } catch (e) {
+      const message = `录制引擎启动失败：${(e as Error).message}`
+      console.error('[App] ' + message)
+      appendAppLog('error', 'recorder-engine', message)
+    }
+  }
+
   const dataDir = getRecordingConsoleDataDir(paths.userDataDir)
   const configPath = join(dataDir, 'config.json')
   let existing: unknown = null
@@ -186,7 +336,10 @@ function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig): Prom
   } catch {
     existing = null // 损坏的旧运行配置不阻塞启动，下面按当前 App 配置重建
   }
-  const runtimeConfig = buildRecordingRuntimeConfig(existing, appConfig, paths.userDataDir)
+  const runtimeConfig = buildRecordingRuntimeConfig(existing, appConfig, paths.userDataDir, engine, {
+    ffmpegPath: paths.ffmpegPath,
+    ffprobePath: paths.ffprobePath,
+  })
   currentConfig = runtimeConfig
   try {
     writeRuntimeConfig(configPath, runtimeConfig)
@@ -331,7 +484,7 @@ export function stopRecordingConsole(): Promise<void> {
   })
 }
 
-/** 查询状态时顺带探测 18010：引擎掉线不影响控制台加载，但要给用户明确提示。 */
+/** 查询状态时顺带探测内置录制引擎：引擎掉线不影响控制台加载，但要给用户明确提示。 */
 export async function getRecordingConsoleStatus(): Promise<RecordingConsoleStatus> {
   const bltBase = currentConfig?.blt.base || 'http://127.0.0.1:18010'
   const bltOnline = await probeBiliLiveTools(bltBase)

@@ -12,6 +12,8 @@ files:
   - 'out/renderer/**'
   - 'resources/**'
   - 'recording-console/**'
+  - 'recorder-engine/build/**'
+  - '!recorder-engine/build/engine-api.cjs'
   - '!recording-console/test/**'
   - '!recording-console/public-p0test/**'
   - '!recording-console/README.md'
@@ -25,6 +27,7 @@ files:
 asarUnpack:
   - resources/**
   - recording-console/**
+  - recorder-engine/build/**
   - node_modules/@ffmpeg-installer/**
 win:
   executableName: video-merger

@@ -198,7 +198,7 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
         {!bltOnline && (
           <div className="vm-rec-blt-warning" role="status">
             <ExclamationCircleOutlined />
-            <span>录制引擎 biliLive-tools 未连接，已开始的录制不会受本窗口影响。</span>
+            <span>后台录制引擎未连接，当前无法查看或控制录制；可点击重启录播服务。</span>
             <button type="button" onClick={() => { void onCheckStatus() }}>
               {statusMessage ? '重新检测' : '重新检测'}
             </button>

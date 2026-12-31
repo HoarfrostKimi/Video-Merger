@@ -90,10 +90,10 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
           <div className="vm-rec-kv-list">
             <div><span>服务地址</span><code>127.0.0.1:{config?.port || port}</code></div>
             <div><span>并行推流上限</span><code>{config?.hlsLimit ?? '—'} 路</code></div>
-            <div><span>录制引擎</span><code>biliLive-tools（独立运行）</code></div>
+            <div><span>录制引擎</span><code>内置无头引擎（后台常驻）</code></div>
           </div>
           <div className="vm-rec-settings-note">
-            关闭视频合并 App 只会停掉本服务与临时预览流，不会结束 biliLive-tools，已经开始的录制会继续。
+            关闭视频合并 App 只会停掉本页服务与临时预览流，后台录制引擎会继续运行，已经开始的录制不会中断。
           </div>
         </section>
 

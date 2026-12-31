@@ -120,12 +120,17 @@ function bltAppConfig(force = false) {
 }
 
 function passKey() {
+  // 内置录制引擎的访问 token 由主进程写在运行时配置里；没有时回落到旧 biliLive-tools 配置（兼容旧测试/旧运行配置）
+  const rt = get();
+  const tok = rt && rt.blt && typeof rt.blt.token === 'string' ? rt.blt.token : '';
+  if (tok) return tok;
   const k = bltAppConfig().passKey;
   return typeof k === 'string' ? k : '';
 }
 
 function ffmpegPath() {
   const c = get();
+  if (typeof c.ffmpegPath === 'string' && c.ffmpegPath && fs.existsSync(c.ffmpegPath)) return c.ffmpegPath;
   const fromApp = bltAppConfig().ffmpegPath;
   if (fromApp && fs.existsSync(fromApp)) return fromApp;
   const guess = path.join(path.dirname(c.blt.appConfigPath), '..', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin', 'ffmpeg.exe');
@@ -134,6 +139,8 @@ function ffmpegPath() {
 }
 
 function ffprobePath() {
+  const c = get();
+  if (typeof c.ffprobePath === 'string' && c.ffprobePath && fs.existsSync(c.ffprobePath)) return c.ffprobePath;
   const fromApp = bltAppConfig().ffprobePath;
   if (fromApp && fs.existsSync(fromApp)) return fromApp;
   const guess = path.join(path.dirname(get().blt.appConfigPath), '..', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin', 'ffprobe.exe');

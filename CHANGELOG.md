@@ -16,6 +16,7 @@
 - 新增主进程统一运行日志（userData/logs/app-YYYY-MM-DD.log）：镜像主进程 console 与录播子进程输出，写入前脱敏，按天+5MB 轮转并保留 7 天；新增 npm run logs:app 查看日志尾部
 - 监控室和页内直播预览改为直连 biliLive-tools 原始直播链接（FLV 用 mpegts.js 低延迟播放），直连失败才兜底服务端 HLS 转封装
 - 监控室新增顶部独立飘弹幕（从右向左滚动、不遮挡监控画面、支持显示/隐藏），弹幕整合 biliLive-tools 的抖音直播弹幕方案（主进程取游客 Cookie + webmssdk 签名连接 `webcast/im/push/v2/`，PushFrame/Response/ChatMessage 解包并回发心跳与 ACK，隐藏弹幕即退订断开）；移除单格底部音量进度条及伸展占位，控件改为紧凑按钮组
+- 录播引擎改为内置无头常驻服务：整合 biliLive-tools 录制核心与配置迁移，去除外部软件与界面依赖
 
 ### 工程与维护
 

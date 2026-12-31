@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import { getErrorMessage } from '../shared/errorMessage'
 
 // 打包后路径在 app.asar 内，spawn 无法从 asar 虚拟文件系统启动 exe，需重定向到 unpacked 目录
-const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
+export const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
 ffmpeg.setFfmpegPath(FFMPEG_PATH)
 
 // 活跃的 ffmpeg 子进程（合并与转换共用，所有任务都登记，支持退出时统一清理）

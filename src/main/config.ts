@@ -8,6 +8,7 @@ import { statSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSyn
 import type { MergedSession } from './mergedFiles'
 import { hashPassword, isPasswordHash, PASSWORD_MASK } from './authUtils'
 import { migrateConfigData, CURRENT_CONFIG_VERSION } from '../shared/configMigrations'
+import { maskRecorderSecrets, type RecorderConfig } from '../shared/recorderConfig'
 
 export interface AppConfig {
   inputFolder?: string
@@ -52,6 +53,8 @@ export interface AppConfig {
   biliDebugPort?: number
   /** 内部记录：定时自动合并最近一次成功执行的本地日期（YYYY-MM-DD，防漏跑/重复跑） */
   autoMergeLastRunDate?: string
+  /** 录播引擎全局配置（内置无头录制引擎读取本块并热加载；房间/状态/历史在 userData/recorder/） */
+  recorder?: RecorderConfig
   /** 配置结构版本号（迁移用，见 src/shared/configMigrations.ts） */
   configVersion?: number
 }
@@ -136,6 +139,7 @@ export function saveConfig(config: AppConfig): boolean {
     const path = getConfigPath()
     const safeMerged: Record<string, unknown> = { ...merged }
     if (safeMerged.controlPassword) safeMerged.controlPassword = '***'
+    if (safeMerged.recorder) safeMerged.recorder = maskRecorderSecrets(safeMerged.recorder as RecorderConfig)
     console.log('[saveConfig] 写入:', JSON.stringify(safeMerged))
     // 原子写入：先写临时文件再重命名
     const tmpPath = path + '.tmp'
