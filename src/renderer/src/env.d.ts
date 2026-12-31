@@ -69,6 +69,8 @@ interface Window {
     syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string; liveId?: string }>) => Promise<void>
     onLiveDanmaku: (callback: (msg: LiveDanmakuMessage) => void) => () => void
     requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }) => Promise<RecordingApiResult>
+    /** 订阅录播状态变更推送（主进程监听控制台概览变化/写操作成功后触发）；返回取消订阅函数 */
+    onRecordingUpdated: (callback: (event: { type: string; at: number }) => void) => () => void
     exportDiagnostics: () => Promise<{ canceled: boolean; filePath?: string; screenshots?: number }>
     // 每日故障报告 / 首页健康通知
     getDiagnosticSummary: () => Promise<DiagnosticSummary>

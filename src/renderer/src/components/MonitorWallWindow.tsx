@@ -8,8 +8,9 @@ import {
   type RecordingRoom,
 } from './recording/recordingApi'
 
-/** 5 秒轮询房间列表；页面隐藏时跳过，避免后台空转 */
+/** 定时兜底轮询：有主进程推送时放宽到 15 秒，无推送时维持 5 秒；页面隐藏时跳过，避免后台空转 */
 const POLL_INTERVAL_MS = 5000
+const POLL_INTERVAL_PUSH_MS = 15000
 
 function MonitorWallWindow(): JSX.Element {
   const [status, setStatus] = useState<RecordingConsoleStatus | null>(null)
@@ -81,15 +82,34 @@ function MonitorWallWindow(): JSX.Element {
 
     void refreshStatus()
     void refreshRooms()
+    const pushAvailable = typeof window.api?.onRecordingUpdated === 'function'
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       void refreshStatus()
       void refreshRooms()
-    }, POLL_INTERVAL_MS)
+    }, pushAvailable ? POLL_INTERVAL_PUSH_MS : POLL_INTERVAL_MS)
+
+    // 主进程推送：250ms 防抖后同时刷新状态与房间列表；页面隐藏时跳过
+    let pushTimer: number | null = null
+    let offPush: (() => void) | null = null
+    if (pushAvailable) {
+      offPush = window.api.onRecordingUpdated(() => {
+        if (document.visibilityState === 'hidden') return
+        if (pushTimer != null) window.clearTimeout(pushTimer)
+        pushTimer = window.setTimeout(() => {
+          pushTimer = null
+          if (document.visibilityState === 'hidden') return
+          void refreshStatus()
+          void refreshRooms()
+        }, 250)
+      })
+    }
     return () => {
       mountedRef.current = false
       disposed = true
       window.clearInterval(timer)
+      if (pushTimer != null) window.clearTimeout(pushTimer)
+      if (typeof offPush === 'function') offPush()
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [refreshStatus, refreshRooms])

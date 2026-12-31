@@ -78,6 +78,11 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   },
   requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }): Promise<RecordingApiResult> =>
     invokeApi('recording:api', payload),
+  onRecordingUpdated: (callback: (event: { type: string; at: number }) => void) => {
+    const handler = (_e: unknown, event: { type: string; at: number }) => callback(event)
+    ipcRenderer.on('recording:updated', handler)
+    return () => ipcRenderer.removeListener('recording:updated', handler)
+  },
   exportDiagnostics: () => invokeApi('app:exportDiagnostics'),
 
   // 每日故障报告 / 首页健康通知

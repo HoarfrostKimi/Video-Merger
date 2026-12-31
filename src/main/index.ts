@@ -63,12 +63,14 @@ import {
   stopRecordingConsole,
   requestRecordingApi,
   notifyRecorderConfigChanged,
+  subscribeRecordingUpdates,
   type RecordingApiRequest,
 } from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import { createRecorderBackup } from './recorderBackup'
+import { showSystemNotification } from './notifier'
 import {
   startAutoMergeCompletedTimer,
   stopAutoMergeCompletedTimer,
@@ -859,6 +861,15 @@ ipcMain.handle('merge:cancelAll', () => {
   return { success: true, data: { cancelled } }
 })
 
+// 录播状态变更推送：广播到主窗口与监控室等所有窗口（渲染层据此即时刷新，减少轮询）
+subscribeRecordingUpdates((event) => {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.webContents.send('recording:updated', event)
+    } catch { /* 窗口已销毁 */ }
+  }
+})
+
 registerSystemInfoIpc({
   getMainWindow: () => mainWindow,
   getRuntimeStatus: () => ({ isMerging: getIsMerging(), activeMerges: getActiveMergeCount(), cdpUploadRunning, cdpStatusText })
@@ -1625,6 +1636,7 @@ process.on('unhandledRejection', (reason) => {
 
 // 后台维护定时器（备份/防睡眠），退出时清理
 let maintenanceTimers: NodeJS.Timeout[] = []
+let lastDiskWarnAt = 0
 function stopBackgroundMaintenance(): void {
   for (const t of maintenanceTimers) clearTimeout(t)
   maintenanceTimers = []
@@ -1742,7 +1754,13 @@ app.whenReady().then(() => {
     },
     mergeFiles: async (filePaths, outputPath) => mergeVideos(filePaths, outputPath, () => { /* 录完即合不对外上报进度 */ }, `rec-${Date.now()}`),
     getConfig: loadConfig,
-    recordMergedSession: recordMergedSessionFromPaths,
+    recordMergedSession: (filePaths) => {
+      recordMergedSessionFromPaths(filePaths)
+      try {
+        const s = parseSessionFromFilePaths(filePaths)
+        showSystemNotification('录制自动合并完成', s ? `${s.title}（${s.date}）` : '已合并为 MP4')
+      } catch { /* 通知失败不影响合并 */ }
+    },
     statePath: join(app.getPath('userData'), 'auto-merge-after-record.json')
   })
 
@@ -1766,8 +1784,18 @@ app.whenReady().then(() => {
       try {
         const res = await requestRecordingApi({ method: 'GET', path: '/api/overview' })
         if (res && res.ok) {
-          const data = res.data as { rooms?: { recording?: number } } | undefined
+          const data = res.data as { rooms?: { recording?: number }; disk?: { free?: number; total?: number } | null } | undefined
           recording = Number(data?.rooms?.recording) || 0
+          // 磁盘告警系统通知：剩余空间低于录播设置的最小余量阈值时最多每 30 分钟提醒一次
+          const diskFree = Number(data?.disk?.free)
+          if (Number.isFinite(diskFree) && diskFree > 0 && Date.now() - lastDiskWarnAt > 30 * 60 * 1000) {
+            const minGb = Number(loadConfig().recorder?.minFreeDiskGb ?? 5) || 0
+            const freeGb = diskFree / 1024 ** 3
+            if (minGb > 0 && freeGb < minGb) {
+              lastDiskWarnAt = Date.now()
+              showSystemNotification('录制磁盘空间不足', `剩余约 ${freeGb.toFixed(1)} GB（阈值 ${minGb} GB），请及时清理或调整保存目录`)
+            }
+          }
         }
       } catch {
         recording = 0

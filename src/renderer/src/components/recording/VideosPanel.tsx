@@ -112,13 +112,34 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   }, [ownerPreset])
 
   // 每隔几秒静默刷新第一页，录制中的场次时长/状态能自己更新；不打断当前播放。
+  // 主进程推送可用时定时轮询只做兜底（放宽到 20 秒），并订阅推送做 300ms 防抖即时刷新。
   useEffect(() => {
+    const pushAvailable = typeof window.api?.onRecordingUpdated === 'function'
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       if (loadInFlightRef.current > 0) return
       void load({ offset: 0, silent: true })
-    }, 8000)
-    return () => window.clearInterval(timer)
+    }, pushAvailable ? 20000 : 8000)
+
+    let pushTimer: number | null = null
+    let offPush: (() => void) | null = null
+    if (pushAvailable) {
+      offPush = window.api.onRecordingUpdated((event) => {
+        if (event.type !== 'data' && event.type !== 'overview' && event.type !== 'status') return
+        if (pushTimer != null) window.clearTimeout(pushTimer)
+        pushTimer = window.setTimeout(() => {
+          pushTimer = null
+          if (document.visibilityState === 'hidden') return
+          if (loadInFlightRef.current > 0) return
+          void load({ offset: 0, silent: true })
+        }, 300)
+      })
+    }
+    return () => {
+      window.clearInterval(timer)
+      if (pushTimer != null) window.clearTimeout(pushTimer)
+      if (typeof offPush === 'function') offPush()
+    }
   }, [load])
 
   const kindChips = useMemo<Array<[VideoKindFilter, string]>>(() => [

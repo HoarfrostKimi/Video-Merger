@@ -559,6 +559,7 @@ export async function runEngineHealthCheck(): Promise<void> {
   appendAppLog('warn', 'recorder-engine', `录制引擎连续探活失败，正在自动重启（第 ${supervisorRestarts} 次）`)
   try {
     await restartRecordingConsole(supervisorPaths, supervisorAppConfig)
+    emitRecordingUpdate('status')
   } catch (e) {
     appendAppLog('error', 'recorder-engine', `自动重启录制服务失败：${(e as Error).message}`)
   } finally {
@@ -586,6 +587,7 @@ function ensureEngineSupervisor(paths: RecordingRuntimePaths, appConfig: AppConf
 export async function startRecordingConsole(paths: RecordingRuntimePaths, appConfig: AppConfig): Promise<RecordingConsoleStatus> {
   invalidateRecordingApiCache()
   ensureEngineSupervisor(paths, appConfig)
+  startOverviewWatch()
   if (starting) return starting
   starting = startInternal(paths, appConfig).finally(() => { starting = null })
   return starting
@@ -600,6 +602,7 @@ export async function restartRecordingConsole(paths: RecordingRuntimePaths, appC
 export function stopRecordingConsole(): Promise<void> {
   invalidateRecordingApiCache()
   stopEngineSupervisor()
+  stopOverviewWatch()
   const proc = child
   if (!proc || proc.exitCode !== null) {
     child = null
@@ -755,6 +758,71 @@ async function fetchRecordingApi(url: string, method: RecordingApiMethod, body: 
   }
 }
 
+// ---- 录播状态变更推送：主进程监听控制台概览变化/写操作成功后通知渲染层，前端无需高频轮询 ----
+export interface RecordingUpdateEvent {
+  type: 'data' | 'overview' | 'status'
+  at: number
+}
+
+type RecordingUpdateListener = (event: RecordingUpdateEvent) => void
+const recordingUpdateListeners = new Set<RecordingUpdateListener>()
+let overviewWatchTimer: NodeJS.Timeout | null = null
+let lastOverviewSignature = ''
+
+export function subscribeRecordingUpdates(listener: RecordingUpdateListener): () => void {
+  recordingUpdateListeners.add(listener)
+  return () => {
+    recordingUpdateListeners.delete(listener)
+  }
+}
+
+function emitRecordingUpdate(type: RecordingUpdateEvent['type']): void {
+  if (recordingUpdateListeners.size === 0) return
+  const event: RecordingUpdateEvent = { type, at: Date.now() }
+  for (const fn of recordingUpdateListeners) {
+    try {
+      fn(event)
+    } catch {
+      /* 单个订阅者异常不影响其它窗口 */
+    }
+  }
+}
+
+async function pollOverviewChange(): Promise<void> {
+  if (status.state !== 'ready' || !status.url || status.port <= 0 || recordingUpdateListeners.size === 0) return
+  const url = buildRecordingApiUrl(status.url, '/api/overview')
+  if (!url || !isTrustedRecordingUrl(url, status.port)) return
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 2500)
+  try {
+    const res = await fetch(url, { signal: ctrl.signal })
+    if (!res.ok) return
+    const data = (await res.json()) as { rooms?: unknown; engineError?: unknown } | null
+    const signature = JSON.stringify({ rooms: data?.rooms ?? null, error: data?.engineError ?? null })
+    if (lastOverviewSignature && signature !== lastOverviewSignature) emitRecordingUpdate('overview')
+    lastOverviewSignature = signature
+  } catch {
+    /* 控制台短暂不可达由监督器处理 */
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function startOverviewWatch(): void {
+  if (overviewWatchTimer) return
+  lastOverviewSignature = ''
+  overviewWatchTimer = setInterval(() => { void pollOverviewChange() }, 3000)
+  if (typeof overviewWatchTimer.unref === 'function') overviewWatchTimer.unref()
+}
+
+function stopOverviewWatch(): void {
+  if (overviewWatchTimer) {
+    clearInterval(overviewWatchTimer)
+    overviewWatchTimer = null
+  }
+  lastOverviewSignature = ''
+}
+
 /** 主进程替渲染层转发到回环录播服务；媒体流不走这里，直接由 <video>/hls.js 拉回环地址。 */
 export async function requestRecordingApi(req: RecordingApiRequest): Promise<RecordingApiResult> {
   if (status.state !== 'ready' || !status.url || status.port <= 0) {
@@ -813,7 +881,10 @@ export async function requestRecordingApi(req: RecordingApiRequest): Promise<Rec
     if (isGet) recordingApiCacheStats.misses += 1
     const result = await fetchRecordingApi(url, method, body)
     // 写操作成功或强制刷新成功后整体失效，避免旧缓存覆盖新状态
-    if (result.ok && (!isGet || forceRefresh)) invalidateRecordingApiCache()
+    if (result.ok && (!isGet || forceRefresh)) {
+      invalidateRecordingApiCache()
+      emitRecordingUpdate('data')
+    }
     return result
   }
 

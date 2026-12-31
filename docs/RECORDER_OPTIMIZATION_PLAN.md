@@ -458,3 +458,10 @@
 - **防睡眠**：录制中通过 `powerSaveBlocker.prevent-app-suspension` 阻止系统睡眠。
 - **修复**：诊断报告白名单把 `historyEpoch` 按字符串处理，不再丢失 epoch。
 - 验证：`test:engine` 5 项、`test:recording` 108 项、新增/相关 Vitest（autoMergeCompleted 16、recorderBackup 12、recorderMetrics/诊断 等）通过、双 tsc、ESLint、`check:docs` 通过（未运行全量 `check:all`/未打包）。
+
+### 2027-01-01 第 9 批（事件推送 + 系统通知）
+
+- 主进程新增 `subscribeRecordingUpdates` 与 `recording:updated` IPC 广播（写操作/force 刷新/overview 3s 签名对比/引擎重启）；preload 暴露 `onRecordingUpdated`；录播页/监控室/录像回放订阅后即时刷新，推送可用时兜底轮询放宽为 15s/20s。
+- 新增 `src/main/notifier.ts`：自动合并完成、磁盘低于阈值（30 分钟去重）弹系统通知。
+- 测试：新增 `tests/notifier.test.ts`、`tests/recordingPush.test.tsx`，`tests/recordingService.test.ts` 增加推送订阅断言。
+- 验证：相关 Vitest（notifier/recordingService/push/panels/settings 等）与双端 tsc/ESLint 通过（未运行全量 `check:all`/未打包）。

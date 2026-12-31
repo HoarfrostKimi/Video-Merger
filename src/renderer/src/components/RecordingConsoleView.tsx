@@ -82,15 +82,43 @@ function RecordingWorkspace({ baseUrl, port, engineOnline, statusMessage, onChec
   useEffect(() => {
     mountedRef.current = true
     void loadData(false, false).finally(() => setLoading(false))
+    const pushAvailable = typeof window.api?.onRecordingUpdated === 'function'
+    // 有主进程推送时，定时轮询只做兜底，放宽间隔减少无效请求；没有推送则维持 5 秒轮询
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       if (tabRef.current === 'settings') return
       if (loadInFlightRef.current > 0) return
       void loadData(false, true)
-    }, 5000)
+    }, pushAvailable ? 15000 : 5000)
+
+    // 推送刷新：250ms 防抖合并短时间内的多次通知；隐藏或设置页跳过，上一次请求未回时稍后再试
+    let pushTimer: number | null = null
+    const scheduleLoad = (delay: number): void => {
+      if (pushTimer != null) window.clearTimeout(pushTimer)
+      pushTimer = window.setTimeout(() => {
+        pushTimer = null
+        if (!mountedRef.current) return
+        if (document.visibilityState === 'hidden') return
+        if (tabRef.current === 'settings') return
+        if (loadInFlightRef.current > 0) {
+          scheduleLoad(400)
+          return
+        }
+        void loadData(true, true)
+      }, delay)
+    }
+    let offPush: (() => void) | null = null
+    if (pushAvailable) {
+      offPush = window.api.onRecordingUpdated((event) => {
+        if (event.type !== 'overview' && event.type !== 'data') return
+        scheduleLoad(250)
+      })
+    }
     return () => {
       mountedRef.current = false
       window.clearInterval(timer)
+      if (pushTimer != null) window.clearTimeout(pushTimer)
+      if (typeof offPush === 'function') offPush()
     }
   }, [loadData])
 
@@ -277,12 +305,29 @@ function RecordingConsoleView(): JSX.Element {
       if (document.visibilityState === 'hidden') return
       void refreshStatus()
     }, 8000)
+    // 主进程推送状态/数据变化时 200ms 防抖刷新，页面隐藏时不触发
+    let pushTimer: number | null = null
+    let offPush: (() => void) | null = null
+    if (typeof window.api?.onRecordingUpdated === 'function') {
+      offPush = window.api.onRecordingUpdated((event) => {
+        if (event.type !== 'status' && event.type !== 'data') return
+        if (document.visibilityState === 'hidden') return
+        if (pushTimer != null) window.clearTimeout(pushTimer)
+        pushTimer = window.setTimeout(() => {
+          pushTimer = null
+          if (document.visibilityState === 'hidden') return
+          void refreshStatus()
+        }, 200)
+      })
+    }
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'visible') void refreshStatus()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.clearInterval(timer)
+      if (pushTimer != null) window.clearTimeout(pushTimer)
+      if (typeof offPush === 'function') offPush()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [refreshStatus])

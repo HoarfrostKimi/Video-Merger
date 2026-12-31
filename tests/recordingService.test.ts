@@ -18,6 +18,7 @@ import {
   requestRecordingApi,
   resolveRecordingConsoleRoot,
   startRecordingConsole,
+  subscribeRecordingUpdates,
   stopRecordingConsole,
 } from '../src/main/recordingService'
 
@@ -211,8 +212,15 @@ describe('内置录播控制台真实子进程', () => {
     const cfg1 = await requestRecordingApi({ path: '/api/config' })
     expect(cfg1.ok).toBe(true)
     expect(getRecordingApiCacheStats().size).toBe(1)
+    const events: Array<{ type: string; at: number }> = []
+    const unsubscribe = subscribeRecordingUpdates((event) => events.push(event))
     const write = await requestRecordingApi({ method: 'POST', path: '/api/rooms/resolve', body: { urls: [] } })
     expect(write.ok).toBe(true)
+    expect(events.some((e) => e.type === 'data')).toBe(true)
+    unsubscribe()
+    const eventsAfterUnsub = events.length
+    await requestRecordingApi({ method: 'POST', path: '/api/rooms/resolve', body: { urls: [] } })
+    expect(events.length).toBe(eventsAfterUnsub)
     expect(getRecordingApiCacheStats().size).toBe(0)
     const beforeCfg = getRecordingApiCacheStats()
     const cfg2 = await requestRecordingApi({ path: '/api/config' })
