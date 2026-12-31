@@ -51,7 +51,7 @@
 - `src/main/recorderMigration.ts` — 首次启动时把旧 biliLive-tools appConfig.json 的录播设置与房间列表导入本 App
   导出: `getDefaultLegacyBltConfigPath`、`extractLegacyRooms`、`buildLegacyRecorderImport`、`migrateLegacyRecorderOnStartup`
 - `src/main/recordingService.ts` — 托管内置录播控制台子进程与无头录制引擎（都只监听回环随机端口）
-  导出: `resolveRecordingConsoleRoot`、`getRecordingConsoleDataDir`、`getRecorderDataDir`、`resolveRecorderEngineEntry`、`ensureRecorderEngine`、`buildRecordingRuntimeConfig`、`parseReadyLine`、`isTrustedRecordingUrl`、`probeBiliLiveTools`、`startRecordingConsole`、`restartRecordingConsole`、`stopRecordingConsole`、`getRecordingConsoleStatus`、`buildRecordingApiUrl`、`requestRecordingApi`
+  导出: `resolveRecordingConsoleRoot`、`getRecordingConsoleDataDir`、`getRecorderDataDir`、`prepareBililiveBinary`、`resolveRecorderEngineEntry`、`ensureRecorderEngine`、`buildRecordingRuntimeConfig`、`parseReadyLine`、`isTrustedRecordingUrl`、`probeBiliLiveTools`、`runEngineHealthCheck`、`stopEngineSupervisor`、`startRecordingConsole`、`restartRecordingConsole`、`stopRecordingConsole`、`getRecordingConsoleStatus`、`buildRecordingApiUrl`、`requestRecordingApi`
 - `src/main/scan.ts` — 扫描输入目录中的直播分段并按「场次」分组
   导出: `clearScanCache`、`isVideoFile`、`stripVideoExtension`、`parseFileName`、`performScan`
 - `src/main/scanUtils.ts` — 扫描结果合并工具（按文件绝对路径去重，防止重叠/大小写不同目录重复计数）

@@ -2,7 +2,7 @@
 // 录制引擎（recorder-engine）是独立常驻 Node 进程：关闭视频合并 App 只停控制台与临时推流，录制在后台继续。
 import { fork, spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { AppConfig } from './config'
 import { getInputFolders } from '../shared/inputFolders'
@@ -32,6 +32,8 @@ export interface RecordingRuntimePaths {
   bililivePath?: string
   /** mesio 下载器（recorderType=mesio） */
   mesioPath?: string
+  /** 测试/调试可覆盖引擎健康检查间隔（默认 15s） */
+  supervisorIntervalMs?: number
 }
 
 export interface RecordingRuntimeConfig {
@@ -70,6 +72,40 @@ export function getRecordingConsoleDataDir(userDataDir: string): string {
 /** 录制引擎数据目录：rooms.json / state.json / history.jsonl / daemon.json / logs */
 export function getRecorderDataDir(userDataDir: string): string {
   return join(userDataDir, 'recorder')
+}
+
+/**
+ * BililiveRecorder.Cli 不认 --disable-log-file，会把日志写到自身所在目录的 logs/ 下。
+ * 为不污染安装资源目录，首次使用时把它复制到 userData/recorder/bin/<大小-mtime>/ 再启动（同版本只复制一次）。
+ * 复制失败时退回原路径，保证录制仍可用。
+ */
+export function prepareBililiveBinary(paths: RecordingRuntimePaths): string | undefined {
+  const src = paths.bililivePath
+  if (!src || !existsSync(src)) return src
+  try {
+    const st = statSync(src)
+    const tag = `${st.size}-${Math.round(st.mtimeMs)}`
+    const baseDir = join(getRecorderDataDir(paths.userDataDir), 'bin')
+    const dir = join(baseDir, tag)
+    const dest = join(dir, 'BililiveRecorder.Cli.exe')
+    if (!existsSync(dest)) {
+      mkdirSync(dir, { recursive: true })
+      const tmp = `${dest}.tmp-${process.pid}`
+      copyFileSync(src, tmp)
+      renameSync(tmp, dest)
+    }
+    // 清理旧版本副本（只保留当前版本；失败不影响启动）
+    try {
+      for (const name of readdirSync(baseDir)) {
+        if (name === tag) continue
+        rmSync(join(baseDir, name), { recursive: true, force: true, maxRetries: 1 })
+      }
+    } catch { /* ignore */ }
+    return dest
+  } catch (e) {
+    appendAppLog('warn', 'recorder-engine', `准备 BililiveRecorder 工作副本失败，将直接使用资源目录版本：${(e as Error).message}`)
+    return src
+  }
 }
 
 /** 开发态取项目目录，安装版取 asarUnpack 后的真实磁盘文件（子进程无法从 app.asar 内运行）。 */
@@ -158,7 +194,8 @@ export async function ensureRecorderEngine(paths: RecordingRuntimePaths): Promis
     const args = [entry, '--data-dir', dataDir, '--ffmpeg', paths.ffmpegPath || 'ffmpeg', '--port', '0', '--token', token]
     if (paths.appConfigPath) args.push('--app-config', paths.appConfigPath)
     if (paths.ffprobePath) args.push('--ffprobe', paths.ffprobePath)
-    if (paths.bililivePath) args.push('--bililive', paths.bililivePath)
+    const bililiveBin = prepareBililiveBinary(paths)
+    if (bililiveBin) args.push('--bililive', bililiveBin)
     if (paths.mesioPath) args.push('--mesio', paths.mesioPath)
     let proc: ChildProcess
     try {
@@ -449,7 +486,72 @@ async function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig)
   })
 }
 
+let supervisorTimer: NodeJS.Timeout | null = null
+let supervisorPaths: RecordingRuntimePaths | null = null
+let supervisorAppConfig: AppConfig | null = null
+let supervisorBusy = false
+let supervisorFails = 0
+let supervisorRestarts = 0
+let supervisorNextRestartAt = 0
+
+const supervisorDebug = (msg: string): void => {
+  if (process.env.VM_RECORDER_SUPERVISOR_DEBUG === '1') console.error('[supervisor] ' + msg)
+}
+
+/** 主进程运行期间的引擎健康监督：控制台就绪后定时探活，连续失败自动重启控制台/引擎（指数退避）。 */
+export async function runEngineHealthCheck(): Promise<void> {
+  if (supervisorBusy || !supervisorPaths || !supervisorAppConfig) return
+  if (stopping || !child || child.exitCode !== null || status.state !== 'ready') {
+    supervisorDebug(`skip state=${status.state} child=${child ? child.exitCode : 'null'} stopping=${stopping}`)
+    return
+  }
+  const base = currentConfig?.blt.base
+  if (!base) return
+  const healthy = await probeBiliLiveTools(base, 1000)
+  supervisorDebug(`probe ${base} -> ${healthy} fails=${supervisorFails}`)
+  if (healthy) {
+    supervisorFails = 0
+    supervisorRestarts = 0
+    supervisorNextRestartAt = 0
+    return
+  }
+  supervisorFails += 1
+  if (supervisorFails < 2 || Date.now() < supervisorNextRestartAt) return
+  supervisorDebug('restart triggered')
+  supervisorBusy = true
+  supervisorFails = 0
+  supervisorRestarts += 1
+  const delay = Math.min(60000, 5000 * 2 ** Math.min(3, supervisorRestarts - 1))
+  supervisorNextRestartAt = Date.now() + delay
+  appendAppLog('warn', 'recorder-engine', `录制引擎连续探活失败，正在自动重启（第 ${supervisorRestarts} 次）`)
+  try {
+    await restartRecordingConsole(supervisorPaths, supervisorAppConfig)
+  } catch (e) {
+    appendAppLog('error', 'recorder-engine', `自动重启录制服务失败：${(e as Error).message}`)
+  } finally {
+    supervisorBusy = false
+  }
+}
+
+export function stopEngineSupervisor(): void {
+  if (supervisorTimer) {
+    clearInterval(supervisorTimer)
+    supervisorTimer = null
+  }
+  supervisorFails = 0
+}
+
+function ensureEngineSupervisor(paths: RecordingRuntimePaths, appConfig: AppConfig): void {
+  supervisorPaths = paths
+  supervisorAppConfig = appConfig
+  if (!paths.ffmpegPath || supervisorTimer) return
+  const interval = Math.max(250, paths.supervisorIntervalMs || 15000)
+  supervisorTimer = setInterval(() => { void runEngineHealthCheck() }, interval)
+  if (typeof supervisorTimer.unref === 'function') supervisorTimer.unref()
+}
+
 export async function startRecordingConsole(paths: RecordingRuntimePaths, appConfig: AppConfig): Promise<RecordingConsoleStatus> {
+  ensureEngineSupervisor(paths, appConfig)
   if (starting) return starting
   starting = startInternal(paths, appConfig).finally(() => { starting = null })
   return starting
@@ -462,6 +564,7 @@ export async function restartRecordingConsole(paths: RecordingRuntimePaths, appC
 }
 
 export function stopRecordingConsole(): Promise<void> {
+  stopEngineSupervisor()
   const proc = child
   if (!proc || proc.exitCode !== null) {
     child = null

@@ -181275,11 +181275,16 @@ async function createEngine(opts) {
     };
   }
   const scheduleState = (delay2 = 800) => stateWriter.schedule(buildSnapshot, delay2);
+  const lastStateKey = /* @__PURE__ */ new Map();
   function attachRecorder(recorder) {
     if (!recorder || typeof recorder.on !== "function") return;
     recorder.on("stateChange", ({ state, msg }) => {
-      if (msg) stateMsg.set(recorder.id, { msg: String(msg), at: Date.now() });
+      const text = msg ? String(msg) : "";
+      if (text) stateMsg.set(recorder.id, { msg: text, at: Date.now() });
       else if (state === "idle") stateMsg.delete(recorder.id);
+      const key = `${state}|${text}`;
+      if (lastStateKey.get(recorder.id) === key) return;
+      lastStateKey.set(recorder.id, key);
       scheduleState(300);
     });
   }
@@ -181334,10 +181339,10 @@ async function createEngine(opts) {
     log2("info", `\u5F55\u5236\u6587\u4EF6\u5B8C\u6210\uFF1A${filename}${duration ? `\uFF08${duration}s\uFF09` : ""}`);
     scheduleState(300);
   });
-  manager.on("RecorderProgress", () => scheduleState(2500));
-  manager.on("RecorderDebugLog", ({ recorder, text }) => {
+  manager.on("RecorderDebugLog", ({ recorder, text, type }) => {
     if (!text) return;
-    log2("debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
+    if (type !== "error" && process.env.VM_RECORDER_DEBUG !== "1") return;
+    log2(type === "error" ? "error" : "debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
   });
   manager.on("error", (err) => {
     log2("error", `manager error ${err?.source || ""}: ${err?.err?.message || err?.message || String(err?.err || err)}`);
@@ -181811,15 +181816,41 @@ var bililivePath2 = args.bililive || process.env.VM_BILILIVE_PATH || void 0;
 var mesioPath2 = args.mesio || process.env.VM_MESIO_PATH || void 0;
 var port = Number(args.port || process.env.VM_RECORDER_PORT) || 0;
 var token = args.token || process.env.VM_RECORDER_TOKEN || "";
+var logDir = import_node_path11.default.join(dataDir, "logs");
+var DEBUG_ENABLED = process.env.VM_RECORDER_DEBUG === "1";
+var LOG_RETENTION_DAYS = 14;
+var LOG_FLUSH_DELAY_MS = 400;
+var LOG_FLUSH_BYTES = 64 * 1024;
 ensureDir(dataDir);
-ensureDir(import_node_path11.default.join(dataDir, "logs"));
+ensureDir(logDir);
 var logFile = null;
 var logDate = "";
+var logQueue = [];
+var logQueueBytes = 0;
+var logTimer = null;
+var logChain = Promise.resolve();
+var lastPruneAt = 0;
+function pruneOldLogs(now2 = Date.now()) {
+  if (now2 - lastPruneAt < 60 * 60 * 1e3) return;
+  lastPruneAt = now2;
+  const maxAgeMs = LOG_RETENTION_DAYS * 24 * 60 * 60 * 1e3;
+  try {
+    for (const name of import_node_fs7.default.readdirSync(logDir)) {
+      if (!/^engine-.*\.log(\.\d+)?$/.test(name)) continue;
+      const full = import_node_path11.default.join(logDir, name);
+      try {
+        if (now2 - import_node_fs7.default.statSync(full).mtimeMs > maxAgeMs) import_node_fs7.default.unlinkSync(full);
+      } catch {
+      }
+    }
+  } catch {
+  }
+}
 function ensureLogFile() {
   const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   if (logFile && day === logDate) return logFile;
   logDate = day;
-  logFile = import_node_path11.default.join(dataDir, "logs", `engine-${day}.log`);
+  logFile = import_node_path11.default.join(logDir, `engine-${day}.log`);
   try {
     if (import_node_fs7.default.existsSync(logFile) && import_node_fs7.default.statSync(logFile).size > 5 * 1024 * 1024) {
       try {
@@ -181829,13 +181860,63 @@ function ensureLogFile() {
     }
   } catch {
   }
+  pruneOldLogs();
   return logFile;
 }
-function log(level, msg) {
-  const line = `${(/* @__PURE__ */ new Date()).toISOString()} [${level}] ${redact(msg)}`;
+function appendLogLines(lines) {
+  if (!lines.length) return logChain;
+  const file = ensureLogFile();
+  const chunk2 = lines.join("\n") + "\n";
+  logChain = logChain.then(() => import_node_fs7.default.promises.appendFile(file, chunk2, "utf8")).catch(() => {
+  });
+  return logChain;
+}
+function flushLogs() {
+  if (logTimer) {
+    clearTimeout(logTimer);
+    logTimer = null;
+  }
+  if (!logQueue.length) return logChain;
+  const lines = logQueue;
+  logQueue = [];
+  logQueueBytes = 0;
+  return appendLogLines(lines);
+}
+function scheduleLogFlush() {
+  if (logTimer) return;
+  logTimer = setTimeout(() => {
+    logTimer = null;
+    void flushLogs();
+  }, LOG_FLUSH_DELAY_MS);
+  if (typeof logTimer.unref === "function") logTimer.unref();
+}
+async function flushLogsNow() {
+  await flushLogs();
+  await logChain;
+}
+function flushLogsSync() {
+  if (logTimer) {
+    clearTimeout(logTimer);
+    logTimer = null;
+  }
+  if (!logQueue.length) return;
+  const lines = logQueue;
+  logQueue = [];
+  logQueueBytes = 0;
   try {
-    import_node_fs7.default.appendFileSync(ensureLogFile(), line + "\n", "utf8");
+    import_node_fs7.default.appendFileSync(ensureLogFile(), lines.join("\n") + "\n", "utf8");
   } catch {
+  }
+}
+function log(level, msg) {
+  if (level === "debug" && !DEBUG_ENABLED) return;
+  const line = `${(/* @__PURE__ */ new Date()).toISOString()} [${level}] ${redact(msg)}`;
+  logQueue.push(line);
+  logQueueBytes += Buffer.byteLength(line) + 1;
+  if (logQueue.length >= 200 || logQueueBytes >= LOG_FLUSH_BYTES) {
+    void flushLogs();
+  } else {
+    scheduleLogFlush();
   }
   if (level !== "debug") {
     try {
@@ -181854,7 +181935,10 @@ try {
   });
 } catch {
 }
-process.on("uncaughtException", (err) => log("error", `uncaughtException: ${err?.stack || err}`));
+process.on("uncaughtException", (err) => {
+  log("error", `uncaughtException: ${err?.stack || err}`);
+  flushLogsSync();
+});
 process.on("unhandledRejection", (err) => log("error", `unhandledRejection: ${err?.stack || err}`));
 var daemonFile = import_node_path11.default.join(dataDir, "daemon.json");
 async function main() {
@@ -181902,6 +181986,7 @@ async function main() {
       if (cur && cur.pid === process.pid) import_node_fs7.default.unlinkSync(daemonFile);
     } catch {
     }
+    await flushLogsNow();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2e3).unref();
   };
@@ -181919,5 +182004,6 @@ if (!token) {
 }
 main().catch((e) => {
   log("error", `\u542F\u52A8\u5931\u8D25\uFF1A${e?.stack || e}`);
+  flushLogsSync();
   process.exit(1);
 });

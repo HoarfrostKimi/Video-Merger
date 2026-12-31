@@ -255,11 +255,18 @@ export async function createEngine(opts) {
   }
   const scheduleState = (delay = 800) => stateWriter.schedule(buildSnapshot, delay);
 
+  const lastStateKey = new Map();
+
   function attachRecorder(recorder) {
     if (!recorder || typeof recorder.on !== 'function') return;
     recorder.on('stateChange', ({ state, msg }) => {
-      if (msg) stateMsg.set(recorder.id, { msg: String(msg), at: Date.now() });
+      const text = msg ? String(msg) : '';
+      if (text) stateMsg.set(recorder.id, { msg: text, at: Date.now() });
       else if (state === 'idle') stateMsg.delete(recorder.id);
+      // 平台每次检查都会发 idle：只有状态/提示真的变化才落盘，避免每轮检查都全量写 state.json
+      const key = `${state}|${text}`;
+      if (lastStateKey.get(recorder.id) === key) return;
+      lastStateKey.set(recorder.id, key);
       scheduleState(300);
     });
   }
@@ -319,11 +326,12 @@ export async function createEngine(opts) {
     scheduleState(300);
   });
 
-  manager.on('RecorderProgress', () => scheduleState(2500));
-
-  manager.on('RecorderDebugLog', ({ recorder, text }) => {
+  // 录制进度只在内存中供列表接口读取，不再触发 state.json 全量落盘（避免录制期间高频同步写）
+  manager.on('RecorderDebugLog', ({ recorder, text, type }) => {
     if (!text) return;
-    log('debug', `[${recorder?.remarks || recorder?.channelId || 'recorder'}] ${text}`);
+    // FFmpeg/专用引擎的逐行输出量很大：默认只保留错误级日志，排查时用 VM_RECORDER_DEBUG=1 打开全量
+    if (type !== 'error' && process.env.VM_RECORDER_DEBUG !== '1') return;
+    log(type === 'error' ? 'error' : 'debug', `[${recorder?.remarks || recorder?.channelId || 'recorder'}] ${text}`);
   });
 
   manager.on('error', (err) => {

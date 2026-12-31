@@ -366,3 +366,20 @@
 ---
 
 *本文档为优化路线基线，实施时每个 Phase 需更新 CHANGELOG、必要文档与验证数据；所有验证均在本地 debug/测试环境完成，未经用户明确要求不打包安装版。*
+
+---
+
+## 实施进度（持续更新）
+
+### 2026-12-31 第 1 批（Phase 0 部分 + Phase 1 主体）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| O-01 引擎日志同步阻塞 | 已完成 | `recorder-engine/src/index.js` 改为异步批量写盘（400ms/64KB 触发，退出 flush）；debug 逐行日志默认丢弃（`VM_RECORDER_DEBUG=1` 才落盘，错误级保留）；按天+5MB 轮转并清理 14 天前日志；`engine.js` 的 `RecorderDebugLog` 非错误默认忽略 | `test:engine` 双引擎通过；引擎日志不再逐行 sync append |
+| O-05 状态快照高频全量写 | 已完成核心 | 移除录制进度触发的 state 落盘；`stateChange` 仅在状态/提示真正变化时防抖落盘（平台每轮检查的重复 idle 被去重）；开始/停止/文件事件/房间操作才写 | `test:engine` 通过；录制中 state.json 仅状态变化时更新 |
+| O-02 引擎崩溃无自愈 | 已完成核心 | `recordingService.ts` 增加监督器：控制台就绪后定时探活引擎（默认 15s，测试可 `supervisorIntervalMs` 覆盖），连续 2 次失败按 5s→60s 退避自动重启控制台并拉起新 daemon；`stopRecordingConsole` 停监督器并清理失败计数 | `tests/recorderEngine.test.ts` 新增“杀引擎→自动恢复”用例通过（约 4s 恢复） |
+| O-03 CLI 日志污染资源目录 | 已完成 | `prepareBililiveBinary()` 首次运行将 `BililiveRecorder.Cli.exe` 复制到 `userData/recorder/bin/<size-mtime>/` 启动（同版本复用，清理旧副本；失败回退资源目录）；引擎测试也改用临时副本，仓库不再出现 `resources/bin/logs` | 集成测试断言副本存在；`resources/bin` 无日志残留 |
+| O-04 无 ffprobe 探测/旧依赖 | 已完成探测统一（回退保留） | 新增 `recording-console/src/probe.js`：`probeMedia`/`probeResolution`，ffprobe 可用走原参数，缺失/失败回退 `ffmpeg -i` 解析；`media.js`、`server.js` 共用；`recording-console/test/probe.test.js` 9 条（含端到端坏 ffprobe 触发回退）；旧 blt appConfig 回退路径为兼容现有测试暂保留 | `npm run test:recording` 74 项全过 |
+| O-06~O-20 | 待实施 | 历史/录像库增量化、前端推送、错误退避、配置/密钥治理、磁盘护栏等见 Phase 1/2/3 | Phase 0 基线脚本补齐后推进 |
+
+**剩余最近下一步**：Phase 1.6 磁盘/并发护栏 → Phase 2.1 历史增量 → Phase 2.2 录像库增量索引 → Phase 2.3 前端请求合并/推送。`recording-console/src/config.js` 的旧 blt 回退待测试夹具迁移后移除。

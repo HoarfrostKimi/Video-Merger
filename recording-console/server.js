@@ -5,8 +5,8 @@ const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
 const cfg = require('./src/config');
+const { probeResolution } = require('./src/probe');
 const blt = require('./src/blt');
 const library = require('./src/library');
 const media = require('./src/media');
@@ -157,7 +157,7 @@ async function resolveRealSegments(savePath) {
   }
 }
 
-// ---------------- 录制真实分辨率探测（ffprobe 读文件头 + LRU 缓存） ----------------
+// ---------------- 录制真实分辨率探测（ffprobe 优先，没有则 ffmpeg -i 回退 + LRU 缓存） ----------------
 const resCache = new Lru(5000); // key -> { width, height, ts, permanent }
 const probingKeys = new Set();  // 排队中 + 执行中（防重复入队）
 const probeQueue = [];          // 待执行队列（限并发，避免翻视频库时瞬间拉起几百个 ffprobe）
@@ -187,26 +187,20 @@ function drainProbeQueue() {
   while (probeActive < PROBE_MAX_ACTIVE && probeQueue.length) {
     const { key, filePath, permanent } = probeQueue.shift();
     probeActive++;
-    execFile(cfg.ffprobePath(), [
-      '-v', 'error',
-      '-probesize', '500000',
-      '-analyzeduration', '1000000',
-      '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height',
-      '-of', 'json',
-      filePath
-    ], { timeout: 10000, windowsHide: true }, (err, stdout) => {
-      probeActive--;
-      probingKeys.delete(key);
-      if (!err && stdout) {
-        try {
-          const j = JSON.parse(stdout);
-          const st = j && j.streams && j.streams[0];
-          if (st && Number(st.width) > 0 && Number(st.height) > 0) {
-            resCache.set(key, { width: Number(st.width), height: Number(st.height), ts: Date.now(), permanent: !!permanent });
-          }
-        } catch (e) { /* 解析失败下轮重试 */ }
+    // 统一走 probe：有 ffprobe 用 ffprobe，只有 ffmpeg 时自动回退 ffmpeg -i 解析宽高
+    probeResolution(filePath, {
+      ffprobePath: cfg.ffprobePath(),
+      ffmpegPath: cfg.ffmpegPath(),
+      timeoutMs: 10000
+    }).then((res) => {
+      if (res && res.width > 0 && res.height > 0) {
+        resCache.set(key, { width: Number(res.width), height: Number(res.height), ts: Date.now(), permanent: !!permanent });
       }
+    }).catch(() => {
+      /* 探测失败下轮重试 */
+    }).finally(() => {
+      probingKeys.delete(key);
+      probeActive--;
       drainProbeQueue();
     });
   }

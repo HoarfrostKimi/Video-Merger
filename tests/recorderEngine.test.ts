@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
@@ -16,6 +16,7 @@ import {
 } from '../src/main/recorderMigration'
 import {
   getRecorderDataDir,
+  getRecordingConsoleStatus,
   startRecordingConsole,
   stopRecordingConsole
 } from '../src/main/recordingService'
@@ -193,6 +194,10 @@ describe('内置录制引擎常驻进程', () => {
     expect(daemon.token.length).toBeGreaterThan(8)
 
     const engineBase = `http://127.0.0.1:${daemon.port}`
+    // 专用引擎已复制到 userData 可写目录，避免日志写进安装资源目录
+    const cliCopies = existsSync(join(recDir, 'bin')) ? readdirSync(join(recDir, 'bin')) : []
+    expect(cliCopies.length).toBeGreaterThan(0)
+    expect(existsSync(join(recDir, 'bin', cliCopies[0], 'BililiveRecorder.Cli.exe'))).toBe(true)
     const health = await (await fetch(`${engineBase}/`)).json() as Record<string, unknown>
     expect(health.ok).toBe(true)
 
@@ -234,5 +239,67 @@ describe('内置录制引擎常驻进程', () => {
       await new Promise((r) => setTimeout(r, 150))
     }
     expect(alive).toBe(false)
+  }, 30000)
+})
+
+describe('录制引擎崩溃自动恢复', () => {
+  let tmp = ''
+
+  afterAll(async () => {
+    await stopRecordingConsole()
+    if (tmp) rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+
+  it('引擎被杀后监督器自动拉起新 daemon 并重启控制台连接', async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'vm-engine-supervisor-'))
+    mkdirSync(join(tmp, 'records'), { recursive: true })
+    const appConfigPath = join(tmp, 'config.json')
+    const appConfig = {
+      inputFolders: [join(tmp, 'records')],
+      recorder: sanitizeRecorderConfig({ autoRecord: false, checkInterval: 20, maxThreadCount: 2, waitTime: 100 })
+    }
+    writeFileSync(appConfigPath, JSON.stringify(appConfig, null, 2))
+    const recDir = getRecorderDataDir(tmp)
+    mkdirSync(recDir, { recursive: true })
+    const st = await startRecordingConsole(
+      {
+        appPath: process.cwd(), resourcesPath: '', packaged: false, userDataDir: tmp,
+        appConfigPath, ffmpegPath: FFMPEG_PATH,
+        bililivePath: join(process.cwd(), 'resources/bin/BililiveRecorder.Cli.exe'),
+        mesioPath: join(process.cwd(), 'resources/bin/mesio.exe'),
+        supervisorIntervalMs: 300,
+      },
+      appConfig
+    )
+    expect(st.state).toBe('ready')
+    const daemonPath = join(recDir, 'daemon.json')
+    const first = JSON.parse(readFileSync(daemonPath, 'utf-8')) as { pid: number; port: number }
+
+    // 模拟引擎进程崩溃（Windows 上重试确保进程被杀掉）
+    for (let i = 0; i < 10; i++) {
+      try { process.kill(first.pid, 'SIGKILL') } catch { /* ignore */ }
+      await new Promise((r) => setTimeout(r, 150))
+      try { process.kill(first.pid, 0) } catch { break }
+    }
+
+    const deadline = Date.now() + 20000
+    let second: { pid: number; port: number } | null = null
+    while (Date.now() < deadline) {
+      try {
+        const cur = JSON.parse(readFileSync(daemonPath, 'utf-8')) as { pid: number; port: number }
+        if (cur.pid !== first.pid) {
+          const status = await getRecordingConsoleStatus()
+          if (status.state === 'ready' && status.bltOnline) { second = cur; break }
+        }
+      } catch { /* ignore */ }
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    expect(second).not.toBeNull()
+    expect(second!.pid).not.toBe(first.pid)
+
+    // 收尾：停掉新引擎，避免测试残留后台进程
+    const daemon = JSON.parse(readFileSync(daemonPath, 'utf-8')) as { port: number; token: string }
+    await fetch(`http://127.0.0.1:${daemon.port}/shutdown`, { method: 'POST', headers: { Authorization: daemon.token } }).catch(() => {})
+    await new Promise((r) => setTimeout(r, 800))
   }, 30000)
 })

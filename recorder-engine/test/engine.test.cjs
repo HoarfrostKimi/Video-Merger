@@ -252,9 +252,15 @@ test('专用引擎 BililiveRecorder.Cli：本地 FLV 流可录制并正常收尾
   await new Promise((resolve) => streamServer.listen(0, '127.0.0.1', resolve));
   const streamUrl = `http://127.0.0.1:${streamServer.address().port}/live.flv`;
 
+  // 复制到临时目录运行，避免 BililiveRecorder.Cli 把运行日志写进仓库 resources/bin/logs
+  const cliSrc = path.resolve(__dirname, '../../resources/bin/BililiveRecorder.Cli.exe');
+  const cliDst = path.join(tmp, 'bin', 'BililiveRecorder.Cli.exe');
+  fs.mkdirSync(path.dirname(cliDst), { recursive: true });
+  fs.copyFileSync(cliSrc, cliDst);
+
   const engine = await createEngine({
     appConfigPath, dataDir, ffmpegPath: ffmpeg,
-    bililivePath: path.resolve(__dirname, '../../resources/bin/BililiveRecorder.Cli.exe'),
+    bililivePath: cliDst,
     providers: [makeFakeProvider(streamUrl)],
     log: () => {}
   });

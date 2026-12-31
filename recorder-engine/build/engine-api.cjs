@@ -181285,11 +181285,16 @@ async function createEngine(opts) {
     };
   }
   const scheduleState = (delay2 = 800) => stateWriter.schedule(buildSnapshot, delay2);
+  const lastStateKey = /* @__PURE__ */ new Map();
   function attachRecorder(recorder) {
     if (!recorder || typeof recorder.on !== "function") return;
     recorder.on("stateChange", ({ state, msg }) => {
-      if (msg) stateMsg.set(recorder.id, { msg: String(msg), at: Date.now() });
+      const text = msg ? String(msg) : "";
+      if (text) stateMsg.set(recorder.id, { msg: text, at: Date.now() });
       else if (state === "idle") stateMsg.delete(recorder.id);
+      const key = `${state}|${text}`;
+      if (lastStateKey.get(recorder.id) === key) return;
+      lastStateKey.set(recorder.id, key);
       scheduleState(300);
     });
   }
@@ -181344,10 +181349,10 @@ async function createEngine(opts) {
     log("info", `\u5F55\u5236\u6587\u4EF6\u5B8C\u6210\uFF1A${filename}${duration ? `\uFF08${duration}s\uFF09` : ""}`);
     scheduleState(300);
   });
-  manager.on("RecorderProgress", () => scheduleState(2500));
-  manager.on("RecorderDebugLog", ({ recorder, text }) => {
+  manager.on("RecorderDebugLog", ({ recorder, text, type }) => {
     if (!text) return;
-    log("debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
+    if (type !== "error" && process.env.VM_RECORDER_DEBUG !== "1") return;
+    log(type === "error" ? "error" : "debug", `[${recorder?.remarks || recorder?.channelId || "recorder"}] ${text}`);
   });
   manager.on("error", (err) => {
     log("error", `manager error ${err?.source || ""}: ${err?.err?.message || err?.message || String(err?.err || err)}`);

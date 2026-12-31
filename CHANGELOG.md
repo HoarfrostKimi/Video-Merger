@@ -30,6 +30,7 @@
 - 接入 ESLint（TS/TSX 推荐规则 + react-hooks + no-explicit-any，tests 对测试桩放宽）与 Prettier 配置，npm run lint 并入 check:all 成为第 9 道门禁；新增 lint:fix/format 脚本，暂不对全仓强制格式化
 - 新增 tests/recordingPanels.test.tsx（8 条 jsdom 交互测试），覆盖 VideosPanel 加载/点播/跟录回退/主播目录/搜索防抖与 RoomsPanel 统计筛选和主操作按钮
 - 拆分大文件：global.css 按原有分节拆到 assets/styles/global/ 下 9 个样式分片（global.css 仅保留 @import 聚合，层叠顺序不变）；uploader.ts 的标题解析与 TIMEOUTS 抽到 biliUploader/title.ts 并从 uploader.ts 重导出
+- 录播优化第1批：引擎异步日志/状态降频、监督器自动重启引擎与CLI工作副本、统一媒体探测与ffmpeg回退
 
 ### 修复
 
