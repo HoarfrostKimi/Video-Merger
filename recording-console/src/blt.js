@@ -103,11 +103,13 @@ async function liveInfo(ids, forceRequest = true) {
   return call('/recorder/manager/live-info', { method: 'POST', body: { ids, forceRequest } });
 }
 
-async function recordHistory(roomId, platform, { page = 1, pageSize = 100, startTime, endTime } = {}) {
+async function recordHistory(roomId, platform, { page = 1, pageSize = 100, startTime, endTime, sinceRev } = {}) {
   const json = await call('/record-history/list', {
-    query: { room_id: roomId, platform, page, pageSize, startTime, endTime }
+    query: { room_id: roomId, platform, page, pageSize, startTime, endTime, sinceRev }
   });
-  if (json && Array.isArray(json.data)) return { list: json.data, pagination: json.pagination };
+  if (json && Array.isArray(json.data)) {
+    return { list: json.data, pagination: json.pagination, revision: json.revision, epoch: json.epoch };
+  }
   return { list: [], pagination: null };
 }
 

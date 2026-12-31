@@ -207,6 +207,15 @@ test('引擎：添加房间 → 录制测试流 → 停止 → 历史/状态落�
     const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
     assert.equal(state.rooms[id].state, 'idle');
 
+    // 历史增量同步：带 revision/epoch，sinceRev 只返回之后新增/更新的记录
+    const fullHist = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', pageSize: 10 });
+    assert.ok(fullHist.revision > 0);
+    assert.ok(typeof fullHist.epoch === 'string' && fullHist.epoch.length > 0);
+    const incEmpty = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', sinceRev: fullHist.revision });
+    assert.equal(incEmpty.data.length, 0);
+    const incFromZero = engine.history.queryRecordsByRoomAndPlatform({ room_id: 'fake', platform: 'DouYin', sinceRev: 0 });
+    assert.ok(incFromZero.data.length >= 1);
+
     // 房间修改与删除
     const updated = await engine.updateRecorder({ id, remarks: '改名', quality: 'hd' });
     assert.equal(updated.remarks, '改名');
@@ -288,6 +297,45 @@ test('专用引擎 BililiveRecorder.Cli：本地 FLV 流可录制并正常收尾
   } finally {
     await engine.shutdown();
     await new Promise((resolve) => streamServer.close(resolve));
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('录制护栏：并发上限与磁盘余量不足时拒绝开始录制', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-engine-guard-'));
+  const dataDir = path.join(tmp, 'data');
+  const recordsDir = path.join(tmp, 'records');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const appConfigPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(appConfigPath, JSON.stringify({
+    inputFolders: [recordsDir],
+    recorder: { autoRecord: false, recorderType: 'ffmpeg', maxConcurrentRecordings: 1, minFreeDiskGb: 0 }
+  }, null, 2));
+
+  const engine = await createEngine({
+    appConfigPath, dataDir, ffmpegPath: ffmpeg,
+    providers: [makeFakeProvider('http://127.0.0.1:1/unused')],
+    log: () => {}
+  });
+  try {
+    const a = await engine.addRecorder({ providerId: 'DouYin', channelId: 'guard-a', remarks: 'A', disableAutoCheck: true });
+    const b = await engine.addRecorder({ providerId: 'DouYin', channelId: 'guard-b', remarks: 'B', disableAutoCheck: true });
+    const ra = engine.manager.getRecorder(a.id);
+    // 模拟 A 已占用一个录制名额
+    ra.recordHandle = { stop: async () => {} };
+    await assert.rejects(() => engine.startRecord(b.id), /已达最大同时录制数/);
+    ra.recordHandle = null;
+
+    // 磁盘余量阈值极高：开始前被拒绝
+    fs.writeFileSync(appConfigPath, JSON.stringify({
+      inputFolders: [recordsDir],
+      recorder: { autoRecord: false, recorderType: 'ffmpeg', maxConcurrentRecordings: 0, minFreeDiskGb: 999999 }
+    }, null, 2));
+    await engine.reloadConfig();
+    await assert.rejects(() => engine.startRecord(b.id), /磁盘剩余空间不足/);
+  } finally {
+    await engine.shutdown();
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });

@@ -42,6 +42,10 @@ export interface RecorderConfig {
   videoFormat: 'auto' | 'flv' | 'ts' | 'm4s' | 'mp4' | 'mkv'
   /** 下载器：ffmpeg | bililive（BililiveRecorder.Cli 专用引擎）| mesio | auto */
   recorderType: RecorderEngineType
+  /** 最大同时录制数（0=不限制） */
+  maxConcurrentRecordings: number
+  /** 录制前检查的最小磁盘剩余空间（GB；0=关闭） */
+  minFreeDiskGb: number
   /** 异常中断后立即重试 */
   recordRetryImmediately: boolean
   debugLevel: 'none' | 'basic' | 'verbose'
@@ -65,6 +69,8 @@ export const RECORDER_DEFAULTS: RecorderConfig = {
   qualityRetry: 2,
   videoFormat: 'auto',
   recorderType: 'bililive',
+  maxConcurrentRecordings: 16,
+  minFreeDiskGb: 5,
   recordRetryImmediately: true,
   debugLevel: 'none',
   bilibili: {
@@ -134,7 +140,9 @@ export const RECORDER_LIMITS = {
   maxThreadCount: { min: 1, max: 32 },
   waitTime: { min: 0, max: 60000 },
   segment: { min: 0, max: 1440 },
-  qualityRetry: { min: -1, max: 20 }
+  qualityRetry: { min: -1, max: 20 },
+  maxConcurrentRecordings: { min: 0, max: 64 },
+  minFreeDiskGb: { min: 0, max: 1024 }
 } as const
 
 const VIDEO_FORMATS = new Set(['auto', 'flv', 'ts', 'm4s', 'mp4', 'mkv'])
@@ -197,6 +205,8 @@ export function sanitizeRecorderConfig(raw: unknown): RecorderConfig {
     qualityRetry: clampNum(src.qualityRetry, RECORDER_DEFAULTS.qualityRetry, RECORDER_LIMITS.qualityRetry.min, RECORDER_LIMITS.qualityRetry.max),
     videoFormat: (VIDEO_FORMATS.has(str(src.videoFormat, '')) ? str(src.videoFormat, 'auto') : 'auto') as RecorderConfig['videoFormat'],
     recorderType,
+    maxConcurrentRecordings: clampNum(src.maxConcurrentRecordings, RECORDER_DEFAULTS.maxConcurrentRecordings, RECORDER_LIMITS.maxConcurrentRecordings.min, RECORDER_LIMITS.maxConcurrentRecordings.max),
+    minFreeDiskGb: clampNum(src.minFreeDiskGb, RECORDER_DEFAULTS.minFreeDiskGb, RECORDER_LIMITS.minFreeDiskGb.min, RECORDER_LIMITS.minFreeDiskGb.max),
     recordRetryImmediately: typeof src.recordRetryImmediately === 'boolean' ? src.recordRetryImmediately : RECORDER_DEFAULTS.recordRetryImmediately,
     debugLevel: (DEBUG_LEVELS.has(str(src.debugLevel, '')) ? str(src.debugLevel, 'none') : 'none') as RecorderConfig['debugLevel'],
     bilibili: sanitizePlatform(src.bilibili, RECORDER_DEFAULTS.bilibili),

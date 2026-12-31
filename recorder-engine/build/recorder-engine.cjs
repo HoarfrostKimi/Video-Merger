@@ -180440,6 +180440,8 @@ var DEFAULT_RECORDER_CONFIG = {
   qualityRetry: 2,
   videoFormat: "auto",
   recorderType: "bililive",
+  maxConcurrentRecordings: 16,
+  minFreeDiskGb: 5,
   recordRetryImmediately: true,
   debugLevel: "none",
   bilibili: {
@@ -180549,6 +180551,8 @@ function normalizeRecorderConfig(raw) {
     videoFormat: ["auto", "flv", "ts", "m4v", "m4s", "mp4", "mkv"].includes(src.videoFormat) ? src.videoFormat : "auto",
     // 完整录制后端支持三种下载器：ffmpeg / bililive（BililiveRecorder.Cli）/ mesio
     recorderType: ["ffmpeg", "bililive", "mesio", "auto"].includes(src.recorderType) ? src.recorderType : "ffmpeg",
+    maxConcurrentRecordings: Math.round(numOr(src.maxConcurrentRecordings, 16, 0, 64)),
+    minFreeDiskGb: Math.round(numOr(src.minFreeDiskGb, 5, 0, 1024)),
     recordRetryImmediately: src.recordRetryImmediately !== false,
     debugLevel: ["none", "basic", "verbose"].includes(src.debugLevel) ? src.debugLevel : "none",
     bilibili: normalizePlatform(src.bilibili, DEFAULT_RECORDER_CONFIG.bilibili),
@@ -180894,7 +180898,29 @@ function createHistoryStore(dataDir2) {
   ensureDir(dataDir2);
   const file = import_node_path9.default.join(dataDir2, "history.jsonl");
   const records = /* @__PURE__ */ new Map();
+  const roomBuckets = /* @__PURE__ */ new Map();
   let nextId = 1;
+  let revision = 0;
+  let generation = 0;
+  const epochBase = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const getEpoch = () => `${epochBase}:${generation}`;
+  const roomKey = (platform, roomId) => `${String(platform ?? "")}|${String(roomId ?? "")}`;
+  function addToBucket(rec) {
+    const key = roomKey(rec.platform, rec.room_id);
+    let set = roomBuckets.get(key);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      roomBuckets.set(key, set);
+    }
+    set.add(rec.id);
+  }
+  function removeFromBucket(rec) {
+    const key = roomKey(rec.platform, rec.room_id);
+    const set = roomBuckets.get(key);
+    if (!set) return;
+    set.delete(rec.id);
+    if (!set.size) roomBuckets.delete(key);
+  }
   const append2 = (event) => {
     try {
       import_node_fs5.default.appendFileSync(file, JSON.stringify(event) + "\n", "utf8");
@@ -180931,10 +180957,16 @@ function createHistoryStore(dataDir2) {
     } catch {
     }
   }
+  for (const rec of records.values()) {
+    rec.rev = 0;
+    addToBucket(rec);
+  }
   const update = (id, patch) => {
     const rec = records.get(id);
     if (!rec) return null;
     Object.assign(rec, patch);
+    revision += 1;
+    rec.rev = revision;
     append2({ op: "update", id, patch });
     return rec;
   };
@@ -180986,7 +181018,10 @@ function createHistoryStore(dataDir2) {
         status: "recording",
         error: null
       };
+      revision += 1;
+      rec.rev = revision;
       records.set(rec.id, rec);
+      addToBucket(rec);
       append2({ op: "add", record: rec });
       return rec;
     },
@@ -181002,27 +181037,52 @@ function createHistoryStore(dataDir2) {
     getRecord(query) {
       return findRecord(query || {});
     },
-    queryRecordsByRoomAndPlatform({ room_id, platform, liveId, page = 1, pageSize = 100 } = {}) {
+    /**
+     * 查询房间历史。
+     * - 不传 sinceRev：兼容旧行为（分页返回全量）；
+     * - 传 sinceRev：增量返回 rev > sinceRev 的记录（不分页，通常只有少量新增/更新），
+     *   同时返回 revision（当前版本）与 epoch（进程代次；变化说明引擎重启/历史被重置，需全量重拉）。
+     */
+    queryRecordsByRoomAndPlatform({ room_id, platform, liveId, page = 1, pageSize = 100, sinceRev = null } = {}) {
       const p2 = Math.max(1, Number(page) || 1);
       const size = Math.min(1e3, Math.max(1, Number(pageSize) || 100));
+      const since = sinceRev === void 0 || sinceRev === null || sinceRev === "" ? null : Number(sinceRev);
+      const bucket = roomBuckets.get(roomKey(platform, room_id));
       const list = [];
-      for (const rec of records.values()) {
-        if (String(rec.room_id) !== String(room_id)) continue;
-        if (String(rec.platform) !== String(platform)) continue;
-        if (liveId && rec.live_id !== liveId) continue;
-        list.push(rec);
+      if (bucket) {
+        for (const id of bucket) {
+          const rec = records.get(id);
+          if (!rec) continue;
+          if (liveId && rec.live_id !== liveId) continue;
+          if (since !== null && !((rec.rev || 0) > since)) continue;
+          list.push(rec);
+        }
       }
       list.sort((a3, b2) => (b2.record_start_time || 0) - (a3.record_start_time || 0) || b2.id - a3.id);
+      if (since !== null) {
+        return {
+          data: list.map(toClient),
+          pagination: { total: list.length, page: 1, pageSize: list.length || 1 },
+          revision,
+          epoch: getEpoch()
+        };
+      }
       const start = (p2 - 1) * size;
       return {
         data: list.slice(start, start + size).map(toClient),
-        pagination: { total: list.length, page: p2, pageSize: size }
+        pagination: { total: list.length, page: p2, pageSize: size },
+        revision,
+        epoch: getEpoch()
       };
     },
     removeRecords(room_id, platform) {
-      for (const [id, rec] of records) {
-        if (String(rec.room_id) === String(room_id) && String(rec.platform) === String(platform)) records.delete(id);
+      for (const rec of [...records.values()]) {
+        if (String(rec.room_id) === String(room_id) && String(rec.platform) === String(platform)) {
+          records.delete(rec.id);
+          removeFromBucket(rec);
+        }
       }
+      generation += 1;
       append2({ op: "reset", records: [...records.values()] });
     },
     /** 已结束但未闭合（崩溃/断电）的记录标记为 interrupted，避免重启后还显示“录制中” */
@@ -181034,6 +181094,10 @@ function createHistoryStore(dataDir2) {
       for (const rec of stale) update(rec.id, { status: "interrupted", error: "\u5F55\u5236\u8FDB\u7A0B\u91CD\u542F\uFF0C\u5F55\u5236\u672A\u6B63\u5E38\u6536\u5C3E" });
       return stale.length;
     },
+    getRevision() {
+      return revision;
+    },
+    getEpoch,
     lastRecordTimes() {
       const map = /* @__PURE__ */ new Map();
       for (const rec of records.values()) {
@@ -181114,6 +181178,32 @@ function patchFfmpegDownloaderStop() {
     } catch {
     }
   };
+}
+function existingAncestor(dir) {
+  let cur = import_node_path10.default.resolve(String(dir || "."));
+  for (let i3 = 0; i3 < 64; i3++) {
+    try {
+      if (import_node_fs6.default.existsSync(cur)) return cur;
+    } catch {
+    }
+    const parent3 = import_node_path10.default.dirname(cur);
+    if (parent3 === cur) break;
+    cur = parent3;
+  }
+  return null;
+}
+function freeDiskBytesFor(dir) {
+  try {
+    const target = existingAncestor(dir);
+    if (!target) return null;
+    const st = import_node_fs6.default.statfsSync(target);
+    const bavail = Number(st.bavail);
+    const bsize = Number(st.bsize);
+    if (!Number.isFinite(bavail) || !Number.isFinite(bsize)) return null;
+    return bavail * bsize;
+  } catch {
+    return null;
+  }
 }
 function probeDuration(file, { ffprobePath: ffprobePath2, ffmpegPath: ffmpegPath3 }) {
   return new Promise((resolve) => {
@@ -181276,8 +181366,74 @@ async function createEngine(opts) {
   }
   const scheduleState = (delay2 = 800) => stateWriter.schedule(buildSnapshot, delay2);
   const lastStateKey = /* @__PURE__ */ new Map();
+  function activeRecordingCount(excludeId) {
+    return manager.recorders.filter((r2) => r2.recordHandle && r2.id !== excludeId).length;
+  }
+  function checkConcurrencyGuard(excludeId) {
+    const max = Number(cfg.maxConcurrentRecordings);
+    if (!(max > 0)) return null;
+    if (activeRecordingCount(excludeId) >= max) return `\u5DF2\u8FBE\u6700\u5927\u540C\u65F6\u5F55\u5236\u6570\uFF08${max}\uFF09\uFF0C\u5DF2\u8DF3\u8FC7\u5F55\u5236`;
+    return null;
+  }
+  function checkDiskGuard() {
+    const minGb = Number(cfg.minFreeDiskGb);
+    if (!(minGb > 0)) return null;
+    const free = freeDiskBytesFor(cfg.savePath);
+    if (free == null) return null;
+    if (free < minGb * 1024 ** 3) {
+      return `\u78C1\u76D8\u5269\u4F59\u7A7A\u95F4\u4E0D\u8DB3\uFF08\u5269\u4F59 ${(free / 1024 ** 3).toFixed(1)} GB\uFF0C\u4F4E\u4E8E\u9608\u503C ${minGb} GB\uFF09\uFF0C\u5DF2\u8DF3\u8FC7\u5F55\u5236`;
+    }
+    return null;
+  }
+  function startGuardReason(excludeId) {
+    return checkConcurrencyGuard(excludeId) || checkDiskGuard();
+  }
+  let diskCheckBusy = false;
+  async function checkDiskDuringRecording() {
+    if (diskCheckBusy) return;
+    const minGb = Number(cfg.minFreeDiskGb);
+    if (!(minGb > 0)) return;
+    const active = manager.recorders.filter((r2) => r2.recordHandle);
+    if (!active.length) return;
+    const free = freeDiskBytesFor(cfg.savePath);
+    if (free == null || free >= minGb * 1024 ** 3) return;
+    diskCheckBusy = true;
+    const message = `\u78C1\u76D8\u5269\u4F59\u7A7A\u95F4\u4E0D\u8DB3\uFF08\u5269\u4F59 ${(free / 1024 ** 3).toFixed(1)} GB\uFF0C\u4F4E\u4E8E\u9608\u503C ${minGb} GB\uFF09\uFF0C\u5DF2\u81EA\u52A8\u505C\u6B62\u5F55\u5236`;
+    log2("error", message);
+    try {
+      for (const r2 of active) {
+        try {
+          await r2.recordHandle.stop(message);
+          stateMsg.set(r2.id, { msg: message, at: Date.now() });
+        } catch {
+        }
+      }
+      scheduleState(300);
+    } finally {
+      diskCheckBusy = false;
+    }
+  }
+  const diskGuardTimer = setInterval(() => {
+    void checkDiskDuringRecording();
+  }, 60 * 1e3);
+  if (typeof diskGuardTimer.unref === "function") diskGuardTimer.unref();
   function attachRecorder(recorder) {
     if (!recorder || typeof recorder.on !== "function") return;
+    if (typeof recorder.checkLiveStatusAndRecord === "function" && !recorder.__vmGuarded) {
+      const originalCheck = recorder.checkLiveStatusAndRecord;
+      recorder.checkLiveStatusAndRecord = async function guardedCheck(opts2 = {}) {
+        if (recorder.recordHandle) return originalCheck.call(this, opts2);
+        const reason = startGuardReason(recorder.id);
+        if (reason) {
+          recorder.emit("stateChange", { state: "check-error", msg: reason });
+          log2("warn", `[${recorder.remarks || recorder.channelId}] ${reason}`);
+          if (opts2 && opts2.isManualStart) throw new Error(reason);
+          return null;
+        }
+        return originalCheck.call(this, opts2);
+      };
+      recorder.__vmGuarded = true;
+    }
     recorder.on("stateChange", ({ state, msg }) => {
       const text = msg ? String(msg) : "";
       if (text) stateMsg.set(recorder.id, { msg: text, at: Date.now() });
@@ -181442,7 +181598,11 @@ async function createEngine(opts) {
     return null;
   }
   async function startRecord(id) {
-    requireRecorder(id);
+    const recorder = requireRecorder(id);
+    if (!recorder.recordHandle) {
+      const reason = startGuardReason(id);
+      if (reason) throw new Error(reason);
+    }
     await manager.startRecord(id);
     scheduleState(200);
   }
@@ -181560,6 +181720,7 @@ async function createEngine(opts) {
   }
   watchAppConfig();
   async function shutdown() {
+    clearInterval(diskGuardTimer);
     try {
       manager.stopCheckLoop();
     } catch {
@@ -181682,7 +181843,8 @@ function createEngineServer(engine, { token: token2, log: log2 = () => {
         const platform = url2.searchParams.get("platform") || "";
         const page = Number(url2.searchParams.get("page")) || 1;
         const pageSize = Number(url2.searchParams.get("pageSize")) || 100;
-        const result = engine.history.queryRecordsByRoomAndPlatform({ room_id: roomId, platform, page, pageSize });
+        const sinceRev = url2.searchParams.get("sinceRev");
+        const result = engine.history.queryRecordsByRoomAndPlatform({ room_id: roomId, platform, page, pageSize, sinceRev });
         sendJson(res, 200, result);
         return;
       }

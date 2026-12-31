@@ -383,3 +383,14 @@
 | O-06~O-20 | 待实施 | 历史/录像库增量化、前端推送、错误退避、配置/密钥治理、磁盘护栏等见 Phase 1/2/3 | Phase 0 基线脚本补齐后推进 |
 
 **剩余最近下一步**：Phase 1.6 磁盘/并发护栏 → Phase 2.1 历史增量 → Phase 2.2 录像库增量索引 → Phase 2.3 前端请求合并/推送。`recording-console/src/config.js` 的旧 blt 回退待测试夹具迁移后移除。
+
+### 2026-12-31 第 2 批（Phase 1.6 + Phase 2.1 部分）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| O-12 磁盘/并发护栏 | 已完成核心 | 新增配置 `recorder.maxConcurrentRecordings`（默认 16，0=不限）与 `recorder.minFreeDiskGb`（默认 5GB，0=关闭）；引擎在自动检查与手动开始时检查并发数/磁盘余量（不足拒绝并报明确原因，自动检查置 `check-error`）；录制中每 60s 巡检磁盘，低于阈值自动优雅停录并记录状态提示；TS/引擎配置校验同步 | `test:engine` 新增护栏用例通过（并发拒绝 + 磁盘阈值拒绝）；配置测试通过 |
+| O-06 历史增量 | 已完成核心 | `history.js` 按房间建索引；查询支持 `sinceRev` 并返回 `revision`/`epoch`（进程代次）；`/record-history/list` 透传；`blt.recordHistory` 返回元数据；`library.refreshHistory` 日常只拉增量（`sinceRev`，单次最多 1000 条变更），引擎重启/历史重置/旧版引擎自动回退全量 3 页；删除历史递增 epoch 强制重拉 | 引擎单测断言 `revision/epoch/sinceRev`；`npm run test:recording` 74 项全过；`tests/recorderEngine.test.ts` 通过 |
+| O-06 历史归档压缩/启动懒加载 | 待实施 | JSONL 仍全量回放；后续按月归档 + 索引文件 | 待 Phase 2 继续 |
+| O-15/O-16 等其余项 | 待实施 | 录像库增量索引、前端推送、错误退避、配置/密钥治理、场次元数据 sidecar 等 | 下一步继续 |
+
+**说明**：本轮按用户要求未运行全量 `check:all` 门禁（留到最终打包时统一跑）；仅运行了受影响的定向测试与类型检查。

@@ -73,6 +73,32 @@ function patchFfmpegDownloaderStop() {
   };
 }
 
+/** 找到已存在的最近祖先目录，用于对尚未创建的录制目录查磁盘余量 */
+function existingAncestor(dir) {
+  let cur = path.resolve(String(dir || '.'));
+  for (let i = 0; i < 64; i++) {
+    try { if (fs.existsSync(cur)) return cur; } catch { /* ignore */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function freeDiskBytesFor(dir) {
+  try {
+    const target = existingAncestor(dir);
+    if (!target) return null;
+    const st = fs.statfsSync(target);
+    const bavail = Number(st.bavail);
+    const bsize = Number(st.bsize);
+    if (!Number.isFinite(bavail) || !Number.isFinite(bsize)) return null;
+    return bavail * bsize;
+  } catch {
+    return null;
+  }
+}
+
 function probeDuration(file, { ffprobePath, ffmpegPath }) {
   return new Promise((resolve) => {
     const finish = (v) => resolve(Number.isFinite(v) && v > 0 ? Math.floor(v) : null);
@@ -257,8 +283,79 @@ export async function createEngine(opts) {
 
   const lastStateKey = new Map();
 
+  // ---- 录制护栏：并发上限 + 磁盘余量（自动/手动开始前都检查；录制中低磁盘自动优雅停录） ----
+  function activeRecordingCount(excludeId) {
+    return manager.recorders.filter((r) => r.recordHandle && r.id !== excludeId).length;
+  }
+
+  function checkConcurrencyGuard(excludeId) {
+    const max = Number(cfg.maxConcurrentRecordings);
+    if (!(max > 0)) return null;
+    if (activeRecordingCount(excludeId) >= max) return `已达最大同时录制数（${max}），已跳过录制`;
+    return null;
+  }
+
+  function checkDiskGuard() {
+    const minGb = Number(cfg.minFreeDiskGb);
+    if (!(minGb > 0)) return null;
+    const free = freeDiskBytesFor(cfg.savePath);
+    if (free == null) return null;
+    if (free < minGb * 1024 ** 3) {
+      return `磁盘剩余空间不足（剩余 ${(free / 1024 ** 3).toFixed(1)} GB，低于阈值 ${minGb} GB），已跳过录制`;
+    }
+    return null;
+  }
+
+  function startGuardReason(excludeId) {
+    return checkConcurrencyGuard(excludeId) || checkDiskGuard();
+  }
+
+  let diskCheckBusy = false;
+  async function checkDiskDuringRecording() {
+    if (diskCheckBusy) return;
+    const minGb = Number(cfg.minFreeDiskGb);
+    if (!(minGb > 0)) return;
+    const active = manager.recorders.filter((r) => r.recordHandle);
+    if (!active.length) return;
+    const free = freeDiskBytesFor(cfg.savePath);
+    if (free == null || free >= minGb * 1024 ** 3) return;
+    diskCheckBusy = true;
+    const message = `磁盘剩余空间不足（剩余 ${(free / 1024 ** 3).toFixed(1)} GB，低于阈值 ${minGb} GB），已自动停止录制`;
+    log('error', message);
+    try {
+      for (const r of active) {
+        try {
+          await r.recordHandle.stop(message);
+          stateMsg.set(r.id, { msg: message, at: Date.now() });
+        } catch { /* 单个房间停止失败不阻塞其它房间 */ }
+      }
+      scheduleState(300);
+    } finally {
+      diskCheckBusy = false;
+    }
+  }
+
+  const diskGuardTimer = setInterval(() => { void checkDiskDuringRecording(); }, 60 * 1000);
+  if (typeof diskGuardTimer.unref === 'function') diskGuardTimer.unref();
+
   function attachRecorder(recorder) {
     if (!recorder || typeof recorder.on !== 'function') return;
+    // 包裹平台检查函数：自动检查与手动开始统一受并发/磁盘护栏约束
+    if (typeof recorder.checkLiveStatusAndRecord === 'function' && !recorder.__vmGuarded) {
+      const originalCheck = recorder.checkLiveStatusAndRecord;
+      recorder.checkLiveStatusAndRecord = async function guardedCheck(opts = {}) {
+        if (recorder.recordHandle) return originalCheck.call(this, opts);
+        const reason = startGuardReason(recorder.id);
+        if (reason) {
+          recorder.emit('stateChange', { state: 'check-error', msg: reason });
+          log('warn', `[${recorder.remarks || recorder.channelId}] ${reason}`);
+          if (opts && opts.isManualStart) throw new Error(reason);
+          return null;
+        }
+        return originalCheck.call(this, opts);
+      };
+      recorder.__vmGuarded = true;
+    }
     recorder.on('stateChange', ({ state, msg }) => {
       const text = msg ? String(msg) : '';
       if (text) stateMsg.set(recorder.id, { msg: text, at: Date.now() });
@@ -441,7 +538,11 @@ export async function createEngine(opts) {
   }
 
   async function startRecord(id) {
-    requireRecorder(id);
+    const recorder = requireRecorder(id);
+    if (!recorder.recordHandle) {
+      const reason = startGuardReason(id);
+      if (reason) throw new Error(reason);
+    }
     await manager.startRecord(id);
     scheduleState(200);
   }
@@ -569,6 +670,7 @@ export async function createEngine(opts) {
   watchAppConfig();
 
   async function shutdown() {
+    clearInterval(diskGuardTimer);
     try { manager.stopCheckLoop(); } catch { /* ignore */ }
     const active = manager.recorders.filter((r) => r.recordHandle);
     await Promise.all(active.map(async (r) => {

@@ -1,4 +1,4 @@
-// history.js - 录制历史：JSONL 追加写入，重启回放；兼容 recording-console/library.js 需要的字段
+// history.js - 录制历史：JSONL 追加写入，重启回放；支持按房间索引与 sinceRev 增量同步
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from './store.js';
@@ -14,7 +14,33 @@ export function createHistoryStore(dataDir) {
   const file = path.join(dataDir, 'history.jsonl');
   /** @type {Map<number, object>} */
   const records = new Map();
+  /** @type {Map<string, Set<number>>} 房间桶：platform|room_id -> 记录 id 集合 */
+  const roomBuckets = new Map();
   let nextId = 1;
+  // 进程内递增版本号：每次新增/更新记录 +1；引擎重启后 epoch 变化，客户端据此做全量同步
+  let revision = 0;
+  let generation = 0;
+  const epochBase = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const getEpoch = () => `${epochBase}:${generation}`;
+  const roomKey = (platform, roomId) => `${String(platform ?? '')}|${String(roomId ?? '')}`;
+
+  function addToBucket(rec) {
+    const key = roomKey(rec.platform, rec.room_id);
+    let set = roomBuckets.get(key);
+    if (!set) {
+      set = new Set();
+      roomBuckets.set(key, set);
+    }
+    set.add(rec.id);
+  }
+
+  function removeFromBucket(rec) {
+    const key = roomKey(rec.platform, rec.room_id);
+    const set = roomBuckets.get(key);
+    if (!set) return;
+    set.delete(rec.id);
+    if (!set.size) roomBuckets.delete(key);
+  }
 
   const append = (event) => {
     try {
@@ -57,11 +83,18 @@ export function createHistoryStore(dataDir) {
       /* 读取失败按空历史处理 */
     }
   }
+  // 启动回放后的基线记录 rev 记为 0；本进程内新事件从 1 开始递增
+  for (const rec of records.values()) {
+    rec.rev = 0;
+    addToBucket(rec);
+  }
 
   const update = (id, patch) => {
     const rec = records.get(id);
     if (!rec) return null;
     Object.assign(rec, patch);
+    revision += 1;
+    rec.rev = revision;
     append({ op: 'update', id, patch });
     return rec;
   };
@@ -117,7 +150,10 @@ export function createHistoryStore(dataDir) {
         status: 'recording',
         error: null
       };
+      revision += 1;
+      rec.rev = revision;
       records.set(rec.id, rec);
+      addToBucket(rec);
       append({ op: 'add', record: rec });
       return rec;
     },
@@ -137,28 +173,54 @@ export function createHistoryStore(dataDir) {
       return findRecord(query || {});
     },
 
-    queryRecordsByRoomAndPlatform({ room_id, platform, liveId, page = 1, pageSize = 100 } = {}) {
+    /**
+     * 查询房间历史。
+     * - 不传 sinceRev：兼容旧行为（分页返回全量）；
+     * - 传 sinceRev：增量返回 rev > sinceRev 的记录（不分页，通常只有少量新增/更新），
+     *   同时返回 revision（当前版本）与 epoch（进程代次；变化说明引擎重启/历史被重置，需全量重拉）。
+     */
+    queryRecordsByRoomAndPlatform({ room_id, platform, liveId, page = 1, pageSize = 100, sinceRev = null } = {}) {
       const p = Math.max(1, Number(page) || 1);
       const size = Math.min(1000, Math.max(1, Number(pageSize) || 100));
+      const since = sinceRev === undefined || sinceRev === null || sinceRev === '' ? null : Number(sinceRev);
+      const bucket = roomBuckets.get(roomKey(platform, room_id));
       const list = [];
-      for (const rec of records.values()) {
-        if (String(rec.room_id) !== String(room_id)) continue;
-        if (String(rec.platform) !== String(platform)) continue;
-        if (liveId && rec.live_id !== liveId) continue;
-        list.push(rec);
+      if (bucket) {
+        for (const id of bucket) {
+          const rec = records.get(id);
+          if (!rec) continue;
+          if (liveId && rec.live_id !== liveId) continue;
+          if (since !== null && !((rec.rev || 0) > since)) continue;
+          list.push(rec);
+        }
       }
       list.sort((a, b) => (b.record_start_time || 0) - (a.record_start_time || 0) || b.id - a.id);
+      if (since !== null) {
+        return {
+          data: list.map(toClient),
+          pagination: { total: list.length, page: 1, pageSize: list.length || 1 },
+          revision,
+          epoch: getEpoch()
+        };
+      }
       const start = (p - 1) * size;
       return {
         data: list.slice(start, start + size).map(toClient),
-        pagination: { total: list.length, page: p, pageSize: size }
+        pagination: { total: list.length, page: p, pageSize: size },
+        revision,
+        epoch: getEpoch()
       };
     },
 
     removeRecords(room_id, platform) {
-      for (const [id, rec] of records) {
-        if (String(rec.room_id) === String(room_id) && String(rec.platform) === String(platform)) records.delete(id);
+      for (const rec of [...records.values()]) {
+        if (String(rec.room_id) === String(room_id) && String(rec.platform) === String(platform)) {
+          records.delete(rec.id);
+          removeFromBucket(rec);
+        }
       }
+      // 删除属于破坏性变更：递增 generation 让客户端 epoch 变化并触发一次全量同步
+      generation += 1;
       append({ op: 'reset', records: [...records.values()] });
     },
 
@@ -171,6 +233,12 @@ export function createHistoryStore(dataDir) {
       for (const rec of stale) update(rec.id, { status: 'interrupted', error: '录制进程重启，录制未正常收尾' });
       return stale.length;
     },
+
+    getRevision() {
+      return revision;
+    },
+
+    getEpoch,
 
     lastRecordTimes() {
       const map = new Map();

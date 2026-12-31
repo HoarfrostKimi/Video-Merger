@@ -16,6 +16,8 @@ export const DEFAULT_RECORDER_CONFIG = {
   qualityRetry: 2,
   videoFormat: 'auto',
   recorderType: 'bililive',
+  maxConcurrentRecordings: 16,
+  minFreeDiskGb: 5,
   recordRetryImmediately: true,
   debugLevel: 'none',
   bilibili: {
@@ -130,6 +132,8 @@ export function normalizeRecorderConfig(raw) {
     videoFormat: ['auto', 'flv', 'ts', 'm4v', 'm4s', 'mp4', 'mkv'].includes(src.videoFormat) ? src.videoFormat : 'auto',
     // 完整录制后端支持三种下载器：ffmpeg / bililive（BililiveRecorder.Cli）/ mesio
     recorderType: ['ffmpeg', 'bililive', 'mesio', 'auto'].includes(src.recorderType) ? src.recorderType : 'ffmpeg',
+    maxConcurrentRecordings: Math.round(numOr(src.maxConcurrentRecordings, 16, 0, 64)),
+    minFreeDiskGb: Math.round(numOr(src.minFreeDiskGb, 5, 0, 1024)),
     recordRetryImmediately: src.recordRetryImmediately !== false,
     debugLevel: ['none', 'basic', 'verbose'].includes(src.debugLevel) ? src.debugLevel : 'none',
     bilibili: normalizePlatform(src.bilibili, DEFAULT_RECORDER_CONFIG.bilibili),

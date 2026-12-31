@@ -295,9 +295,54 @@ let historyMap = new Map(); // key: normPath(dir)+'|'+base -> record
 let historyAt = 0;
 let historyRefreshing = null;
 let historyPending = null;
+// 增量同步状态：引擎进程代次 epoch（变化或引擎不支持则全量重拉）与每个房间的版本号
+let historyEpoch = '';
+let historyRoomRev = new Map(); // 'platform|channelId' -> revision
 
 function historyKey(dir, base) {
   return normPath(dir) + '|' + String(base).toLowerCase();
+}
+
+function applyHistoryRecord(targetMap, rec) {
+  if (!rec || !rec.video_file) return;
+  const dir = path.dirname(rec.video_file);
+  const nameNoExt = path.basename(rec.video_file, path.extname(rec.video_file));
+  const base = stripPart(nameNoExt);
+  targetMap.set(historyKey(dir, base), {
+    id: rec.id,
+    liveId: rec.live_id,
+    title: rec.title,
+    liveStartMs: rec.live_start_time,
+    recordStartMs: rec.record_start_time,
+    recordEndMs: rec.record_end_time,
+    durationSec: rec.video_duration,
+    danmaNum: rec.danma_num,
+    interactNum: rec.interact_num,
+    videoFile: rec.video_file
+  });
+}
+
+// 全量拉一个房间（最多 3 页×200 条，兼容旧版无 revision/epoch 的引擎）
+async function fetchRoomHistoryFull(r, targetMap) {
+  let meta = null;
+  for (let page = 1; page <= 3; page++) {
+    const res = await blt.recordHistory(r.channelId, r.providerId, { page, pageSize: 200 });
+    const list = (res && res.list) || [];
+    const pagination = res && res.pagination;
+    if (res && typeof res.revision === 'number' && res.epoch) meta = { revision: res.revision, epoch: res.epoch };
+    for (const rec of list) applyHistoryRecord(targetMap, rec);
+    const total = pagination && pagination.total;
+    if (!list.length || list.length < 200 || (total && page * 200 >= total)) break;
+  }
+  return meta;
+}
+
+// 增量拉一个房间：只取 rev > sinceRev 的新增/更新记录；引擎不支持时返回 null 触发全量
+async function fetchRoomHistorySince(r, targetMap, sinceRev) {
+  const res = await blt.recordHistory(r.channelId, r.providerId, { page: 1, pageSize: 1000, sinceRev });
+  if (!res || typeof res.revision !== 'number' || !res.epoch) return null;
+  for (const rec of res.list || []) applyHistoryRecord(targetMap, rec);
+  return { revision: res.revision, epoch: res.epoch };
 }
 
 // 把「文件 -> 那一场直播的 live_id」铺成一张索引，供扫描时按场次归并
@@ -316,56 +361,60 @@ async function refreshHistory(rooms, force = false) {
     if (force) historyPending = rooms;
     return historyRefreshing;
   }
-  // 与 refresh 同理：用微任务链保证 scanning 标记先赋值、后清理，
+  // 与 refresh 同理：用微任务链保证状态标记先赋值、后清理，
   // 并且无论成功失败都会清理，避免一次异常把历史刷新永久卡死。
   historyRefreshing = (async () => {
     try {
       let targetRooms = rooms;
+      let modeFull = force || !historyEpoch || historyRoomRev.size === 0;
       for (;;) {
-        const next = new Map();
+        const next = modeFull ? new Map() : new Map(historyMap);
+        let nextEpoch = modeFull ? '' : historyEpoch;
+        const nextRev = modeFull ? new Map() : new Map(historyRoomRev);
+        let fallbackFull = false;
         // 房间级限并发（3）：以前逐房间串行，房间多时一轮要几十秒
         let nextRoom = 0;
         const workers = Array.from({ length: Math.min(3, targetRooms.length) }, async () => {
           for (;;) {
+            if (fallbackFull) return;
             const i = nextRoom++;
             if (i >= targetRooms.length) return;
             const r = targetRooms[i];
+            const rkey = `${r.providerId}|${r.channelId}`;
             try {
-              // 历史条数不少（有的主播几百条），多翻两页，让老文件也能对上 live_id
-              for (let page = 1; page <= 3; page++) {
-                const { list, pagination } = await blt.recordHistory(r.channelId, r.providerId, { page, pageSize: 200 });
-                for (const rec of list) {
-                  if (!rec.video_file) continue;
-                  const dir = path.dirname(rec.video_file);
-                  const nameNoExt = path.basename(rec.video_file, path.extname(rec.video_file));
-                  const base = stripPart(nameNoExt);
-                  next.set(historyKey(dir, base), {
-                    id: rec.id,
-                    liveId: rec.live_id,
-                    title: rec.title,
-                    liveStartMs: rec.live_start_time,
-                    recordStartMs: rec.record_start_time,
-                    recordEndMs: rec.record_end_time,
-                    durationSec: rec.video_duration,
-                    danmaNum: rec.danma_num,
-                    interactNum: rec.interact_num,
-                    videoFile: rec.video_file
-                  });
+              if (!modeFull && nextRev.has(rkey)) {
+                const res = await fetchRoomHistorySince(r, next, nextRev.get(rkey));
+                if (!res || res.epoch !== nextEpoch) {
+                  // 引擎重启/历史重置/旧版引擎：退回全量重建
+                  fallbackFull = true;
+                  return;
                 }
-                const total = pagination && pagination.total;
-                if (!list.length || list.length < 200 || (total && page * 200 >= total)) break;
+                nextRev.set(rkey, res.revision);
+              } else {
+                const meta = await fetchRoomHistoryFull(r, next);
+                if (meta) {
+                  if (meta.epoch) nextEpoch = meta.epoch;
+                  nextRev.set(rkey, meta.revision);
+                }
               }
             } catch (e) {
-              /* 单个房间失败不影响整体 */
+              /* 单个房间失败不影响整体；保持旧数据与旧版本号，下一轮重试 */
             }
           }
         });
         await Promise.all(workers);
+        if (fallbackFull) {
+          modeFull = true;
+          continue;
+        }
         historyMap = next;
+        historyEpoch = nextEpoch;
+        historyRoomRev = nextEpoch ? nextRev : new Map();
         historyAt = Date.now();
         if (!historyPending) break;
         targetRooms = historyPending;
         historyPending = null;
+        modeFull = true;
       }
       return historyMap;
     } catch (e) {

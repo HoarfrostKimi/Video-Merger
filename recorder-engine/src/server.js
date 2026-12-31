@@ -80,7 +80,8 @@ export function createEngineServer(engine, { token, log = () => {}, onShutdown =
         const platform = url.searchParams.get('platform') || '';
         const page = Number(url.searchParams.get('page')) || 1;
         const pageSize = Number(url.searchParams.get('pageSize')) || 100;
-        const result = engine.history.queryRecordsByRoomAndPlatform({ room_id: roomId, platform, page, pageSize });
+        const sinceRev = url.searchParams.get('sinceRev');
+        const result = engine.history.queryRecordsByRoomAndPlatform({ room_id: roomId, platform, page, pageSize, sinceRev });
         sendJson(res, 200, result);
         return;
       }
