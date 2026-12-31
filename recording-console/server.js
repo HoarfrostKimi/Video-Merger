@@ -568,6 +568,17 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, stats: library.stats(), rooms: rooms.list.length });
   }
 
+  // 「录完即合」候选：已结束的录制场次（带真实文件路径），供主进程自动合并器轮询
+  if (p === '/api/merge-candidates' && method === 'GET') {
+    const rooms = await getRooms();
+    await library.refresh(activeRecordPaths(rooms.list), false);
+    const list = library.listMergeCandidates({
+      after: Number(url.searchParams.get('after')) || 0,
+      limit: Number(url.searchParams.get('limit')) || 20
+    });
+    return sendJson(res, 200, { candidates: list, now: Date.now() });
+  }
+
   if (p === '/api/overview' && method === 'GET') {
     const [rooms, disk] = await Promise.all([getRooms(), diskInfo()]);
     const lib = library.stats();

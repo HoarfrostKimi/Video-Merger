@@ -19,6 +19,7 @@
 - 录播引擎改为内置无头常驻服务：整合 biliLive-tools 录制核心与配置迁移，去除外部软件与界面依赖
 - 录播后端补全：整包拷入 biliLive-tools 录制源码（全平台），启用 BililiveRecorder.Cli/mesio 专用引擎并随包携带，支持 recorderType 选择；开发默认 debug 启动
 - 录播设置页支持编辑录制设置/平台画质与Cookie并展示引擎实时指标；房间支持画质/分段/引擎覆写；config:load 脱敏录播Cookie
+- 新增录完自动合并（事件索引驱动，可设置开关）、录播配置每日备份与录制防睡眠，修复诊断报告 historyEpoch
 
 ### 工程与维护
 

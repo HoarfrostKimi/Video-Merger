@@ -28,6 +28,7 @@ interface DraftConfig {
   inputFolder2: string
   autoCleanEnabled: boolean
   autoCleanDays: number
+  autoMergeAfterRecord: boolean
   autoMergeEnabled: boolean
   autoMergeTime: string
   autoMergeUpload: boolean
@@ -63,6 +64,7 @@ const initialDraft: DraftConfig = {
   controlPassword: '',
   autoCleanEnabled: false,
   autoCleanDays: 7,
+  autoMergeAfterRecord: true,
   autoMergeEnabled: false,
   autoMergeTime: '03:00',
   autoMergeUpload: false,
@@ -86,6 +88,7 @@ function buildDraftFromConfig(cfg: AppConfig): DraftConfig {
     controlPassword: cfg.controlPassword ?? '',
     autoCleanEnabled: cfg.autoCleanEnabled ?? false,
     autoCleanDays: cfg.autoCleanDays ?? 7,
+    autoMergeAfterRecord: cfg.autoMergeAfterRecord ?? true,
     autoMergeEnabled: cfg.autoMergeEnabled ?? false,
     autoMergeTime: cfg.autoMergeTime || '03:00',
     autoMergeUpload: cfg.autoMergeUpload ?? false,
@@ -399,10 +402,16 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         </div>
         <Text type="secondary" style={{ ...descStyle, marginTop: -4 }}>超过该天数的场次会被自动清理（进回收站）</Text>
 
-        <Divider orientation="left" plain style={sectionTitleStyle}>定时合并</Divider>
+        <Divider orientation="left" plain style={sectionTitleStyle}>合并</Divider>
 
         <div style={settingRowStyle}>
-          <Text style={labelStyle}>定时自动合并</Text>
+          <Text style={labelStyle}>录完自动合并</Text>
+          <Switch checked={draft.autoMergeAfterRecord} onChange={(checked) => dispatchDraft({ type: 'update', key: 'autoMergeAfterRecord', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" />
+        </div>
+        <Text type="secondary" style={descStyle}>每场录制结束、文件稳定后自动合并成 MP4（不再等扫描/凌晨定时）；App 需保持运行（托盘运行也算）</Text>
+
+        <div style={settingRowStyle}>
+          <Text style={labelStyle}>定时自动合并（兜底）</Text>
           <Switch checked={draft.autoMergeEnabled} onChange={(checked) => dispatchDraft({ type: 'update', key: 'autoMergeEnabled', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" />
         </div>
         <Text type="secondary" style={descStyle}>每天到设定时间自动合并「昨天」场次；关机错过时间点当天启动后补跑一次</Text>

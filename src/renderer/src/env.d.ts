@@ -138,6 +138,8 @@ interface AppConfig {
   autoCleanEnabled?: boolean
   /** 自动清理保留天数（默认 7 天） */
   autoCleanDays?: number
+  /** 录完自动合并：每场录制结束并稳定后自动合并为 MP4（默认开启） */
+  autoMergeAfterRecord?: boolean
   /** 定时自动合并：到点自动扫描并合并所有待合并分组（默认关闭） */
   autoMergeEnabled?: boolean
   /** 定时自动合并时间，格式 HH:mm（24 小时制） */

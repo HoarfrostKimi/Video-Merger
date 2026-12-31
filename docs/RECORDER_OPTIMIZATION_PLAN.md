@@ -450,3 +450,11 @@
 - 房间编辑弹窗支持画质/分段/录制引擎房间级覆写（null 清除跟随全局）；
 - `GET /api/engine/metrics` 代理引擎指标；主进程 `config:load` 对渲染层脱敏录播 Cookie；
 - 验证：`test:engine` 5 项、`test:recording` 104 项、SettingsPanel/房间面板/配置相关 Vitest 30 项、双 tsc、ESLint、边界检查、`check:docs` 通过（未运行全量 `check:all`/未打包）。
+
+### 2027-01-01 第 8 批（Tier1 录完即合 + 备份/防睡眠/指标修复）
+
+- **录完即合**：`recording-console` 新增 `listMergeCandidates` 与 `GET /api/merge-candidates`；`src/main/autoMergeCompleted.ts` 每 30s 自动合并新结束场次（首启 since=now-10min 保护、去重/重试/输出已存在跳过）；主设置抽屉新增「录完自动合并」开关（默认开）。
+- **自动备份**：新增 `src/main/recorderBackup.ts`，启动后与每 6h 备份 config/rooms/secrets/history 到 `recorder/backups/`（24h 节流、7 天/10 份保留）。
+- **防睡眠**：录制中通过 `powerSaveBlocker.prevent-app-suspension` 阻止系统睡眠。
+- **修复**：诊断报告白名单把 `historyEpoch` 按字符串处理，不再丢失 epoch。
+- 验证：`test:engine` 5 项、`test:recording` 108 项、新增/相关 Vitest（autoMergeCompleted 16、recorderBackup 12、recorderMetrics/诊断 等）通过、双 tsc、ESLint、`check:docs` 通过（未运行全量 `check:all`/未打包）。

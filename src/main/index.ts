@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor, powerSaveBlocker } from 'electron'
 import { join, basename } from 'path'
 import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
@@ -68,6 +68,12 @@ import {
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
 import { registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
+import { createRecorderBackup } from './recorderBackup'
+import {
+  startAutoMergeCompletedTimer,
+  stopAutoMergeCompletedTimer,
+  type MergeCandidate
+} from './autoMergeCompleted'
 import { PASSWORD_MASK } from './authUtils'
 import * as mergedFiles from './mergedFiles'
 import {
@@ -1617,6 +1623,13 @@ process.on('unhandledRejection', (reason) => {
   })
 })
 
+// 后台维护定时器（备份/防睡眠），退出时清理
+let maintenanceTimers: NodeJS.Timeout[] = []
+function stopBackgroundMaintenance(): void {
+  for (const t of maintenanceTimers) clearTimeout(t)
+  maintenanceTimers = []
+}
+
 // 应用启动
 app.whenReady().then(() => {
   // 主进程统一运行日志：尽早把 console 输出镜像到 userData/logs/app-YYYY-MM-DD.log（脱敏、按天/大小轮转）
@@ -1719,6 +1732,65 @@ app.whenReady().then(() => {
     saveLastRunDate: (date) => { saveConfig({ autoMergeLastRunDate: date }) }
   })
 
+  // 录完即合：轮询录播服务的已结束场次，自动合并为 MP4（不依赖手动扫描/凌晨定时任务）
+  startAutoMergeCompletedTimer({
+    fetchCandidates: async (after) => {
+      const res = await requestRecordingApi({ method: 'GET', path: `/api/merge-candidates?after=${after}&limit=20` })
+      if (!res || !res.ok) return []
+      const data = res.data as { candidates?: MergeCandidate[] } | undefined
+      return data && Array.isArray(data.candidates) ? data.candidates : []
+    },
+    mergeFiles: async (filePaths, outputPath) => mergeVideos(filePaths, outputPath, () => { /* 录完即合不对外上报进度 */ }, `rec-${Date.now()}`),
+    getConfig: loadConfig,
+    recordMergedSession: recordMergedSessionFromPaths,
+    statePath: join(app.getPath('userData'), 'auto-merge-after-record.json')
+  })
+
+  // 后台维护：录播配置/密钥每日备份 + 录制中阻止系统睡眠
+  function startBackgroundMaintenance(): void {
+    const backup = createRecorderBackup({ userDataDir: app.getPath('userData') })
+    const runBackup = (): void => {
+      const res = backup.runBackupOnce()
+      if (res.ok && !res.skipped) appendAppLog('info', 'recorder-backup', `已备份录播配置与密钥到 ${res.dir}`)
+      else if (!res.ok) appendAppLog('warn', 'recorder-backup', `备份失败：${res.error || '未知错误'}`)
+    }
+    const backupDelay = setTimeout(runBackup, 8000)
+    backupDelay.unref?.()
+    const backupTimer = setInterval(runBackup, 6 * 60 * 60 * 1000)
+    backupTimer.unref?.()
+    maintenanceTimers.push(backupDelay, backupTimer)
+
+    let blockerId: number | null = null
+    const refreshPowerBlocker = async (): Promise<void> => {
+      let recording = 0
+      try {
+        const res = await requestRecordingApi({ method: 'GET', path: '/api/overview' })
+        if (res && res.ok) {
+          const data = res.data as { rooms?: { recording?: number } } | undefined
+          recording = Number(data?.rooms?.recording) || 0
+        }
+      } catch {
+        recording = 0
+      }
+      if (recording > 0) {
+        if (blockerId === null || !powerSaveBlocker.isStarted(blockerId)) {
+          blockerId = powerSaveBlocker.start('prevent-app-suspension')
+        }
+      } else if (blockerId !== null) {
+        try { powerSaveBlocker.stop(blockerId) } catch { /* ignore */ }
+        blockerId = null
+      }
+    }
+    const powerInitial = setTimeout(() => { void refreshPowerBlocker() }, 15000)
+    powerInitial.unref?.()
+    const powerTimer = setInterval(() => { void refreshPowerBlocker() }, 20000)
+    powerTimer.unref?.()
+    maintenanceTimers.push(powerInitial, powerTimer)
+  }
+
+  // 后台维护：录播配置/密钥每日备份 + 录制中阻止系统睡眠
+  startBackgroundMaintenance()
+
   // 后台运行模式：创建托盘图标
   if (config.runInBackground) {
     createTray()
@@ -1769,6 +1841,8 @@ app.on('before-quit', () => {
   cleanup.stopAutoCleanup()
   stopFileServer()
   stopAutoMergeTimer()
+  stopAutoMergeCompletedTimer()
+  stopBackgroundMaintenance()
   // 把缓冲里的最后几行运行日志写盘
   try { flushAppLogs() } catch { /* ignore */ }
 })

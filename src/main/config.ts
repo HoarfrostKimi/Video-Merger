@@ -47,6 +47,8 @@ export interface AppConfig {
   autoMergeTime?: string
   /** 定时合并完成后自动打开 B站投稿页 */
   autoMergeUpload?: boolean
+  /** 录完即合：录制场次结束后自动合并为 MP4（默认开启，仅显式 false 关闭） */
+  autoMergeAfterRecord?: boolean
   /** 投稿引擎：extension（兼容扩展方案）| cdp（主进程接管浏览器） */
   uploadEngine?: 'extension' | 'cdp'
   /** 投稿可见范围（CDP 方案用），默认「仅自己可见」（隐私优先） */

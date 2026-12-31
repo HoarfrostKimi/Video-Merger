@@ -90,7 +90,7 @@ describe('录制引擎指标小节（每日故障报告）', () => {
     recording: 2,
     backoffRooms: 1,
     historyRevision: 12,
-    historyEpoch: 3,
+    historyEpoch: 'mg1x2y3-a1b2c3:0',
   }
 
   it('buildReport(date, { engineMetrics }) 在「今日概览」之后、「给 AI 的排查说明」之前包含录制引擎指标与关键数值', () => {
@@ -105,7 +105,7 @@ describe('录制引擎指标小节（每日故障报告）', () => {
     expect(md).toContain('- 内存：RSS 85.3 MB / Heap 已用 42.2 MB')
     expect(md).toContain('- 事件循环延迟 p99：12.3 ms')
     expect(md).toContain('- 房间：共 8 个 · 录制中 2 个 · 退避中 1 个')
-    expect(md).toContain('- 历史版本：revision 12 / epoch 3')
+    expect(md).toContain('- 历史版本：revision 12 / epoch mg1x2y3-a1b2c3:0')
     expect(md).not.toContain('未运行或暂时无法连接')
 
     const overviewIdx = md.indexOf('## 今日概览')

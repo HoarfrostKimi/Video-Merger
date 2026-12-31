@@ -62,7 +62,7 @@ const FULL_METRICS = {
   recording: 2,
   backoffRooms: 1,
   historyRevision: 12,
-  historyEpoch: 3,
+  historyEpoch: 'mg1x2y3-a1b2c3:0',
 }
 
 const openServers: TestMetricsServer[] = []
@@ -190,9 +190,20 @@ describe('pickRecorderMetrics 白名单裁剪', () => {
       rooms: 5,
       recording: '2',
       heapUsedMB: Number.NaN,
-      historyEpoch: 0,
+      historyEpoch: 'mg1x2y3-a1b2c3:0',
       extra: { nested: true },
-    })).toEqual({ ok: false, engine: 'video-merger-recorder', rooms: 5, historyEpoch: 0 })
+    })).toEqual({ ok: false, engine: 'video-merger-recorder', rooms: 5, historyEpoch: 'mg1x2y3-a1b2c3:0' })
+  })
+
+  it('historyEpoch 按字符串保留（引擎实际返回 `${epochBase}:${generation}`），数字形态被丢弃', () => {
+    expect(pickRecorderMetrics({ rooms: 1, historyEpoch: 3 })).toEqual({ rooms: 1 })
+    expect(pickRecorderMetrics({ rooms: 1, historyEpoch: '  ' })).toEqual({ rooms: 1 })
+    expect(pickRecorderMetrics({ historyEpoch: 'mg1x2y3-a1b2c3:0' })).toEqual({ historyEpoch: 'mg1x2y3-a1b2c3:0' })
+    // 控制字符清理 + 限长 80 字符
+    const dirty = pickRecorderMetrics({ historyEpoch: `abc\n## 注入\r\n${'z'.repeat(200)}` })
+    expect(dirty?.historyEpoch).not.toMatch(/[\r\n]/)
+    expect(dirty?.historyEpoch?.startsWith('abc ## 注入')).toBe(true)
+    expect(dirty?.historyEpoch?.length).toBeLessThanOrEqual(80)
   })
 })
 
@@ -209,8 +220,23 @@ describe('formatRecorderMetricsSection 生成报告小节', () => {
     expect(text).toContain('- 内存：RSS 85.3 MB / Heap 已用 42.2 MB')
     expect(text).toContain('- 事件循环延迟 p99：12.3 ms')
     expect(text).toContain('- 房间：共 8 个 · 录制中 2 个 · 退避中 1 个')
-    expect(text).toContain('- 历史版本：revision 12 / epoch 3')
+    expect(text).toContain('- 历史版本：revision 12 / epoch mg1x2y3-a1b2c3:0')
     expect(text).not.toContain('未运行或暂时无法连接')
+  })
+
+  it('历史版本：仅有 epoch 字符串时也能输出；revision 缺失或 epoch 缺失时不出现 undefined', () => {
+    const epochOnly = formatRecorderMetricsSection({ ok: true, historyEpoch: 'mg1x2y3-a1b2c3:1' }).join('\n')
+    expect(epochOnly).toContain('- 历史版本：epoch mg1x2y3-a1b2c3:1')
+    expect(epochOnly).not.toContain('undefined')
+
+    const revOnly = formatRecorderMetricsSection({ ok: true, historyRevision: 12 }).join('\n')
+    expect(revOnly).toContain('- 历史版本：revision 12\n')
+    expect(revOnly).not.toContain('epoch')
+    expect(revOnly).not.toContain('undefined')
+
+    // 数字形态的 historyEpoch 不再被渲染（与 pickRecorderMetrics 白名单保持一致）
+    const legacyNumeric = formatRecorderMetricsSection({ ok: true, historyEpoch: 3 }).join('\n')
+    expect(legacyNumeric).not.toContain('历史版本')
   })
 
   it('超过 1 小时的运行时长按「小时 分 秒」展示', () => {

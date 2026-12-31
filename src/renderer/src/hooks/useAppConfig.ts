@@ -28,6 +28,7 @@ export function useAppConfig() {
   const [controlPassword, setControlPassword] = useState('')
   const [autoCleanEnabled, setAutoCleanEnabled] = useState(false)
   const [autoCleanDays, setAutoCleanDays] = useState(7)
+  const [autoMergeAfterRecord, setAutoMergeAfterRecord] = useState(true)
   const [autoMergeEnabled, setAutoMergeEnabled] = useState(false)
   const [autoMergeTime, setAutoMergeTime] = useState('03:00')
   const [autoMergeUpload, setAutoMergeUpload] = useState(false)
@@ -55,6 +56,7 @@ export function useAppConfig() {
     if (cfg.controlPassword !== undefined) setControlPassword(cfg.controlPassword)
     if (cfg.autoCleanEnabled !== undefined) setAutoCleanEnabled(cfg.autoCleanEnabled)
     if (cfg.autoCleanDays !== undefined) setAutoCleanDays(cfg.autoCleanDays)
+    if (cfg.autoMergeAfterRecord !== undefined) setAutoMergeAfterRecord(cfg.autoMergeAfterRecord)
     if (cfg.autoMergeEnabled !== undefined) setAutoMergeEnabled(cfg.autoMergeEnabled)
     if (cfg.autoMergeTime) setAutoMergeTime(cfg.autoMergeTime)
     if (cfg.autoMergeUpload !== undefined) setAutoMergeUpload(cfg.autoMergeUpload)
@@ -106,6 +108,7 @@ export function useAppConfig() {
     }
     if (newConfig.autoCleanEnabled !== undefined) setAutoCleanEnabled(newConfig.autoCleanEnabled)
     if (newConfig.autoCleanDays !== undefined) setAutoCleanDays(newConfig.autoCleanDays)
+    if (newConfig.autoMergeAfterRecord !== undefined) setAutoMergeAfterRecord(newConfig.autoMergeAfterRecord)
     if (newConfig.autoMergeEnabled !== undefined) setAutoMergeEnabled(newConfig.autoMergeEnabled)
     if (newConfig.autoMergeTime !== undefined) setAutoMergeTime(newConfig.autoMergeTime)
     if (newConfig.autoMergeUpload !== undefined) setAutoMergeUpload(newConfig.autoMergeUpload)
@@ -144,6 +147,7 @@ export function useAppConfig() {
     controlPassword, setControlPassword,
     autoCleanEnabled, setAutoCleanEnabled,
     autoCleanDays, setAutoCleanDays,
+    autoMergeAfterRecord, setAutoMergeAfterRecord,
     autoMergeEnabled, setAutoMergeEnabled,
     autoMergeTime, setAutoMergeTime,
     autoMergeUpload, setAutoMergeUpload,

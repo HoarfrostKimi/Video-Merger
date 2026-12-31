@@ -959,6 +959,49 @@ function scanStats() {
   };
 }
 
+// 「录完即合」候选：已结束、文件仍在、结束时间晚于 after 的录制场次（按 endMs 升序）。
+// 依赖当前 cache.sessions（调用方先 refresh）；合并成品（kind=merged）与录制中的场次一律不返回。
+function listMergeCandidates(opts = {}) {
+  const rawAfter = Number(opts.after);
+  const after = Number.isFinite(rawAfter) && rawAfter > 0 ? rawAfter : 0;
+  const rawLimit = Number(opts.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 20;
+  const out = [];
+  for (const s of cache.sessions) {
+    if (!s || s.kind !== 'record' || s.recording) continue;
+    if (!Array.isArray(s.files) || s.files.length === 0) continue;
+    if (!Number.isFinite(s.endMs) || s.endMs <= after) continue;
+    const files = [];
+    let allExist = true;
+    for (const f of s.files) {
+      if (!f || typeof f.path !== 'string' || !f.path) {
+        allExist = false;
+        break;
+      }
+      if (!fs.existsSync(f.path)) {
+        allExist = false;
+        break;
+      }
+      files.push({ name: f.name, path: f.path, size: f.size });
+    }
+    if (!allExist) continue;
+    out.push({
+      id: s.id,
+      dir: s.dir,
+      platform: s.platform,
+      owner: s.owner,
+      title: s.title,
+      startMs: s.startMs,
+      endMs: s.endMs,
+      liveId: (s.meta && s.meta.liveId) || null,
+      files,
+      totalSize: s.totalSize
+    });
+  }
+  out.sort((a, b) => a.endMs - b.endMs);
+  return out.slice(0, limit);
+}
+
 module.exports = {
   refresh,
   refreshHistory,
@@ -973,6 +1016,7 @@ module.exports = {
   scanStats,
   flushIndex,
   closeWatchers,
+  listMergeCandidates,
   get cache() {
     return cache;
   }

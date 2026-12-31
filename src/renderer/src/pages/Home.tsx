@@ -352,6 +352,7 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           inputFolder2: config.inputFolders[1] || '',
           autoCleanEnabled: config.autoCleanEnabled,
           autoCleanDays: config.autoCleanDays,
+          autoMergeAfterRecord: config.autoMergeAfterRecord,
           autoMergeEnabled: config.autoMergeEnabled,
           autoMergeTime: config.autoMergeTime,
           autoMergeUpload: config.autoMergeUpload,

@@ -20,7 +20,8 @@ export interface RecorderMetricsSnapshot {
   recording?: number
   backoffRooms?: number
   historyRevision?: number
-  historyEpoch?: number
+  /** 引擎进程代次（字符串：`${epochBase}:${generation}`，重启即变化），用于诊断引擎是否发生过重启/历史重置 */
+  historyEpoch?: string
   [key: string]: unknown
 }
 
@@ -45,16 +46,16 @@ const NUMERIC_FIELDS = [
   'recording',
   'backoffRooms',
   'historyRevision',
-  'historyEpoch',
 ] as const
-const STRING_FIELDS = ['engine', 'version'] as const
+// historyEpoch 在引擎侧是字符串（`${epochBase}:${generation}`），必须按字符串白名单处理，否则会被整体丢弃
+const STRING_FIELDS = ['engine', 'version', 'historyEpoch'] as const
 
 interface RecorderDaemonEndpoint {
   port: number
   token: string
 }
 
-/** 去掉控制字符（连续空白折叠为单个空格）并限长；仅用于 engine / version 这类引擎自报的标识文本 */
+/** 去掉控制字符（连续空白折叠为单个空格）并限长；仅用于 engine / version / historyEpoch 这类引擎自报的标量文本 */
 function sanitizeScalarString(value: string): string {
   let out = ''
   for (const ch of value) {
@@ -230,11 +231,11 @@ export function formatRecorderMetricsSection(metrics: Record<string, unknown> | 
     }
 
     const revision = toNumber(snap.historyRevision)
-    const epoch = toNumber(snap.historyEpoch)
-    if (revision !== null || epoch !== null) {
+    const epoch = toText(snap.historyEpoch)
+    if (revision !== null || epoch) {
       const parts: string[] = []
       if (revision !== null) parts.push(`revision ${Math.round(revision)}`)
-      if (epoch !== null) parts.push(`epoch ${Math.round(epoch)}`)
+      if (epoch) parts.push(`epoch ${epoch}`)
       body.push(`- 历史版本：${parts.join(' / ')}`)
     }
   }

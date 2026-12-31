@@ -14,7 +14,7 @@ export interface SanitizeOptions {
 const BOOL_KEYS = new Set([
   'darkMode', 'autoOpenWebsite', 'autoOpenFolder', 'autoCloseBrowser', 'autoCloseApp',
   'runInBackground', 'controlEnabled', 'pluginLinkage',
-  'autoCleanEnabled', 'autoMergeEnabled', 'autoMergeUpload'
+  'autoCleanEnabled', 'autoMergeEnabled', 'autoMergeUpload', 'autoMergeAfterRecord'
 ])
 
 const STRING_KEYS = new Set([
