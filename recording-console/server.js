@@ -327,6 +327,7 @@ async function normalizeRoom(r) {
     providerId: r.providerId,
     platform: PLATFORM_LABEL[r.providerId] || r.providerId,
     channelId: String(r.channelId),
+    liveId: (li && li.liveId) || '',
     url: r.channelURL || '',
     name: r.remarks || owner || String(r.channelId),
     remarks: r.remarks || '',

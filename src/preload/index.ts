@@ -65,8 +65,8 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getRecordingConsoleStatus: () => invokeApi('recording:getStatus'),
   retryRecordingConsole: () => invokeApi('recording:retry'),
   openRecordingMonitorWall: () => invokeApi<{ success?: boolean; message?: string }>('recording:openMonitorWall'),
-  /** 同步监控室要订阅的直播间实时弹幕（仅 B 站房间生效），由主进程维护长连接 */
-  syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string }>) =>
+  /** 同步监控室要订阅的抖音直播间实时弹幕，由主进程维护长连接 */
+  syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string; liveId?: string }>) =>
     invokeApi('live-danmaku:sync', { rooms }),
   /** 监听主进程转发来的直播间实时弹幕 */
   onLiveDanmaku: (

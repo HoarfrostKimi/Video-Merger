@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
-// 监控室真实弹幕：协议解包/WBI 签名/订阅筛选纯逻辑 + 页面显示隐藏、无底部进度条
+// 监控室抖音实时弹幕：biliLive-tools 同款协议解包/签名/订阅筛选纯逻辑 + 页面显示隐藏、无底部进度条
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import React from 'react'
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
-import { deflateSync, brotliCompressSync } from 'zlib'
+import { gzipSync } from 'zlib'
 import {
   DANMAKU_LANE_COUNT,
   DANMAKU_MAX_LENGTH,
   DANMAKU_VISIBLE_KEY,
   collectDanmakuTargets,
   danmakuDurationMs,
-  isBilibiliRoom,
   isDanmakuLaneBusy,
+  isDouyinRoom,
   loadDanmakuVisible,
   normalizeDanmakuText,
   pickDanmakuLane,
@@ -20,13 +20,10 @@ import {
 } from '../src/renderer/src/components/recording/monitorDanmaku'
 import {
   LiveDanmakuHub,
-  buildWbiMixinKey,
-  buildWbiQuery,
-  decodeDanmakuPackets,
-  encodeDanmakuPacket,
-  parseDanmakuBody,
-  wbiKeyFromUrl,
-} from '../src/main/bilibiliDanmaku'
+  buildDouyinWsUrl,
+  decodeDouyinChatMessage,
+  decodeDouyinPushFrame,
+} from '../src/main/douyinDanmaku'
 
 vi.mock('../src/renderer/src/components/recording/livePlayer', () => ({
   startRoomLivePlayback: () => ({ destroy: () => undefined }),
@@ -45,15 +42,52 @@ function fakeStorage(): DanmakuStorageLike {
   }
 }
 
-/** 手工拼一帧 B 站弹幕协议包（用于测试解包）。 */
-function rawFrame(op: number, ver: number, body: Buffer): Buffer {
-  const header = Buffer.alloc(16)
-  header.writeInt32BE(16 + body.length, 0)
-  header.writeInt16BE(16, 4)
-  header.writeInt16BE(ver, 6)
-  header.writeInt32BE(op, 8)
-  header.writeInt32BE(0, 12)
-  return Buffer.concat([header, body])
+// ---- 测试用最小 protobuf 编码器（仅用于拼出抖音服务端同构帧） ----
+function varint(value: bigint | number): Buffer {
+  let n = typeof value === 'bigint' ? value : BigInt(value)
+  const out: number[] = []
+  do {
+    let byte = Number(n & 0x7fn)
+    n >>= 7n
+    if (n > 0n) byte |= 0x80
+    out.push(byte)
+  } while (n > 0n)
+  return Buffer.from(out)
+}
+
+function bytesField(fieldNo: number, body: Buffer): Buffer {
+  return Buffer.concat([varint((fieldNo << 3) | 2), varint(body.length), body])
+}
+
+function stringField(fieldNo: number, value: string): Buffer {
+  return bytesField(fieldNo, Buffer.from(value, 'utf8'))
+}
+
+function varintField(fieldNo: number, value: bigint | number): Buffer {
+  return Buffer.concat([varint((fieldNo << 3) | 0), varint(value)])
+}
+
+function makeChatPayload(text: string, nickName: string): Buffer {
+  const user = stringField(3, nickName)
+  return Buffer.concat([bytesField(2, user), stringField(3, text)])
+}
+
+function makePushFrame(payload: Buffer, opts: { logId?: bigint; needAck?: boolean; internalExt?: string } = {}): Buffer {
+  return Buffer.concat([
+    varintField(2, opts.logId ?? 123456n),
+    bytesField(8, payload),
+  ])
+}
+
+function makeResponse(messages: Array<{ method: string; payload: Buffer }>, opts: { needAck?: boolean; internalExt?: string } = {}): Buffer {
+  const parts: Buffer[] = []
+  for (const msg of messages) {
+    const message = Buffer.concat([stringField(1, msg.method), bytesField(2, msg.payload)])
+    parts.push(bytesField(1, message))
+  }
+  if (opts.internalExt) parts.push(stringField(5, opts.internalExt))
+  if (opts.needAck) parts.push(varintField(9, 1))
+  return Buffer.concat(parts)
 }
 
 describe('monitorDanmaku 纯逻辑', () => {
@@ -74,20 +108,24 @@ describe('monitorDanmaku 纯逻辑', () => {
     expect(loadDanmakuVisible(storage)).toBe(true)
   })
 
-  it('识别 B 站房间并只挑出正在直播、房间号合法的目标', () => {
-    expect(isBilibiliRoom({ providerId: 'Bilibili' })).toBe(true)
-    expect(isBilibiliRoom({ platform: '哔哩哔哩' })).toBe(true)
-    expect(isBilibiliRoom({ platform: 'bilibili' })).toBe(true)
-    expect(isBilibiliRoom({ providerId: 'DouYin', platform: '抖音' })).toBe(false)
+  it('识别抖音房间并只挑出正在直播、频道标识合法的目标（含自定义频道号与 liveId）', () => {
+    expect(isDouyinRoom({ providerId: 'DouYin' })).toBe(true)
+    expect(isDouyinRoom({ platform: '抖音' })).toBe(true)
+    expect(isDouyinRoom({ platform: 'douyin' })).toBe(true)
+    expect(isDouyinRoom({ providerId: 'HuYa', platform: '虎牙' })).toBe(false)
 
     const targets = collectDanmakuTargets([
-      { id: 'a', living: true, providerId: 'Bilibili', platform: '哔哩哔哩', channelId: '1001' },
-      { id: 'b', living: false, providerId: 'Bilibili', platform: '哔哩哔哩', channelId: '1002' },
-      { id: 'c', living: true, providerId: 'DouYin', platform: '抖音', channelId: '1003' },
-      { id: 'd', living: true, providerId: 'Bilibili', platform: '哔哩哔哩', channelId: 'abc' },
-      { id: 'a', living: true, providerId: 'Bilibili', platform: '哔哩哔哩', channelId: '1001' },
+      { id: 'a', living: true, providerId: 'DouYin', platform: '抖音', channelId: '55434064794', liveId: '7718719711470816026' },
+      { id: 'b', living: true, providerId: 'DouYin', platform: '抖音', channelId: 'Seemytry' },
+      { id: 'c', living: false, providerId: 'DouYin', platform: '抖音', channelId: '1002', liveId: '7718719711470816027' },
+      { id: 'd', living: true, providerId: 'HuYa', platform: '虎牙', channelId: '1003' },
+      { id: 'e', living: true, providerId: 'DouYin', platform: '抖音', channelId: '   ' },
+      { id: 'a', living: true, providerId: 'DouYin', platform: '抖音', channelId: '55434064794', liveId: '7718719711470816026' },
     ])
-    expect(targets).toEqual([{ roomId: 'a', channelId: '1001' }])
+    expect(targets).toEqual([
+      { roomId: 'a', channelId: '55434064794', liveId: '7718719711470816026' },
+      { roomId: 'b', channelId: 'Seemytry' },
+    ])
   })
 
   it('滚动时长随文本长度增加且夹在 8s~16s', () => {
@@ -111,49 +149,54 @@ describe('monitorDanmaku 纯逻辑', () => {
   })
 })
 
-describe('bilibiliDanmaku 协议与签名', () => {
-  it('编解码普通包与 zlib / brotli 压缩帧并提取 DANMU_MSG 文本', () => {
-    const payload = JSON.stringify({
-      cmd: 'DANMU_MSG:4:0:2:2:2:2',
-      info: [[], '  主播好厉害  ', [1, '观众甲']],
-    })
-    const inner = encodeDanmakuPacket(5, payload)
-    const decodedPlain = decodeDanmakuPackets(inner)
-    expect(decodedPlain).toHaveLength(1)
-    expect(decodedPlain[0]).toMatchObject({ op: 5, ver: 1 })
-    expect(parseDanmakuBody(decodedPlain[0].body)).toEqual({ text: '主播好厉害', user: '观众甲' })
-
-    const zlibFrame = rawFrame(5, 2, deflateSync(inner))
-    expect(parseDanmakuBody(decodeDanmakuPackets(zlibFrame)[0].body)?.text).toBe('主播好厉害')
-    const brotliFrame = rawFrame(5, 3, brotliCompressSync(inner))
-    expect(parseDanmakuBody(decodeDanmakuPackets(brotliFrame)[0].body)?.text).toBe('主播好厉害')
-  })
-
-  it('忽略非弹幕命令与损坏数据', () => {
-    expect(parseDanmakuBody(Buffer.from('{bad'))).toBeNull()
-    expect(parseDanmakuBody(Buffer.from(JSON.stringify({ cmd: 'INTERACT_WORD', info: [] })))).toBeNull()
-    expect(parseDanmakuBody(Buffer.from(JSON.stringify({ cmd: 'DANMU_MSG', info: [[], '   '] })))).toBeNull()
-    expect(decodeDanmakuPackets(Buffer.from([1, 2, 3]))).toEqual([])
-    // 截断帧直接丢弃
-    const frame = encodeDanmakuPacket(5, 'x')
-    expect(decodeDanmakuPackets(frame.subarray(0, frame.length - 1))).toEqual([])
-  })
-
-  it('WBI key 提取、mixinKey 置换与签名查询串符合固定算法', () => {
-    const imgKey = wbiKeyFromUrl('https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png')
-    const subKey = wbiKeyFromUrl('https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png')
-    expect(imgKey).toBe('7cd084941338484aae1ad9425b84077c')
-    expect(subKey).toBe('4932caff0ff746eab6f01bf08b70ac45')
-    const mixinKey = buildWbiMixinKey(imgKey, subKey)
-    expect(mixinKey).toBe('ea1db124af3c7062474693fa704f4ff8')
-    expect(buildWbiQuery({ id: '123', type: '0' }, mixinKey, 1700000000)).toMatch(
-      /^id=123&type=0&wts=1700000000&w_rid=[0-9a-f]{32}$/,
+describe('douyinDanmaku 协议与签名（biliLive-tools 同款）', () => {
+  it('解包 gzip PushFrame → Response → WebcastChatMessage 并生成 ACK', () => {
+    const chat = makeChatPayload('  主播好厉害  ', '观众甲')
+    const response = makeResponse(
+      [
+        { method: 'WebcastChatMessage', payload: chat },
+        { method: 'WebcastLikeMessage', payload: Buffer.from([0x08, 0x01]) },
+        { method: 'WebcastChatMessage', payload: makeChatPayload('第二条弹幕', '观众乙') },
+      ],
+      { needAck: true, internalExt: 'ext-cursor-1' },
     )
+    const frame = makePushFrame(gzipSync(response), { logId: 998877n })
+    const decoded = decodeDouyinPushFrame(frame)
+    expect(decoded.messages).toEqual([
+      { text: '主播好厉害', user: '观众甲' },
+      { text: '第二条弹幕', user: '观众乙' },
+    ])
+    expect(decoded.ack).toBeTruthy()
+    // ACK 帧携带 logId(字段2) 与 payloadType=internalExt(字段7)
+    expect(decoded.ack!.includes(Buffer.from('ext-cursor-1', 'utf8'))).toBe(true)
+    expect(decoded.ack!.includes(Buffer.from('998877'))).toBe(false)
   })
 
-  it('订阅中心丢弃非法房间号，不建立真实连接', () => {
+  it('忽略损坏帧、空内容与非弹幕消息', () => {
+    expect(decodeDouyinPushFrame(Buffer.from([1, 2, 3]))).toEqual({ messages: [], ack: null })
+    const badGzip = makePushFrame(Buffer.from([0x1f, 0x8b, 0x00, 0x01]))
+    expect(decodeDouyinPushFrame(badGzip)).toEqual({ messages: [], ack: null })
+    const emptyText = makePushFrame(gzipSync(makeResponse([{ method: 'WebcastChatMessage', payload: makeChatPayload('   ', '观众') }])))
+    expect(decodeDouyinPushFrame(emptyText).messages).toEqual([])
+    expect(decodeDouyinChatMessage(Buffer.from([0xff, 0xff]))).toBeNull()
+  })
+
+  it('按 biliLive-tools 参数生成抖音 WSS 地址（含 room_id、signature 与 webmssdk 签名）', () => {
+    const url = buildDouyinWsUrl('7725405736699743010')
+    const parsed = new URL(url)
+    expect(parsed.protocol).toBe('wss:')
+    expect(parsed.pathname).toBe('/webcast/im/push/v2/')
+    expect(parsed.searchParams.get('room_id')).toBe('7725405736699743010')
+    expect(parsed.searchParams.get('app_name')).toBe('douyin_web')
+    expect(parsed.searchParams.get('compress')).toBe('gzip')
+    expect(parsed.searchParams.get('signature')).toBeTruthy()
+    expect(parsed.searchParams.get('signature')).not.toBe('00000000')
+    expect(parsed.searchParams.get('user_unique_id')).toMatch(/^\d+$/)
+  })
+
+  it('订阅中心丢弃非法目标，不建立真实连接', () => {
     const hub = new LiveDanmakuHub(() => undefined)
-    hub.sync(1, [{ roomId: 'r1', channelId: 'not-a-number' }])
+    hub.sync(1, [{ roomId: 'r1', channelId: '' }])
     expect(hub.activeConnectionCount()).toBe(0)
     hub.clearSubscriber(1)
     hub.disposeAll()
@@ -165,9 +208,10 @@ const liveRoom: RecordingRoom = {
   id: 'r1',
   name: '测试主播',
   owner: '测试主播',
-  providerId: 'Bilibili',
-  platform: '哔哩哔哩',
-  channelId: '1001',
+  providerId: 'DouYin',
+  platform: '抖音',
+  channelId: 'Seemytry',
+  liveId: '7725405736699743010',
   living: true,
   autoCheck: true,
 }
@@ -196,11 +240,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('MonitorWall 实时弹幕与底部控件', () => {
-  it('订阅正在直播的 B 站房间，收到真实弹幕后滚动显示在网格上方独立区域', async () => {
+describe('MonitorWall 抖音实时弹幕与底部控件', () => {
+  it('订阅正在直播的抖音房间，收到真实弹幕后滚动显示在网格上方独立区域', async () => {
     const { container } = render(<MonitorWall baseUrl="http://127.0.0.1:43123" rooms={[liveRoom]} loading={false} />)
 
-    expect(syncLiveDanmaku).toHaveBeenCalledWith([{ roomId: 'r1', channelId: '1001' }])
+    expect(syncLiveDanmaku).toHaveBeenCalledWith([
+      { roomId: 'r1', channelId: 'Seemytry', liveId: '7725405736699743010' },
+    ])
     expect(onLiveDanmaku).toHaveBeenCalled()
 
     const danmaku = screen.getByTestId('monitor-danmaku')
@@ -237,12 +283,14 @@ describe('MonitorWall 实时弹幕与底部控件', () => {
     fireEvent.click(screen.getByRole('button', { name: /显示弹幕/ }))
     expect(screen.getByTestId('monitor-danmaku')).toBeTruthy()
     expect(window.localStorage.getItem(DANMAKU_VISIBLE_KEY)).toBe('1')
-    expect(syncLiveDanmaku).toHaveBeenLastCalledWith([{ roomId: 'r1', channelId: '1001' }])
+    expect(syncLiveDanmaku).toHaveBeenLastCalledWith([
+      { roomId: 'r1', channelId: 'Seemytry', liveId: '7725405736699743010' },
+    ])
   })
 
-  it('无正在直播的 B 站房间时提示等待，不渲染任何假弹幕或发送框', () => {
+  it('无正在直播的抖音房间时提示等待，不渲染任何假弹幕或发送框', () => {
     render(<MonitorWall baseUrl="http://127.0.0.1:43123" rooms={[]} loading={false} />)
-    expect(screen.getByText('暂无正在直播的 B 站直播间弹幕')).toBeTruthy()
+    expect(screen.getByText('暂无正在直播的抖音直播间弹幕')).toBeTruthy()
     expect(document.querySelector('.vm-mw-danmaku-form')).toBeNull()
     expect(document.querySelector('.vm-mw-danmaku-input')).toBeNull()
     expect(document.querySelector('.vm-mw-danmaku-item')).toBeNull()

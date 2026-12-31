@@ -1,6 +1,6 @@
 // ipc/liveDanmakuIpc.ts - 监控室实时弹幕 IPC：渲染层同步想订阅的直播间，主进程转发收到的真实弹幕
 import { ipcMain, webContents } from 'electron'
-import { LiveDanmakuHub, type DanmakuTarget } from '../bilibiliDanmaku'
+import { LiveDanmakuHub, type DouyinDanmakuTarget } from '../douyinDanmaku'
 import { getErrorMessage } from '../../shared/errorMessage'
 
 let hub: LiveDanmakuHub | null = null
@@ -21,16 +21,18 @@ function getHub(): LiveDanmakuHub {
   return hub
 }
 
-/** 只保留 roomId/channelId 字段，丢弃渲染层传来的其它内容。 */
-function sanitizeTargets(payload: unknown): DanmakuTarget[] {
+/** 只保留 roomId/channelId/liveId 字段，丢弃渲染层传来的其它内容。 */
+function sanitizeTargets(payload: unknown): DouyinDanmakuTarget[] {
   const rawRooms = payload && typeof payload === 'object' ? (payload as { rooms?: unknown }).rooms : null
   if (!Array.isArray(rawRooms)) return []
-  const out: DanmakuTarget[] = []
+  const out: DouyinDanmakuTarget[] = []
   for (const item of rawRooms) {
     if (!item || typeof item !== 'object') continue
-    const record = item as { roomId?: unknown; channelId?: unknown }
+    const record = item as { roomId?: unknown; channelId?: unknown; liveId?: unknown }
     if (typeof record.roomId !== 'string' || typeof record.channelId !== 'string') continue
-    out.push({ roomId: record.roomId, channelId: record.channelId })
+    const target: DouyinDanmakuTarget = { roomId: record.roomId, channelId: record.channelId }
+    if (typeof record.liveId === 'string') target.liveId = record.liveId
+    out.push(target)
   }
   return out
 }

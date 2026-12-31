@@ -1,4 +1,4 @@
-// MonitorDanmakuStrip.tsx - 监控室顶部独立弹幕槽：订阅 B 站直播间真实弹幕并从右向左滚动，不覆盖监控画面
+// MonitorDanmakuStrip.tsx - 监控室顶部独立弹幕槽：订阅抖音直播间真实弹幕并从右向左滚动，不覆盖监控画面
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   DANMAKU_DRAIN_INTERVAL_MS,
@@ -102,7 +102,7 @@ function MonitorDanmakuStrip({ rooms }: MonitorDanmakuStripProps): JSX.Element {
     }
   }, [])
 
-  // 房间列表刷新后同步订阅集合（只包含正在直播的 B 站房间；主进程按需维护长连接）
+  // 房间列表刷新后同步订阅集合（只包含正在直播的抖音房间；主进程按需维护长连接）
   useEffect(() => {
     const api = window.api
     if (!api?.syncLiveDanmaku) return
@@ -124,7 +124,7 @@ function MonitorDanmakuStrip({ rooms }: MonitorDanmakuStripProps): JSX.Element {
   return (
     <div className="vm-mw-danmaku" data-testid="monitor-danmaku">
       <div className="vm-mw-danmaku-lane" role="region" aria-label="直播间弹幕">
-        {waitingHint && <span className="vm-mw-danmaku-hint">暂无正在直播的 B 站直播间弹幕</span>}
+        {waitingHint && <span className="vm-mw-danmaku-hint">暂无正在直播的抖音直播间弹幕</span>}
         {items.map((item) => (
           <span
             key={item.id}

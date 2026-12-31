@@ -10,8 +10,6 @@
   导出: `hashPassword`、`isPasswordHash`、`safeEqualString`、`verifyPassword`、`parseCookies`、`buildSessionCookie`、`buildClearSessionCookie`、`SessionStore`、`PASSWORD_MASK`、`SESSION_COOKIE_NAME`、`SCRYPT_N`
 - `src/main/autoMerge.ts` — 定时自动合并：扫描 → 合并昨天未完成的场次 → 按开关决定是否投稿
   导出: `runAutoMerge`、`shouldTriggerAutoMerge`、`startAutoMergeTimer`、`stopAutoMergeTimer`
-- `src/main/bilibiliDanmaku.ts` — B 站直播弹幕：WBI 签名取弹幕服务器、匿名 WebSocket 连接、协议编解码与多窗口订阅管理
-  导出: `encodeDanmakuPacket`、`decodeDanmakuPackets`、`parseDanmakuBody`、`wbiKeyFromUrl`、`buildWbiMixinKey`、`buildWbiQuery`、`fetchDanmuRoomInfo`、`LiveDanmakuHub`、`BILIBILI_DANMAKU_UA`
 - `src/main/cleanup.ts` — 自动清理：以「直播场次」为单位，源分段 + 合并 MP4 联动移至回收站（默认关闭，需显式开启）
   导出: `parseSegmentTimestamp`、`selectCleanupTargets`、`listVideoFiles`、`autoCleanupOldFiles`、`cleanupStaleMergeTemps`、`startAutoCleanup`、`stopAutoCleanup`
 - `src/main/config.ts` — 配置管理：读写（脱敏日志 + 原子写入）、缓存、文件监听
@@ -24,6 +22,8 @@
   导出: `sanitizeConfigForDiagnostics`、`buildDiagnosticsZip`
 - `src/main/diagnosticsStore.ts` — 每日故障报告与运行健康存储（纯 Node，无 Electron 依赖）
   导出: `formatDateKey`、`redactDiagnosticText`、`DiagnosticsStore`
+- `src/main/douyinDanmaku.ts` — 抖音直播弹幕：沿用 biliLive-tools 的 DouYinDanma 方式（网页 Cookie + webmssdk 签名 + webcast/im/p
+  导出: `decodeDouyinChatMessage`、`decodeDouyinPushFrame`、`getDouyinUserUniqueId`、`buildDouyinXMsStub`、`createDouyinSignature`、`buildDouyinWsUrl`、`getDouyinCookie`、`resolveDouyinLiveId`、`LiveDanmakuHub`、`DOUYIN_DANMAKU_UA`
 - `src/main/ffmpeg.ts`
   导出: `evaluateDiskReservation`、`getActiveMergeCount`、`cancelAllMerges`、`isFfmpegAvailable`、`formatFfmpegError`、`cancelMerge`、`getActiveMergeTaskId`、`getVideoInfo`、`mergeVideos`、`convertToMp4`
 - `src/main/fileServer.ts` — 本地文件服务器：给 Chrome 扩展提供合并后的视频文件（仅 127.0.0.1）
@@ -115,9 +115,9 @@
   导出: `attachLivePlayer`、`startRoomLivePlayback`
 - `src/renderer/src/components/recording/liveStream.ts` — 直播流取址：直连 biliLive-tools 返回的原始直播地址（FLV/HLS），服务端 ffmpeg 转 HLS 只作兜底
   导出: `detectLiveProtocol`、`requestRoomLiveSource`、`requestLegacyHlsLive`
-- `src/renderer/src/components/recording/monitorDanmaku.ts` — 监控室实时弹幕纯逻辑：显隐本地偏好、文本规范化、滚动时长、空闲轨道选择与 B 站房间订阅筛选
-  导出: `danmakuDurationMs`、`normalizeDanmakuText`、`loadDanmakuVisible`、`saveDanmakuVisible`、`isBilibiliRoom`、`collectDanmakuTargets`、`isDanmakuLaneBusy`、`pickDanmakuLane`、`DANMAKU_VISIBLE_KEY`、`DANMAKU_LANE_COUNT`、`DANMAKU_MAX_LENGTH`、`DANMAKU_MAX_ACTIVE`、`DANMAKU_MAX_QUEUE`、`DANMAKU_DRAIN_INTERVAL_MS`
-- `src/renderer/src/components/recording/MonitorDanmakuStrip.tsx` — 监控室顶部独立弹幕槽：订阅 B 站直播间真实弹幕并从右向左滚动，不覆盖监控画面
+- `src/renderer/src/components/recording/monitorDanmaku.ts` — 监控室实时弹幕纯逻辑：显隐本地偏好、文本规范化、滚动时长、空闲轨道选择与抖音房间订阅筛选
+  导出: `danmakuDurationMs`、`normalizeDanmakuText`、`loadDanmakuVisible`、`saveDanmakuVisible`、`isDouyinRoom`、`collectDanmakuTargets`、`isDanmakuLaneBusy`、`pickDanmakuLane`、`DANMAKU_VISIBLE_KEY`、`DANMAKU_LANE_COUNT`、`DANMAKU_MAX_LENGTH`、`DANMAKU_MAX_ACTIVE`、`DANMAKU_MAX_QUEUE`、`DANMAKU_DRAIN_INTERVAL_MS`
+- `src/renderer/src/components/recording/MonitorDanmakuStrip.tsx` — 监控室顶部独立弹幕槽：订阅抖音直播间真实弹幕并从右向左滚动，不覆盖监控画面
 - `src/renderer/src/components/recording/MonitorWall.tsx` — 监控室黑底多画面监播墙：基础网格 + 每房间跨度，纯函数自动排布与 localStorage 持久化；顶部独立弹幕槽 + 单格 HLS 生命周期由 Monito
 - `src/renderer/src/components/recording/MonitorWallCell.tsx` — 监播墙单格：直连原始直播链接（FLV 低延迟播放，失败兜底服务端 HLS）；换格/停播/清空/卸载时销毁会话；底部仅保留紧凑按钮控件（无音量条/进度条占位）
 - `src/renderer/src/components/recording/monitorWallLayout.ts` — 监播墙纯函数数据模型：基础网格（2/3/4）+ 每个已分配房间的 colSpan/rowSpan 跨度

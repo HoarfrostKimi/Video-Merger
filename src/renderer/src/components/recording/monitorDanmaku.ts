@@ -1,4 +1,4 @@
-// monitorDanmaku.ts - 监控室实时弹幕纯逻辑：显隐本地偏好、文本规范化、滚动时长、空闲轨道选择与 B 站房间订阅筛选
+// monitorDanmaku.ts - 监控室实时弹幕纯逻辑：显隐本地偏好、文本规范化、滚动时长、空闲轨道选择与抖音房间订阅筛选
 // 不依赖 React / DOM（仅可选读取 localStorage），可在 node / vitest 直接跑。
 import type { RecordingRoom } from './recordingApi'
 
@@ -34,6 +34,7 @@ export interface ActiveDanmaku {
 export interface DanmakuTarget {
   roomId: string
   channelId: string
+  liveId?: string
 }
 
 function resolveStorage(injected?: DanmakuStorageLike): DanmakuStorageLike | null {
@@ -70,34 +71,38 @@ export function saveDanmakuVisible(visible: boolean, storage?: DanmakuStorageLik
   }
 }
 
-/** 判断直播间是否来自 B 站（后端 providerId 为 Bilibili，平台展示名为「哔哩哔哩」）。 */
-export function isBilibiliRoom(
+/** 判断直播间是否来自抖音（后端 providerId 为 DouYin，平台展示名为「抖音」）。 */
+export function isDouyinRoom(
   room: { providerId?: string; platform?: string } | null | undefined,
 ): boolean {
   if (!room) return false
   const provider = typeof room.providerId === 'string' ? room.providerId.toLowerCase() : ''
   const platform = typeof room.platform === 'string' ? room.platform.toLowerCase() : ''
-  return provider === 'bilibili' || platform === 'bilibili' || platform.includes('哔哩哔哩') || platform.includes('b站')
+  return provider === 'douyin' || platform === 'douyin' || platform.includes('抖音')
 }
 
 type DanmakuRoomLike = Partial<
-  Pick<RecordingRoom, 'id' | 'living' | 'providerId' | 'platform' | 'channelId'>
+  Pick<RecordingRoom, 'id' | 'living' | 'providerId' | 'platform' | 'channelId' | 'liveId'>
 >
 
 /**
  * 从房间列表挑出需要订阅真实弹幕的直播间：
- * 只在直播中、平台为 B 站、房间号为纯数字；按 roomId 去重。
+ * 只在直播中、平台为抖音、频道标识非空；携带 biliLive-tools 的 liveId 供主进程免二次解析；按 roomId 去重。
  */
 export function collectDanmakuTargets(rooms: DanmakuRoomLike[]): DanmakuTarget[] {
   const out: DanmakuTarget[] = []
   const seen = new Set<string>()
   for (const room of Array.isArray(rooms) ? rooms : []) {
     if (!room || !room.living || !room.id || seen.has(room.id)) continue
-    if (!isBilibiliRoom(room)) continue
+    if (!isDouyinRoom(room)) continue
     const channelId = typeof room.channelId === 'string' ? room.channelId.trim() : ''
-    if (!/^\d{1,15}$/.test(channelId)) continue
+    if (!channelId || channelId.length > 100) continue
     seen.add(room.id)
-    out.push({ roomId: room.id, channelId })
+    const liveIdRaw = typeof room.liveId === 'string' ? room.liveId.trim() : ''
+    const target: DanmakuTarget = /^\d{6,25}$/.test(liveIdRaw)
+      ? { roomId: room.id, channelId, liveId: liveIdRaw }
+      : { roomId: room.id, channelId }
+    out.push(target)
   }
   return out
 }
