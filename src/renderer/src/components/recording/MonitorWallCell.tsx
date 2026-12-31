@@ -1,4 +1,4 @@
-// MonitorWallCell.tsx - 监播墙单格：直连原始直播链接（FLV 低延迟播放，失败兜底服务端 HLS）；换格/停播/清空/卸载时销毁会话
+// MonitorWallCell.tsx - 监播墙单格：直连原始直播链接（FLV 低延迟播放，失败兜底服务端 HLS）；换格/停播/清空/卸载时销毁会话；底部仅保留紧凑按钮控件（无音量条/进度条占位）
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, Spin } from 'antd'
 import {
@@ -34,19 +34,17 @@ function MonitorWallCell({ slot, roomId, room, baseUrl, style }: MonitorWallCell
   const [retryToken, setRetryToken] = useState(0)
   const [paused, setPaused] = useState(false)
   const [muted, setMuted] = useState(true)
-  const [volume, setVolume] = useState(0.8)
 
   const phase: CellPhase =
     roomId == null ? 'empty' : room ? (room.living ? 'live' : 'offline') : 'missing'
   const living = !!room?.living
 
-  // 音量/静音应用到当前 video 元素
+  // 静音状态应用到当前 video 元素
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
     video.muted = muted
-    video.volume = volume
-  }, [muted, volume, phase])
+  }, [muted, phase])
 
   // 单格直播生命周期：直连原始直播链接（FLV 低延迟，失败兜底服务端 HLS）；换房间/停播/重连/卸载时销毁会话。
   useEffect(() => {
@@ -216,19 +214,6 @@ function MonitorWallCell({ slot, roomId, room, baseUrl, style }: MonitorWallCell
             >
               {muted ? <MutedOutlined /> : <SoundOutlined />}
             </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={volume}
-              className="vm-mw-volume"
-              onChange={(e) => {
-                setVolume(Number(e.target.value))
-                setMuted(false)
-              }}
-              title="音量"
-            />
           </div>
         </>
       )}

@@ -1,8 +1,10 @@
-// MonitorWall.tsx - 监控室黑底多画面监播墙：基础网格 + 每房间跨度，纯函数自动排布与 localStorage 持久化；单格 HLS 生命周期由 MonitorWallCell 管理
+// MonitorWall.tsx - 监控室黑底多画面监播墙：基础网格 + 每房间跨度，纯函数自动排布与 localStorage 持久化；顶部独立弹幕槽 + 单格 HLS 生命周期由 MonitorWallCell 管理
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Modal, Select } from 'antd'
-import { SettingOutlined } from '@ant-design/icons'
+import { EyeInvisibleOutlined, EyeOutlined, SettingOutlined } from '@ant-design/icons'
 import MonitorWallCell from './MonitorWallCell'
+import MonitorDanmakuStrip from './MonitorDanmakuStrip'
+import { loadDanmakuVisible, saveDanmakuVisible } from './monitorDanmaku'
 import { PLATFORM_NAMES, type RecordingRoom } from './recordingApi'
 import '../../assets/styles/monitor-wall.css'
 import {
@@ -55,6 +57,13 @@ function MonitorWall({ baseUrl, rooms, loading, variant = 'embedded' }: MonitorW
   const [addColSpan, setAddColSpan] = useState(1)
   const [addRowSpan, setAddRowSpan] = useState(1)
   const [notice, setNotice] = useState('')
+  const [danmakuVisible, setDanmakuVisible] = useState<boolean>(() => loadDanmakuVisible())
+
+  const toggleDanmaku = useCallback((): void => {
+    const next = !danmakuVisible
+    saveDanmakuVisible(next)
+    setDanmakuVisible(next)
+  }, [danmakuVisible])
 
   // 监听外部（其它格子操作 / 其它窗口）写入：同一窗口走自定义事件，跨窗口走 storage 事件。
   useEffect(() => {
@@ -193,13 +202,26 @@ function MonitorWall({ baseUrl, rooms, loading, variant = 'embedded' }: MonitorW
 
   return (
     <div className={`vm-mw-wall ${variant === 'window' ? 'vm-mw-wall--window' : ''}`}>
-      <div className="vm-mw-capsule">
-        <span className="vm-mw-capsule-text">
-          监控室 {wall.layout} × {wall.layout} · 已使用 {placement.occupiedCells} / {placement.totalCells} 格
-        </span>
-        <Button size="small" type="text" icon={<SettingOutlined />} onClick={() => setManageOpen(true)}>
-          管理
-        </Button>
+      <div className="vm-mw-topbar">
+        {danmakuVisible && <MonitorDanmakuStrip />}
+        <div className="vm-mw-capsule">
+          <span className="vm-mw-capsule-text">
+            监控室 {wall.layout} × {wall.layout} · 已使用 {placement.occupiedCells} / {placement.totalCells} 格
+          </span>
+          <Button
+            size="small"
+            type="text"
+            icon={danmakuVisible ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+            onClick={toggleDanmaku}
+            aria-pressed={danmakuVisible}
+            title={danmakuVisible ? '隐藏弹幕' : '显示弹幕'}
+          >
+            {danmakuVisible ? '隐藏弹幕' : '显示弹幕'}
+          </Button>
+          <Button size="small" type="text" icon={<SettingOutlined />} onClick={() => setManageOpen(true)}>
+            管理
+          </Button>
+        </div>
       </div>
 
       <div
