@@ -38,6 +38,22 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+// 防 DNS rebinding：只接受回环 Host（浏览器无法伪造 Host 头指向本机）
+function isLocalHostHeader(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return false;
+  let name = value;
+  if (name.startsWith('[')) {
+    const end = name.indexOf(']');
+    if (end < 0) return false;
+    name = name.slice(1, end);
+  } else {
+    name = name.split(':')[0];
+  }
+  const lower = name.toLowerCase();
+  return lower === '127.0.0.1' || lower === 'localhost' || lower === '::1';
+}
+
 /**
  * @param {object} engine createEngine() 返回值
  * @param {object} opts { token, log }
@@ -54,7 +70,11 @@ export function createEngineServer(engine, { token, log = () => {}, onShutdown =
     const p = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
-    // 健康检查不要求口令（recording-console 探活只 fetch 根路径）；其余接口校验 Authorization
+    if (!isLocalHostHeader(req.headers.host)) {
+      sendJson(res, 403, { message: 'Forbidden host' });
+      return;
+    }
+    // 健康检查只返回最小存活信息且不要求口令（recording-console 探活只 fetch 根路径）；其余接口校验 Authorization
     if (p === '/' && method === 'GET') {
       sendJson(res, 200, engine.ping());
       return;
@@ -68,6 +88,15 @@ export function createEngineServer(engine, { token, log = () => {}, onShutdown =
     }
 
     try {
+      if (p === '/reload' && method === 'POST') {
+        await engine.reloadConfig();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (p === '/metrics' && method === 'GET') {
+        sendJson(res, 200, engine.getMetrics());
+        return;
+      }
       if (p === '/shutdown' && method === 'POST') {
         sendJson(res, 200, { ok: true })
         if (typeof onShutdown === 'function') setTimeout(() => onShutdown(), 80);

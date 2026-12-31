@@ -7,9 +7,12 @@ import type { AddressInfo } from 'node:net'
 import {
   buildRecordingApiUrl,
   buildRecordingRuntimeConfig,
+  getRecordingApiCacheStats,
   getRecordingConsoleDataDir,
   getRecordingConsoleStatus,
+  invalidateRecordingApiCache,
   isTrustedRecordingUrl,
+  notifyRecorderConfigChanged,
   parseReadyLine,
   probeBiliLiveTools,
   requestRecordingApi,
@@ -168,6 +171,57 @@ describe('内置录播控制台真实子进程', () => {
     expect(missing.ok).toBe(false)
     expect(missing.status).toBe(404)
     expect(missing.error).toBeTruthy()
+
+    // ---- 主进程短缓存：命中、并发合并、force=1 直连、写操作失效 ----
+    invalidateRecordingApiCache()
+    const s0 = getRecordingApiCacheStats()
+    expect(s0.size).toBe(0)
+
+    // 同 key 并发 GET 只产生一次实际请求，另一个复用进行中的 Promise
+    const [ov1, ov2] = await Promise.all([
+      requestRecordingApi({ path: '/api/overview' }),
+      requestRecordingApi({ path: '/api/overview' }),
+    ])
+    expect(ov1.ok).toBe(true)
+    expect(ov2.ok).toBe(true)
+    expect(ov1.data).toEqual(ov2.data)
+    const s1 = getRecordingApiCacheStats()
+    expect(s1.misses).toBe(s0.misses + 1)
+    expect(s1.deduped).toBe(s0.deduped + 1)
+    expect(s1.hits).toBe(s0.hits)
+    expect(s1.size).toBe(1)
+
+    // TTL 内再次请求直接命中缓存，不再打录播服务
+    const ov3 = await requestRecordingApi({ path: '/api/overview' })
+    expect(ov3.ok).toBe(true)
+    expect(ov3.data).toEqual(ov1.data)
+    const s2 = getRecordingApiCacheStats()
+    expect(s2.hits).toBe(s1.hits + 1)
+    expect(s2.misses).toBe(s1.misses)
+
+    // force=1 跳过缓存直连，成功后清空缓存
+    const forced = await requestRecordingApi({ path: '/api/rooms?force=1' })
+    expect(forced.ok).toBe(true)
+    const s3 = getRecordingApiCacheStats()
+    expect(s3.misses).toBe(s2.misses + 1)
+    expect(s3.hits).toBe(s2.hits)
+    expect(s3.size).toBe(0)
+
+    // 写操作（POST）成功后整体失效：之前的缓存不再命中
+    const cfg1 = await requestRecordingApi({ path: '/api/config' })
+    expect(cfg1.ok).toBe(true)
+    expect(getRecordingApiCacheStats().size).toBe(1)
+    const write = await requestRecordingApi({ method: 'POST', path: '/api/rooms/resolve', body: { urls: [] } })
+    expect(write.ok).toBe(true)
+    expect(getRecordingApiCacheStats().size).toBe(0)
+    const beforeCfg = getRecordingApiCacheStats()
+    const cfg2 = await requestRecordingApi({ path: '/api/config' })
+    expect(cfg2.ok).toBe(true)
+    expect(getRecordingApiCacheStats().misses).toBe(beforeCfg.misses + 1)
+    expect(getRecordingApiCacheStats().hits).toBe(beforeCfg.hits)
+
+    // 单测未配置内置引擎 token（外部 blt 兼容路径）：不向 /reload 发请求，直接返回 false
+    expect(await notifyRecorderConfigChanged()).toBe(false)
 
     const status = await getRecordingConsoleStatus()
     expect(status.state).toBe('ready')

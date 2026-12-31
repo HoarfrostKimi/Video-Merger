@@ -21,6 +21,9 @@
     "port": 8081
   },
   "scanIntervalMs": 20000,
+  "idleScanIntervalMs": 60000,
+  "indexMaxAgeMs": 300000,
+  "indexWatch": true,
   "historyIntervalMs": 120000,
   "hls": {
     "idleTimeoutMs": 90000,

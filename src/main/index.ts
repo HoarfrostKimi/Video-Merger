@@ -62,6 +62,7 @@ import {
   getRecordingConsoleStatus,
   stopRecordingConsole,
   requestRecordingApi,
+  notifyRecorderConfigChanged,
   type RecordingApiRequest,
 } from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
@@ -485,6 +486,8 @@ ipcMain.handle('config:save', async (_event, config: AppConfig) => {
   // 同步到控制服务器（排除列表变更时手机端即时生效）
   refreshConfig()
   applyExcludeFilter()
+  // 录播/录制目录等配置变更后主动通知后台录制引擎热加载（不阻塞保存响应，失败只记日志）
+  void notifyRecorderConfigChanged().catch(() => {})
   return { success: true }
 })
 

@@ -36,6 +36,12 @@ const DEFAULTS = {
   mergerProxy: { enabled: true, port: 8081 },
   cacheDir: path.join(ROOT, 'cache'),
   scanIntervalMs: 20000,
+  // 静默（没有活跃录制）时录像库后台扫描的最小间隔：降低空转时的磁盘 I/O；有录制时仍按 scanIntervalMs
+  idleScanIntervalMs: 60000,
+  // 录像库目录/文件元数据缓存兜底有效期：目录 mtime 未变时复用缓存，超过该时长强制重新 stat 一次
+  indexMaxAgeMs: 5 * 60 * 1000,
+  // 用 fs.watch 监听 owner 目录，让原地改文件（不改目录 mtime）也能让缓存失效；不可用时自动退回 mtime+TTL
+  indexWatch: true,
   historyIntervalMs: 120000,
   // copyOnly=true：直播/跟录一律 -c copy 转封装，不重编码（重编码太吃 CPU，也慢）
   // transcodeFallback=true 时，copy 起流失败才会退回 libx264 重编码（默认关）

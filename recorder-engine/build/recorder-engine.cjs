@@ -61948,6 +61948,7 @@ var import_node_fs6 = __toESM(require("node:fs"));
 var import_node_path10 = __toESM(require("node:path"));
 var import_node_crypto8 = __toESM(require("node:crypto"));
 var import_node_child_process3 = require("node:child_process");
+var import_node_perf_hooks = require("node:perf_hooks");
 
 // recorder-engine/vendor/biliLive-tools/packages/liveManager/src/index.ts
 var import_fluent_ffmpeg = __toESM(require_fluent_ffmpeg2(), 1);
@@ -181111,6 +181112,8 @@ function createHistoryStore(dataDir2) {
 }
 
 // recorder-engine/src/engine.js
+var eventLoopHistogram = (0, import_node_perf_hooks.monitorEventLoopDelay)({ resolution: 20 });
+eventLoopHistogram.enable();
 var DEFAULT_PROVIDERS = [provider, provider2, provider3, provider4, provider5, provider6];
 var CONFIG_KEY_BY_PROVIDER = { Bilibili: "bilibili", DouYin: "douyin", HuYa: "huya", DouYu: "douyu", XHS: "xhs", TikTok: "tiktok" };
 var RUNTIME_RECORDER_FIELDS = /* @__PURE__ */ new Set([
@@ -181388,6 +181391,22 @@ async function createEngine(opts) {
   function startGuardReason(excludeId) {
     return checkConcurrencyGuard(excludeId) || checkDiskGuard();
   }
+  const checkFailures = /* @__PURE__ */ new Map();
+  const checkSkipUntil = /* @__PURE__ */ new Map();
+  function recordCheckSuccess(recorderId) {
+    if (checkFailures.has(recorderId) || checkSkipUntil.has(recorderId)) {
+      checkFailures.delete(recorderId);
+      checkSkipUntil.delete(recorderId);
+    }
+  }
+  function recordCheckFailure(recorder, err) {
+    const fails = (checkFailures.get(recorder.id) || 0) + 1;
+    checkFailures.set(recorder.id, fails);
+    const baseMs = Math.max(1e4, Number(cfg.checkInterval || 20) * 1e3);
+    const delay2 = Math.min(5 * 60 * 1e3, baseMs * 2 ** Math.min(4, fails - 1));
+    checkSkipUntil.set(recorder.id, Date.now() + delay2);
+    log2("warn", `[${recorder.remarks || recorder.channelId}] \u68C0\u67E5\u5931\u8D25\uFF08\u8FDE\u7EED ${fails} \u6B21\uFF09\uFF0C${Math.round(delay2 / 1e3)}s \u5185\u8DF3\u8FC7\u81EA\u52A8\u68C0\u67E5\uFF1A${err?.message || err}`);
+  }
   let diskCheckBusy = false;
   async function checkDiskDuringRecording() {
     if (diskCheckBusy) return;
@@ -181423,14 +181442,30 @@ async function createEngine(opts) {
       const originalCheck = recorder.checkLiveStatusAndRecord;
       recorder.checkLiveStatusAndRecord = async function guardedCheck(opts2 = {}) {
         if (recorder.recordHandle) return originalCheck.call(this, opts2);
+        const manual = !!(opts2 && opts2.isManualStart);
+        if (manual) {
+          checkFailures.delete(recorder.id);
+          checkSkipUntil.delete(recorder.id);
+        } else {
+          const skipUntil = checkSkipUntil.get(recorder.id) || 0;
+          if (skipUntil > Date.now()) return null;
+        }
         const reason = startGuardReason(recorder.id);
         if (reason) {
           recorder.emit("stateChange", { state: "check-error", msg: reason });
           log2("warn", `[${recorder.remarks || recorder.channelId}] ${reason}`);
-          if (opts2 && opts2.isManualStart) throw new Error(reason);
+          if (manual) throw new Error(reason);
           return null;
         }
-        return originalCheck.call(this, opts2);
+        try {
+          const res = await originalCheck.call(this, opts2);
+          recordCheckSuccess(recorder.id);
+          return res;
+        } catch (err) {
+          if (manual) throw err;
+          recordCheckFailure(recorder, err);
+          throw err;
+        }
       };
       recorder.__vmGuarded = true;
     }
@@ -181757,9 +181792,26 @@ async function createEngine(opts) {
       return {
         ok: true,
         engine: "video-merger-recorder",
+        version: "1.0.0",
+        uptimeMs: Date.now() - startedAt
+      };
+    },
+    getMetrics() {
+      const mem = process.memoryUsage();
+      return {
+        ok: true,
+        engine: "video-merger-recorder",
+        version: "1.0.0",
+        pid: process.pid,
+        uptimeMs: Date.now() - startedAt,
+        rssMB: Math.round(mem.rss / 1048576 * 10) / 10,
+        heapUsedMB: Math.round(mem.heapUsed / 1048576 * 10) / 10,
+        eventLoopDelayP99Ms: Math.round(eventLoopHistogram.percentile(99) / 1e6 * 10) / 10,
         rooms: manager.recorders.length,
         recording: manager.recorders.filter((r2) => r2.recordHandle != null).length,
-        uptimeMs: Date.now() - startedAt
+        backoffRooms: checkFailures.size,
+        historyRevision: history2.getRevision(),
+        historyEpoch: history2.getEpoch()
       };
     },
     getSnapshot: buildSnapshot,
@@ -181809,6 +181861,20 @@ function sendJson(res, status, data) {
   });
   res.end(body);
 }
+function isLocalHostHeader(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return false;
+  let name = value;
+  if (name.startsWith("[")) {
+    const end = name.indexOf("]");
+    if (end < 0) return false;
+    name = name.slice(1, end);
+  } else {
+    name = name.split(":")[0];
+  }
+  const lower = name.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
+}
 function createEngineServer(engine, { token: token2, log: log2 = () => {
 }, onShutdown = null } = {}) {
   const server = import_node_http3.default.createServer(async (req, res) => {
@@ -181821,6 +181887,10 @@ function createEngineServer(engine, { token: token2, log: log2 = () => {
     }
     const p2 = url2.pathname;
     const method = (req.method || "GET").toUpperCase();
+    if (!isLocalHostHeader(req.headers.host)) {
+      sendJson(res, 403, { message: "Forbidden host" });
+      return;
+    }
     if (p2 === "/" && method === "GET") {
       sendJson(res, 200, engine.ping());
       return;
@@ -181833,6 +181903,15 @@ function createEngineServer(engine, { token: token2, log: log2 = () => {
       }
     }
     try {
+      if (p2 === "/reload" && method === "POST") {
+        await engine.reloadConfig();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (p2 === "/metrics" && method === "GET") {
+        sendJson(res, 200, engine.getMetrics());
+        return;
+      }
       if (p2 === "/shutdown" && method === "POST") {
         sendJson(res, 200, { ok: true });
         if (typeof onShutdown === "function") setTimeout(() => onShutdown(), 80);

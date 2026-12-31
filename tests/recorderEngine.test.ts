@@ -200,6 +200,16 @@ describe('内置录制引擎常驻进程', () => {
     expect(existsSync(join(recDir, 'bin', cliCopies[0], 'BililiveRecorder.Cli.exe'))).toBe(true)
     const health = await (await fetch(`${engineBase}/`)).json() as Record<string, unknown>
     expect(health.ok).toBe(true)
+    expect(health).not.toHaveProperty('rooms')
+    const metricsRes = await fetch(`${engineBase}/metrics`, { headers: { Authorization: daemon.token } })
+    expect(metricsRes.status).toBe(200)
+    const metrics = await metricsRes.json() as Record<string, unknown>
+    expect(metrics.ok).toBe(true)
+    expect(typeof metrics.rssMB).toBe('number')
+    expect(typeof metrics.eventLoopDelayP99Ms).toBe('number')
+    expect((await fetch(`${engineBase}/metrics`)).status).toBe(401)
+    const reloadRes = await fetch(`${engineBase}/reload`, { method: 'POST', headers: { Authorization: daemon.token } })
+    expect(reloadRes.status).toBe(200)
 
     const roomsRes = await fetch(`http://127.0.0.1:${st.port}/api/rooms`)
     expect(roomsRes.status).toBe(200)

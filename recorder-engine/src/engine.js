@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+
+// 事件循环延迟直方图（/metrics 用；进程生命周期内持续统计）
+const eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
+eventLoopHistogram.enable();
 
 // 录制后端源码整包拷自 biliLive-tools 4.3.0（GitHub fork Softmoonlit/biliLive-tools），位于 recorder-engine/vendor/biliLive-tools
 import {
@@ -310,6 +315,26 @@ export async function createEngine(opts) {
     return checkConcurrencyGuard(excludeId) || checkDiskGuard();
   }
 
+  // 检查失败退避：连续失败按检查间隔指数退避（上限 5 分钟），成功或手动操作后清零
+  const checkFailures = new Map();
+  const checkSkipUntil = new Map();
+
+  function recordCheckSuccess(recorderId) {
+    if (checkFailures.has(recorderId) || checkSkipUntil.has(recorderId)) {
+      checkFailures.delete(recorderId);
+      checkSkipUntil.delete(recorderId);
+    }
+  }
+
+  function recordCheckFailure(recorder, err) {
+    const fails = (checkFailures.get(recorder.id) || 0) + 1;
+    checkFailures.set(recorder.id, fails);
+    const baseMs = Math.max(10_000, Number(cfg.checkInterval || 20) * 1000);
+    const delay = Math.min(5 * 60 * 1000, baseMs * 2 ** Math.min(4, fails - 1));
+    checkSkipUntil.set(recorder.id, Date.now() + delay);
+    log('warn', `[${recorder.remarks || recorder.channelId}] 检查失败（连续 ${fails} 次），${Math.round(delay / 1000)}s 内跳过自动检查：${err?.message || err}`);
+  }
+
   let diskCheckBusy = false;
   async function checkDiskDuringRecording() {
     if (diskCheckBusy) return;
@@ -345,14 +370,31 @@ export async function createEngine(opts) {
       const originalCheck = recorder.checkLiveStatusAndRecord;
       recorder.checkLiveStatusAndRecord = async function guardedCheck(opts = {}) {
         if (recorder.recordHandle) return originalCheck.call(this, opts);
+        const manual = !!(opts && opts.isManualStart);
+        if (manual) {
+          // 手动开始/切割不受失败退避限制，并重置退避状态
+          checkFailures.delete(recorder.id);
+          checkSkipUntil.delete(recorder.id);
+        } else {
+          const skipUntil = checkSkipUntil.get(recorder.id) || 0;
+          if (skipUntil > Date.now()) return null;
+        }
         const reason = startGuardReason(recorder.id);
         if (reason) {
           recorder.emit('stateChange', { state: 'check-error', msg: reason });
           log('warn', `[${recorder.remarks || recorder.channelId}] ${reason}`);
-          if (opts && opts.isManualStart) throw new Error(reason);
+          if (manual) throw new Error(reason);
           return null;
         }
-        return originalCheck.call(this, opts);
+        try {
+          const res = await originalCheck.call(this, opts);
+          recordCheckSuccess(recorder.id);
+          return res;
+        } catch (err) {
+          if (manual) throw err;
+          recordCheckFailure(recorder, err);
+          throw err;
+        }
       };
       recorder.__vmGuarded = true;
     }
@@ -699,12 +741,30 @@ export async function createEngine(opts) {
     reloadConfig,
     shutdown,
     ping() {
+      // 最小健康信息：不泄露房间/录制计数；详细指标走需要 token 的 /metrics
       return {
         ok: true,
         engine: 'video-merger-recorder',
+        version: '1.0.0',
+        uptimeMs: Date.now() - startedAt
+      };
+    },
+    getMetrics() {
+      const mem = process.memoryUsage();
+      return {
+        ok: true,
+        engine: 'video-merger-recorder',
+        version: '1.0.0',
+        pid: process.pid,
+        uptimeMs: Date.now() - startedAt,
+        rssMB: Math.round((mem.rss / 1048576) * 10) / 10,
+        heapUsedMB: Math.round((mem.heapUsed / 1048576) * 10) / 10,
+        eventLoopDelayP99Ms: Math.round((eventLoopHistogram.percentile(99) / 1e6) * 10) / 10,
         rooms: manager.recorders.length,
         recording: manager.recorders.filter((r) => r.recordHandle != null).length,
-        uptimeMs: Date.now() - startedAt
+        backoffRooms: checkFailures.size,
+        historyRevision: history.getRevision(),
+        historyEpoch: history.getEpoch()
       };
     },
     getSnapshot: buildSnapshot,

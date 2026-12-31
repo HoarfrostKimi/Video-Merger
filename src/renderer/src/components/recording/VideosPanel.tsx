@@ -49,6 +49,8 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   const [kind, setKind] = useState<VideoKindFilter>('all')
 
   const hasLoadedRef = useRef(false)
+  // 进行中的 load 计数：静默轮询发现上一次还没回来就跳过，避免弱网堆积请求
+  const loadInFlightRef = useRef(0)
 
   const {
     preview,
@@ -74,6 +76,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   const load = useCallback(async (options: { offset?: number; append?: boolean; silent?: boolean } = {}): Promise<void> => {
     const offset = options.offset ?? 0
     const limit = 60
+    loadInFlightRef.current += 1
     if (options.append) setLoadingMore(true)
     else if (!options.silent) setLoading(true)
     if (!options.silent) setError('')
@@ -89,6 +92,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
     } catch (e) {
       if (!options.silent) setError(formatApiError(e, '读取录像库失败'))
     } finally {
+      loadInFlightRef.current = Math.max(0, loadInFlightRef.current - 1)
       setLoading(false)
       setLoadingMore(false)
     }
@@ -111,6 +115,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
+      if (loadInFlightRef.current > 0) return
       void load({ offset: 0, silent: true })
     }, 8000)
     return () => window.clearInterval(timer)

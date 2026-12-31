@@ -53,9 +53,12 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
   tabRef.current = tab
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
+  // 进行中的 loadData 计数：轮询发现上一次还没回来就跳过本轮，避免慢盘/弱网时请求堆积
+  const loadInFlightRef = useRef(0)
 
   const loadData = useCallback(async (force = false, silent = false): Promise<void> => {
     const seq = ++requestSeqRef.current
+    loadInFlightRef.current += 1
     if (!silent) setLoadError('')
     try {
       const [roomsRes, overviewRes] = await Promise.all([
@@ -71,6 +74,7 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
       if (!mountedRef.current || seq !== requestSeqRef.current) return
       if (!silent) setLoadError(formatApiError(e, '读取直播间数据失败'))
     } finally {
+      loadInFlightRef.current = Math.max(0, loadInFlightRef.current - 1)
       if (mountedRef.current && (!silent || tabRef.current === 'rooms')) setLoading(false)
     }
   }, [])
@@ -81,6 +85,7 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       if (tabRef.current === 'settings') return
+      if (loadInFlightRef.current > 0) return
       void loadData(false, true)
     }, 5000)
     return () => {
@@ -248,22 +253,38 @@ function RecordingConsoleView(): JSX.Element {
   const [status, setStatus] = useState<RecordingConsoleStatus | null>(null)
   const [error, setError] = useState('')
   const [retrying, setRetrying] = useState(false)
+  const statusInFlightRef = useRef(false)
 
   const refreshStatus = useCallback(async (): Promise<void> => {
     if (!window.api?.getRecordingConsoleStatus) return
+    if (statusInFlightRef.current) return
+    statusInFlightRef.current = true
     try {
       const next = await window.api.getRecordingConsoleStatus()
       setStatus(next)
       setError('')
     } catch (e) {
       setError((e as Error)?.message || '读取录播监控状态失败')
+    } finally {
+      statusInFlightRef.current = false
     }
   }, [])
 
   useEffect(() => {
     void refreshStatus()
-    const timer = window.setInterval(() => { void refreshStatus() }, 8000)
-    return () => window.clearInterval(timer)
+    // 窗口隐藏时暂停状态轮询；恢复可见时立即补一次，避免后台空转与恢复后等 8 秒
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void refreshStatus()
+    }, 8000)
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void refreshStatus()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [refreshStatus])
 
   const handleRetry = useCallback(async (): Promise<void> => {

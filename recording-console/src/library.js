@@ -78,6 +78,284 @@ async function statFilesConcurrent(paths) {
   return out;
 }
 
+// ---------------- 录像库元数据索引（增量扫描 + 持久化） ----------------
+// 目录自身的 mtime 在文件新增/删除/重命名时会变；mtime 没变就复用整目录的视频文件条目，
+// 不再对每个文件逐个 stat。Windows 上原地写文件（录制中增长）不会更新目录 mtime，
+// 所以 activeRecordPaths 所在目录始终绕过缓存重新 stat；另设 indexMaxAgeMs 兜底过期。
+// 索引落盘到 cacheDir/library-index.json，启动/首次扫描时加载，写入走 tmp+rename 且节流。
+const INDEX_VERSION = 1;
+const INDEX_FILE = 'library-index.json';
+const INDEX_WRITE_MIN_MS = 30000; // 索引变化后最多每 30s 落盘一次
+const DEFAULT_INDEX_MAX_AGE_MS = 5 * 60 * 1000;
+
+let dirCache = new Map(); // normPath(dir) -> { dir, mtimeMs, statAt, files: [{ name, size, mtimeMs, part }], stale? }
+let dirWatchers = new Map(); // normPath(dir) -> fs.FSWatcher（目录内文件原地写入/改 mtime 时让缓存失效）
+const dirWatchSeq = new Map(); // normPath(dir) -> 事件计数（扫描期间收到事件也不把结果当新鲜缓存）
+let indexLoaded = false;
+let indexLoading = null;
+let indexDirty = false;
+let indexLastWriteAt = 0;
+let persistChain = Promise.resolve();
+const scanMetrics = {
+  dirsStat: 0,
+  cacheHits: 0,
+  cacheMisses: 0,
+  fileStats: 0,
+  totalFileStats: 0,
+  totalCacheHits: 0,
+  totalCacheMisses: 0,
+  lastScanAt: 0,
+  lastScanMs: 0,
+  indexWrites: 0,
+  indexLoadError: null
+};
+
+function indexMaxAgeMs() {
+  const n = Number(cfg.get().indexMaxAgeMs);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_INDEX_MAX_AGE_MS;
+}
+
+function indexFilePath() {
+  const c = cfg.get();
+  return path.join(c.cacheDir || path.join(__dirname, '..', 'cache'), INDEX_FILE);
+}
+
+function normalizeIndexEntry(key, ent) {
+  if (!key || !ent || typeof ent !== 'object' || Array.isArray(ent)) return null;
+  const mtimeMs = Number(ent.mtimeMs);
+  const statAt = Number(ent.statAt);
+  if (!Number.isFinite(mtimeMs) || !Number.isFinite(statAt)) return null;
+  const files = [];
+  if (Array.isArray(ent.files)) {
+    for (const f of ent.files) {
+      if (!f || typeof f.name !== 'string') continue;
+      const size = Number(f.size);
+      const fm = Number(f.mtimeMs);
+      if (!Number.isFinite(size) || !Number.isFinite(fm)) continue;
+      files.push({ name: f.name, size, mtimeMs: fm, part: typeof f.part === 'string' ? f.part : null });
+    }
+  }
+  return { dir: typeof ent.dir === 'string' ? ent.dir : '', mtimeMs, statAt, files };
+}
+
+async function backupCorruptIndex(file, reason) {
+  const backup = `${file}.corrupt-${Date.now()}-${process.pid}.bak`;
+  try {
+    await fs.promises.rename(file, backup);
+    console.warn(`[recording-console] 录像库索引不可用（${reason}），已备份为 ${backup}`);
+  } catch (e) {
+    console.warn(`[recording-console] 录像库索引不可用（${reason}），备份失败（${e.message}），忽略并重建`);
+    try {
+      await fs.promises.unlink(file);
+    } catch (e2) {
+      /* 忽略：下次写入会覆盖 */
+    }
+  }
+}
+
+function loadIndexOnce() {
+  if (indexLoaded) return Promise.resolve();
+  if (indexLoading) return indexLoading;
+  indexLoading = (async () => {
+    try {
+      const file = indexFilePath();
+      let raw = null;
+      try {
+        raw = await fs.promises.readFile(file, 'utf8');
+      } catch (e) {
+        if (e.code !== 'ENOENT') {
+          scanMetrics.indexLoadError = e.message;
+          console.warn(`[recording-console] 读取录像库索引失败（${e.message}），忽略并重建`);
+        }
+        return;
+      }
+      let data = null;
+      let bad = '';
+      try {
+        data = JSON.parse(raw);
+      } catch (e) {
+        bad = 'JSON 解析失败';
+      }
+      if (!bad) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) bad = '结构不合法';
+        else if (data.version !== INDEX_VERSION) bad = `版本号 ${data.version} 不受支持`;
+        else if (!data.dirs || typeof data.dirs !== 'object' || Array.isArray(data.dirs)) bad = '目录表不合法';
+      }
+      if (bad) {
+        await backupCorruptIndex(file, bad);
+        return;
+      }
+      for (const [key, ent] of Object.entries(data.dirs)) {
+        const norm = normalizeIndexEntry(key, ent);
+        if (norm) dirCache.set(key, norm);
+      }
+    } catch (e) {
+      scanMetrics.indexLoadError = e.message;
+      console.warn(`[recording-console] 加载录像库索引异常（${e.message}），忽略并重建`);
+    } finally {
+      indexLoaded = true;
+      indexLoading = null;
+    }
+  })();
+  return indexLoading;
+}
+
+function markIndexDirty() {
+  indexDirty = true;
+}
+
+function persistIndex() {
+  persistChain = persistChain
+    .then(async () => {
+      if (!indexDirty) return;
+      const file = indexFilePath();
+      const dirs = {};
+      for (const [key, ent] of dirCache) {
+        dirs[key] = { dir: ent.dir, mtimeMs: ent.mtimeMs, statAt: ent.statAt, files: ent.files };
+      }
+      const payload = JSON.stringify({ version: INDEX_VERSION, updatedAt: Date.now(), dirs });
+      indexDirty = false;
+      indexLastWriteAt = Date.now();
+      let tmp = null;
+      try {
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+        await fs.promises.writeFile(tmp, payload, 'utf8');
+        await fs.promises.rename(tmp, file);
+        scanMetrics.indexWrites++;
+      } catch (e) {
+        indexDirty = true; // 下次扫描再试，不影响扫描结果
+        console.warn(`[recording-console] 写录像库索引失败：${e.message}`);
+        if (tmp) {
+          try {
+            await fs.promises.unlink(tmp);
+          } catch (e2) {
+            /* 忽略 */
+          }
+        }
+      }
+    })
+    .catch(() => {});
+  return persistChain;
+}
+
+async function maybePersistIndex(force = false) {
+  if (!indexDirty) return;
+  // 节流：索引变化后最多每 INDEX_WRITE_MIN_MS 写一次；首次写入（indexLastWriteAt=0）立即落盘
+  if (!force && indexLastWriteAt && Date.now() - indexLastWriteAt < INDEX_WRITE_MIN_MS) return;
+  await persistIndex();
+}
+
+function flushIndex() {
+  return maybePersistIndex(true);
+}
+
+function sameFileEntries(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].name !== b[i].name || a[i].size !== b[i].size || a[i].mtimeMs !== b[i].mtimeMs) return false;
+  }
+  return true;
+}
+
+function watchEnabled() {
+  const c = cfg.get();
+  return c.indexWatch !== false;
+}
+
+function stopDirWatcher(key) {
+  const watcher = dirWatchers.get(key);
+  if (!watcher) return;
+  dirWatchers.delete(key);
+  try {
+    watcher.close();
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+// 目录监听只负责“让缓存失效”：监视到目录内任何条目变动（含 Windows 上原地写文件/改 mtime，
+// 这类操作不会更新目录自身 mtime），下次扫描就重新 readdir+stat。监听失败不影响扫描，靠 mtime+TTL 兜底。
+function ensureDirWatcher(dir, key) {
+  if (!watchEnabled() || dirWatchers.has(key)) return;
+  try {
+    const watcher = fs.watch(dir, { persistent: false }, () => {
+      dirWatchSeq.set(key, (dirWatchSeq.get(key) || 0) + 1);
+      const ent = dirCache.get(key);
+      if (ent) ent.stale = true;
+    });
+    watcher.on('error', () => stopDirWatcher(key));
+    dirWatchers.set(key, watcher);
+  } catch (e) {
+    /* 监听不可用（句柄耗尽/文件系统不支持）时忽略 */
+  }
+}
+
+function hasStaleEntries() {
+  for (const ent of dirCache.values()) {
+    if (ent && ent.stale) return true;
+  }
+  return false;
+}
+
+function closeWatchers() {
+  for (const key of [...dirWatchers.keys()]) stopDirWatcher(key);
+}
+
+function dirHasActiveFile(dir, activeList) {
+  const prefix = normPath(dir) + '\\';
+  for (const p of activeList) {
+    if (p.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+// 取某个目录的视频文件元数据：目录 mtime 未变且没有活跃录制时直接复用缓存，
+// 否则 readdir + 并发 stat 后更新缓存（仅元数据变化时标记索引脏，避免无谓写盘）。
+async function readDirVideoEntries(dir, dirStat, activeList, now) {
+  const key = normPath(dir);
+  const cached = dirCache.get(key);
+  const active = dirHasActiveFile(dir, activeList);
+  const canReuse =
+    !!cached && !cached.stale && cached.mtimeMs === dirStat.mtimeMs && !active && now - cached.statAt <= indexMaxAgeMs();
+  if (canReuse) {
+    scanMetrics.cacheHits++;
+    scanMetrics.totalCacheHits++;
+    return cached.files;
+  }
+  const seq0 = dirWatchSeq.get(key) || 0;
+  scanMetrics.cacheMisses++;
+  scanMetrics.totalCacheMisses++;
+  const names = await listVideoFiles(dir);
+  const stats = await statFilesConcurrent(names.map((name) => path.join(dir, name)));
+  scanMetrics.fileStats += names.length;
+  scanMetrics.totalFileStats += names.length;
+  const files = [];
+  for (let i = 0; i < names.length; i++) {
+    const st = stats[i];
+    if (!st) continue;
+    const name = names[i];
+    const ext = path.extname(name);
+    const nameNoExt = name.slice(0, name.length - ext.length);
+    files.push({
+      name,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      part: /_PART\d{2,}$/i.test(nameNoExt) ? nameNoExt.slice(nameNoExt.length - 7) : null
+    });
+  }
+  if (!cached || cached.mtimeMs !== dirStat.mtimeMs || !sameFileEntries(cached.files, files)) markIndexDirty();
+  // 扫描期间目录又变了（watcher 事件）：这次结果先标 stale，下一轮必定重扫，避免把旧数据当新鲜缓存
+  const changedDuringScan = (dirWatchSeq.get(key) || 0) !== seq0;
+  dirCache.set(key, { dir, mtimeMs: dirStat.mtimeMs, statAt: now, files, stale: changedDuringScan });
+  return files;
+}
+
+function idleScanIntervalMs() {
+  const n = Number(cfg.get().idleScanIntervalMs);
+  return Number.isFinite(n) && n > 0 ? n : 60000;
+}
+
 // ---------------- 把同一场直播的碎片合成一场 ----------------
 // 断流重连时 biliLive-tools 会另起一个文件（名字里的时间戳变了），
 // 于是一场直播会散成几十个「一分钟」的小片段。这里按「同一主播 + 时间挨着 + 标题一致」
@@ -181,88 +459,145 @@ function buildRecordSession(ownerDir, platform, owner, cluster, activeRecordPath
 }
 
 async function scanOnce(activeRecordPaths, liveIndex) {
+  const t0 = Date.now();
   const c = cfg.get();
   const now = Date.now();
   const sessions = [];
   const roots = [];
+  await loadIndexOnce();
+
+  scanMetrics.dirsStat = 0;
+  scanMetrics.cacheHits = 0;
+  scanMetrics.cacheMisses = 0;
+  scanMetrics.fileStats = 0;
+
+  const activeList = [...activeRecordPaths].map(normPath);
+  const activeSet = new Set(activeList);
+  const seenDirs = new Set();
+  // 本次不可见的根目录名下旧缓存先保留（可能是移动硬盘临时离线，重新接上后 mtime 未变可继续复用）
+  const missingRootPrefixes = [];
 
   for (const root of c.recordRoots) {
-    if (!fs.existsSync(root)) continue;
+    const rootSt = await statOrNull(root);
+    if (!rootSt || !rootSt.isDirectory()) {
+      missingRootPrefixes.push(normPath(root) + '\\');
+      continue;
+    }
     roots.push(root);
     const platform = path.basename(root);
     for (const owner of await listDirs(root)) {
       const ownerDir = path.join(root, owner);
       if (normPath(ownerDir) === normPath(c.mergedDir)) continue;
-      const files = await listVideoFiles(ownerDir);
+      const dirKey = normPath(ownerDir);
+      seenDirs.add(dirKey);
+      const st = await statOrNull(ownerDir);
+      if (!st || !st.isDirectory()) {
+        if (dirCache.delete(dirKey)) markIndexDirty();
+        continue;
+      }
+      scanMetrics.dirsStat++;
+      const files = await readDirVideoEntries(ownerDir, st, activeList, now);
       if (!files.length) continue;
       const groups = new Map();
-      const stats = await statFilesConcurrent(files.map((name) => path.join(ownerDir, name)));
-      for (let fi = 0; fi < files.length; fi++) {
-        const name = files[fi];
-        const st = stats[fi];
-        if (!st) continue;
-        const ext = path.extname(name);
-        const nameNoExt = name.slice(0, name.length - ext.length);
+      for (const f of files) {
+        const ext = path.extname(f.name);
+        const nameNoExt = f.name.slice(0, f.name.length - ext.length);
         const parsed = parseSessionName(nameNoExt);
-        const key = parsed.base;
-        if (!groups.has(key)) groups.set(key, { parsed, files: [] });
-        groups.get(key).files.push({
-          name,
-          path: path.join(ownerDir, name),
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-          part: /_PART\d{2,}$/i.test(nameNoExt) ? nameNoExt.slice(nameNoExt.length - 7) : null
+        const baseKey = parsed.base;
+        if (!groups.has(baseKey)) groups.set(baseKey, { parsed, files: [] });
+        groups.get(baseKey).files.push({
+          name: f.name,
+          path: path.join(ownerDir, f.name),
+          size: f.size,
+          mtimeMs: f.mtimeMs,
+          part: f.part
         });
       }
       for (const cluster of clusterParts(groups, ownerDir, liveIndex)) {
-        sessions.push(buildRecordSession(ownerDir, platform, owner, cluster, activeRecordPaths, now));
+        sessions.push(buildRecordSession(ownerDir, platform, owner, cluster, activeSet, now));
       }
     }
   }
 
   // 合并成品
-  if (c.mergedDir && fs.existsSync(c.mergedDir)) {
-    roots.push(c.mergedDir);
-    const mergedFiles = await listVideoFiles(c.mergedDir);
-    const mergedStats = await statFilesConcurrent(mergedFiles.map((name) => path.join(c.mergedDir, name)));
-    for (let mi = 0; mi < mergedFiles.length; mi++) {
-      const name = mergedFiles[mi];
-      const ext = path.extname(name);
-      const nameNoExt = name.slice(0, name.length - ext.length);
-      const parsed = parseSessionName(nameNoExt);
-      const full = path.join(c.mergedDir, name);
-      const st = mergedStats[mi];
-      if (!st) continue;
-      sessions.push({
-        id: sessionIdFor(c.mergedDir, parsed.base),
-        kind: 'merged',
-        platform: '合并成品',
-        owner: '合并成品',
-        title: parsed.title || parsed.base,
-        base: parsed.base,
-        dir: c.mergedDir,
-        startMs: parsed.startMs || st.mtimeMs,
-        files: [{ name, path: full, size: st.size, mtimeMs: st.mtimeMs, part: null }],
-        totalSize: st.size,
-        latestMtime: st.mtimeMs,
-        recording: false,
-        recordingFile: null,
-        merged: true
-      });
+  if (c.mergedDir) {
+    const st = await statOrNull(c.mergedDir);
+    if (st && st.isDirectory()) {
+      roots.push(c.mergedDir);
+      const mergedKey = normPath(c.mergedDir);
+      seenDirs.add(mergedKey);
+      scanMetrics.dirsStat++;
+      const mergedFiles = await readDirVideoEntries(c.mergedDir, st, activeList, now);
+      for (const f of mergedFiles) {
+        const name = f.name;
+        const ext = path.extname(name);
+        const nameNoExt = name.slice(0, name.length - ext.length);
+        const parsed = parseSessionName(nameNoExt);
+        const full = path.join(c.mergedDir, name);
+        sessions.push({
+          id: sessionIdFor(c.mergedDir, parsed.base),
+          kind: 'merged',
+          platform: '合并成品',
+          owner: '合并成品',
+          title: parsed.title || parsed.base,
+          base: parsed.base,
+          dir: c.mergedDir,
+          startMs: parsed.startMs || f.mtimeMs,
+          files: [{ name, path: full, size: f.size, mtimeMs: f.mtimeMs, part: null }],
+          totalSize: f.size,
+          latestMtime: f.mtimeMs,
+          recording: false,
+          recordingFile: null,
+          merged: true
+        });
+      }
+    }
+  }
+
+  // 清理缓存里已消失的目录（被删除的 owner 目录/合并目录/不再配置的根目录）
+  const mergedKeyNow = c.mergedDir ? normPath(c.mergedDir) : null;
+  for (const key of [...dirCache.keys()]) {
+    if (seenDirs.has(key)) continue;
+    if (missingRootPrefixes.some((p) => key.startsWith(p))) continue;
+    if (mergedKeyNow && key === mergedKeyNow) continue;
+    dirCache.delete(key);
+    markIndexDirty();
+  }
+
+  // 目录监听：给本次见到的目录挂上 watcher（数量=owner 目录数+合并目录，很少），已消失的关掉
+  for (const key of [...dirWatchers.keys()]) {
+    if (!seenDirs.has(key)) stopDirWatcher(key);
+  }
+  if (watchEnabled()) {
+    for (const key of seenDirs) {
+      const ent = dirCache.get(key);
+      if (ent && ent.dir) ensureDirWatcher(ent.dir, key);
     }
   }
 
   sessions.sort((a, b) => (b.startMs || b.latestMtime) - (a.startMs || a.latestMtime));
   const byId = new Map(sessions.map((s) => [s.id, s]));
-  return { sessions, byId, roots };
+  scanMetrics.lastScanAt = Date.now();
+  scanMetrics.lastScanMs = scanMetrics.lastScanAt - t0;
+  await maybePersistIndex();
+  return { sessions, byId, roots, hadActive: activeList.length > 0 };
 }
 
 let scanPending = null;
-async function refresh(activeRecordPaths = new Set(), force = false) {
+async function refresh(activeRecordPaths = new Set(), force = false, opts = {}) {
   const c = cfg.get();
   // 用 at 判断缓存是否新鲜，不能再用 sessions.length：空库时列表永远为 0，
   // 会让每个轮询请求都触发一次全量重扫。
-  if (!force && cache.at && Date.now() - cache.at < c.scanIntervalMs) return cache;
+  // opts.idle：后台循环在「没有活跃录制」时用更长的 idleScanIntervalMs 作为 TTL，
+  // 静默期不再每 scanIntervalMs 扫一次库；请求路径 /api/videos 不传 opts，行为保持不变。
+  const idleMode = !!(opts && opts.idle && !force);
+  const ttl = idleMode ? Math.max(Number(c.scanIntervalMs) || 0, idleScanIntervalMs()) : c.scanIntervalMs;
+  // 上一轮扫描时还有活跃录制、这一轮已停止：强制再扫一轮，及时把录制标记/收尾后的文件大小更新掉，
+  // 之后进入真正的静默跳过。
+  const leavingActive = idleMode && cache.hadActive;
+  // 静默期 watcher 报告目录内有变动（例如文件原地写入/改 mtime）：不跳过这一轮，及时刷新
+  const watchDirty = idleMode && hasStaleEntries();
+  if (!force && cache.at && !leavingActive && !watchDirty && Date.now() - cache.at < ttl) return cache;
   if (scanning) {
     // 扫描进行中又来了 force：记下来，当前这轮结束后立刻再扫一次，
     // 否则 /api/rescan 会拿到扫描开始前的旧结果。
@@ -552,6 +887,20 @@ function stats() {
   };
 }
 
+function scanStats() {
+  return {
+    ...scanMetrics,
+    indexedDirs: dirCache.size,
+    watchedDirs: dirWatchers.size,
+    staleEntries: [...dirCache.values()].filter((e) => e && e.stale).length,
+    indexDirty,
+    indexLoaded,
+    indexPath: indexFilePath(),
+    indexMaxAgeMs: indexMaxAgeMs(),
+    idleScanIntervalMs: idleScanIntervalMs()
+  };
+}
+
 module.exports = {
   refresh,
   refreshHistory,
@@ -563,6 +912,9 @@ module.exports = {
   stats,
   parseSessionName,
   historyKey,
+  scanStats,
+  flushIndex,
+  closeWatchers,
   get cache() {
     return cache;
   }

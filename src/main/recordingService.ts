@@ -163,6 +163,26 @@ async function shutdownRecorderDaemon(info: RecorderDaemonInfo): Promise<void> {
 
 let engineStarting: Promise<{ base: string; token: string }> | null = null
 
+/** 查询引擎 /metrics（用于升级前判断是否有活跃录制，避免强制切段） */
+async function fetchEngineMetrics(info: RecorderDaemonInfo): Promise<{ recording?: number } | null> {
+  if (!info.token) return null
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 1500)
+  try {
+    const res = await fetch(`http://127.0.0.1:${info.port}/metrics`, {
+      headers: { Authorization: info.token },
+      signal: ctrl.signal,
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { recording?: number }
+    return data && typeof data === 'object' ? data : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * 确保无头录制引擎在后台运行：优先复用已存活的 daemon；引擎包更新/离线时拉起新进程。
  * 录制引擎独立于 App 生命周期（detached），关闭 App 不会结束它，已开始的录制继续。
@@ -184,7 +204,13 @@ export async function ensureRecorderEngine(paths: RecordingRuntimePaths): Promis
         return { base, token: existing.token }
       }
       if (online) {
-        // 引擎包已更新：优雅停掉旧进程（正在录的文件会正常收尾），再启动新版本
+        // 有录制进行中时不强切：保留旧引擎继续录制，避免把一个场次切成两段；下次空闲启动时再切换
+        const metrics = await fetchEngineMetrics(existing)
+        if (metrics && Number(metrics.recording) > 0) {
+          appendAppLog('info', 'recorder-engine', `检测到录制引擎更新，但当前有 ${metrics.recording} 路录制进行中，暂缓切换（下次空闲启动生效）`)
+          return { base, token: existing.token }
+        }
+        // 引擎包已更新且空闲：优雅停掉旧进程，再启动新版本
         appendAppLog('info', 'recorder-engine', '检测到录制引擎更新，正在重启后台引擎')
         await shutdownRecorderDaemon(existing)
       }
@@ -551,6 +577,7 @@ function ensureEngineSupervisor(paths: RecordingRuntimePaths, appConfig: AppConf
 }
 
 export async function startRecordingConsole(paths: RecordingRuntimePaths, appConfig: AppConfig): Promise<RecordingConsoleStatus> {
+  invalidateRecordingApiCache()
   ensureEngineSupervisor(paths, appConfig)
   if (starting) return starting
   starting = startInternal(paths, appConfig).finally(() => { starting = null })
@@ -564,6 +591,7 @@ export async function restartRecordingConsole(paths: RecordingRuntimePaths, appC
 }
 
 export function stopRecordingConsole(): Promise<void> {
+  invalidateRecordingApiCache()
   stopEngineSupervisor()
   const proc = child
   if (!proc || proc.exitCode !== null) {
@@ -618,6 +646,60 @@ export interface RecordingApiResult {
 const RECORDING_API_METHODS = new Set<RecordingApiMethod>(['GET', 'POST', 'PUT', 'DELETE'])
 const MAX_RECORDING_API_BODY = 64 * 1024
 
+/** 主进程短缓存：主窗口与监控室同时轮询时合并请求，避免重复打录播服务 */
+const RECORDING_API_CACHE_TTL_MS = 1200
+/** 只缓存只读接口；写接口成功后整体失效 */
+const RECORDING_API_CACHEABLE_PATHS = new Set<string>([
+  '/api/rooms',
+  '/api/overview',
+  '/api/videos',
+  '/api/videos/owners',
+  '/api/config',
+  '/api/hls',
+])
+
+interface RecordingApiCacheEntry {
+  status: number
+  data: unknown
+  expiresAt: number
+}
+
+const recordingApiCache = new Map<string, RecordingApiCacheEntry>()
+const recordingApiInflight = new Map<string, Promise<RecordingApiResult>>()
+const recordingApiCacheStats = { hits: 0, misses: 0, deduped: 0 }
+// 每次失效自增：失效前发出的请求即使晚到，也不能把旧数据写回缓存
+let recordingApiGeneration = 0
+
+export interface RecordingApiCacheStats {
+  hits: number
+  misses: number
+  deduped: number
+  size: number
+}
+
+/** 清空短缓存与进行中记录（写操作成功、启停控制台、配置热加载后调用） */
+export function invalidateRecordingApiCache(): void {
+  recordingApiGeneration += 1
+  recordingApiCache.clear()
+  recordingApiInflight.clear()
+}
+
+/** 供单测断言缓存命中 / 并发合并；不影响运行时行为 */
+export function getRecordingApiCacheStats(): RecordingApiCacheStats {
+  return {
+    hits: recordingApiCacheStats.hits,
+    misses: recordingApiCacheStats.misses,
+    deduped: recordingApiCacheStats.deduped,
+    size: recordingApiCache.size,
+  }
+}
+
+function cloneCachedData(data: unknown): unknown {
+  if (Array.isArray(data)) return [...data]
+  if (isRecord(data)) return { ...data }
+  return data
+}
+
 /** 只放行录播服务自身 /api/ 下的只读或受控写入接口，杜绝渲染层借代理访问任意地址。 */
 export function buildRecordingApiUrl(base: string, rawPath: string): string | null {
   if (typeof rawPath !== 'string' || rawPath.length > 512) return null
@@ -632,30 +714,7 @@ export function buildRecordingApiUrl(base: string, rawPath: string): string | nu
   }
 }
 
-/** 主进程替渲染层转发到回环录播服务；媒体流不走这里，直接由 <video>/hls.js 拉回环地址。 */
-export async function requestRecordingApi(req: RecordingApiRequest): Promise<RecordingApiResult> {
-  if (status.state !== 'ready' || !status.url || status.port <= 0) {
-    return { ok: false, status: 503, error: status.message || '录播监控尚未就绪' }
-  }
-  const method = (req?.method || 'GET').toUpperCase() as RecordingApiMethod
-  if (!RECORDING_API_METHODS.has(method)) {
-    return { ok: false, status: 400, error: '不支持的请求方式' }
-  }
-  const url = buildRecordingApiUrl(status.url, req?.path)
-  if (!url || !isTrustedRecordingUrl(url, status.port)) {
-    return { ok: false, status: 400, error: '不合法的录播接口地址' }
-  }
-  let body: string | undefined
-  if (method !== 'GET' && req.body !== undefined) {
-    try {
-      body = JSON.stringify(req.body ?? {})
-    } catch {
-      return { ok: false, status: 400, error: '请求内容无法序列化' }
-    }
-    if (Buffer.byteLength(body, 'utf-8') > MAX_RECORDING_API_BODY) {
-      return { ok: false, status: 413, error: '请求内容过大' }
-    }
-  }
+async function fetchRecordingApi(url: string, method: RecordingApiMethod, body: string | undefined): Promise<RecordingApiResult> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 90000)
   try {
@@ -684,6 +743,123 @@ export async function requestRecordingApi(req: RecordingApiRequest): Promise<Rec
   } catch (e) {
     const aborted = (e as Error)?.name === 'AbortError'
     return { ok: false, status: aborted ? 504 : 502, error: aborted ? '录播服务响应超时' : '无法连接录播服务' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 主进程替渲染层转发到回环录播服务；媒体流不走这里，直接由 <video>/hls.js 拉回环地址。 */
+export async function requestRecordingApi(req: RecordingApiRequest): Promise<RecordingApiResult> {
+  if (status.state !== 'ready' || !status.url || status.port <= 0) {
+    return { ok: false, status: 503, error: status.message || '录播监控尚未就绪' }
+  }
+  const method = (req?.method || 'GET').toUpperCase() as RecordingApiMethod
+  if (!RECORDING_API_METHODS.has(method)) {
+    return { ok: false, status: 400, error: '不支持的请求方式' }
+  }
+  const url = buildRecordingApiUrl(status.url, req?.path)
+  if (!url || !isTrustedRecordingUrl(url, status.port)) {
+    return { ok: false, status: 400, error: '不合法的录播接口地址' }
+  }
+  let body: string | undefined
+  if (method !== 'GET' && req.body !== undefined) {
+    try {
+      body = JSON.stringify(req.body ?? {})
+    } catch {
+      return { ok: false, status: 400, error: '请求内容无法序列化' }
+    }
+    if (Buffer.byteLength(body, 'utf-8') > MAX_RECORDING_API_BODY) {
+      return { ok: false, status: 413, error: '请求内容过大' }
+    }
+  }
+
+  const isGet = method === 'GET'
+  let pathname = ''
+  let forceRefresh = false
+  try {
+    const parsed = new URL(url)
+    pathname = parsed.pathname
+    forceRefresh = parsed.searchParams.get('force') === '1'
+  } catch {
+    return { ok: false, status: 400, error: '不合法的录播接口地址' }
+  }
+  // 只读接口短缓存；force=1（手动强制刷新房间）跳过缓存直连，成功后清空缓存。
+  const cacheable = isGet && !forceRefresh && RECORDING_API_CACHEABLE_PATHS.has(pathname)
+
+  if (cacheable) {
+    const cached = recordingApiCache.get(url)
+    if (cached) {
+      if (cached.expiresAt > Date.now()) {
+        recordingApiCacheStats.hits += 1
+        return { ok: true, status: cached.status, data: cloneCachedData(cached.data) }
+      }
+      recordingApiCache.delete(url)
+    }
+    const pending = recordingApiInflight.get(url)
+    if (pending) {
+      recordingApiCacheStats.deduped += 1
+      return pending
+    }
+  }
+
+  if (!cacheable) {
+    // 写操作不计入缓存未命中统计；force=1 等直连 GET 计入
+    if (isGet) recordingApiCacheStats.misses += 1
+    const result = await fetchRecordingApi(url, method, body)
+    // 写操作成功或强制刷新成功后整体失效，避免旧缓存覆盖新状态
+    if (result.ok && (!isGet || forceRefresh)) invalidateRecordingApiCache()
+    return result
+  }
+
+  recordingApiCacheStats.misses += 1
+  const generation = recordingApiGeneration
+  const tracked = fetchRecordingApi(url, method, body)
+    .then((result) => {
+      // 仅缓存就绪状态下的成功响应；失效后晚到的响应不写回
+      if (generation === recordingApiGeneration && result.ok && status.state === 'ready') {
+        recordingApiCache.set(url, {
+          status: result.status,
+          data: result.data,
+          expiresAt: Date.now() + RECORDING_API_CACHE_TTL_MS,
+        })
+      }
+      return result
+    })
+    .finally(() => {
+      if (recordingApiInflight.get(url) === tracked) recordingApiInflight.delete(url)
+    })
+  recordingApiInflight.set(url, tracked)
+  return tracked
+}
+
+/**
+ * 配置保存后主动通知内置录制引擎热加载（POST {engineBase}/reload，Authorization 用引擎 token）。
+ * 仅在内置引擎就绪且拿到 token 时调用；外部 blt（无 token）或失败只记日志，不影响配置保存。
+ */
+export async function notifyRecorderConfigChanged(): Promise<boolean> {
+  if (status.state !== 'ready') return false
+  const base = currentConfig?.blt.base
+  const token = currentConfig?.blt.token
+  if (!base || !token) return false
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 2000)
+  try {
+    const res = await fetch(`${base.replace(/\/+$/, '')}/reload`, {
+      method: 'POST',
+      headers: { Authorization: token },
+      signal: ctrl.signal,
+    })
+    await res.arrayBuffer().catch(() => {})
+    if (!res.ok) {
+      appendAppLog('warn', 'recorder-engine', `通知录制引擎热加载配置失败：HTTP ${res.status}`)
+      return false
+    }
+    // 配置已热加载：清掉主进程短缓存，下次轮询读取最新配置
+    invalidateRecordingApiCache()
+    return true
+  } catch (e) {
+    appendAppLog('warn', 'recorder-engine', `通知录制引擎热加载配置失败：${(e as Error).message}`)
+    return false
   } finally {
     clearTimeout(timer)
   }

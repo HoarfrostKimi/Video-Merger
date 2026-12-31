@@ -71,7 +71,11 @@ function MonitorWallWindow(): JSX.Element {
     }
     void syncTheme()
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible') void syncTheme()
+      if (document.visibilityState !== 'visible') return
+      void syncTheme()
+      // 恢复可见时立即补一次状态与房间刷新，不必等下一个 5 秒轮询
+      void refreshStatus()
+      void refreshRooms()
     }
     document.addEventListener('visibilitychange', onVisible)
 

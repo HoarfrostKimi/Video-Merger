@@ -437,7 +437,10 @@ async function refreshAll(force = false) {
       /* 历史拉不到就退回按时间近似归并 */
     }
   }
-  await library.refresh(activeRecordPaths(rooms.list), force);
+  const active = activeRecordPaths(rooms.list);
+  // 没有活跃录制时交给 library 按 idleScanIntervalMs 判断是否跳过扫描（静默期少读盘）；
+  // 有录制时仍按 scanIntervalMs 刷新并绕过目录缓存重新 stat 录制中的文件。
+  await library.refresh(active, force, { idle: active.size === 0 });
   return rooms;
 }
 
@@ -773,6 +776,9 @@ async function handleApi(req, res, url) {
   if (videoAction) {
     const id = decodeURIComponent(videoAction[1]);
     const action = videoAction[2];
+    // 播放/重试前按 TTL 刷新一次录像库：录制文件 mtime/大小变了，缓存签名才会及时过期；
+    // 缓存新鲜时 refresh 直接返回，不产生磁盘扫描。
+    await library.refresh(activeRecordPaths(roomsCache.list || []), false).catch(() => {});
     const session = library.getById(id);
     if (!session) return sendJson(res, 404, { error: '这个场次不在了（可能文件被移动或删除）' });
 
@@ -1023,6 +1029,9 @@ function shutdown(reason, code = 0) {
   try {
     media.shutdownAll();
   } catch (e) { /* ignore */ }
+  try {
+    library.closeWatchers();
+  } catch (e) { /* ignore */ }
   // 给日志/连接一点收尾时间，然后强制退出（media 里还有未 unref 的定时器）
   setTimeout(() => process.exit(code), 1500);
 }
@@ -1041,6 +1050,10 @@ process.on('exit', () => {
   } catch (e) { /* ignore */ }
   try {
     roomMeta.flush();
+  } catch (e) { /* ignore */ }
+  // 退出前尽量把未落盘的录像库索引刷一次（不阻塞退出）
+  try {
+    library.flushIndex().catch(() => {});
   } catch (e) { /* ignore */ }
 });
 process.on('uncaughtException', (e) => {

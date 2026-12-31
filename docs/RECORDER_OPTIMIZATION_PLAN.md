@@ -394,3 +394,20 @@
 | O-15/O-16 等其余项 | 待实施 | 录像库增量索引、前端推送、错误退避、配置/密钥治理、场次元数据 sidecar 等 | 下一步继续 |
 
 **说明**：本轮按用户要求未运行全量 `check:all` 门禁（留到最终打包时统一跑）；仅运行了受影响的定向测试与类型检查。
+
+### 2026-12-31 第 3 批（Phase 2.2~2.5 + Phase 1/3 可安全落地项）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| O-07 录像库每 20s 全量扫描 | 已完成核心 | `library.js` 目录级文件元数据缓存（owner/merged 目录 mtime + 文件元数据），`fs.watch`（persistent:false）原地修改失效，`activeRecordPaths` 始终绕过缓存；`library-index.json` 原子持久化（节流 30s、退出 flush、损坏/版本非法备份重建）；`server.js` 静默无录制时按 `idleScanIntervalMs`（默认 60s）跳过、有录制按 `scanIntervalMs`，播放/重试前按 TTL 刷新；新增 9 条索引测试（`library-index.test.js`） | `npm run test:recording` 83 项全过 |
+| O-08 多窗口重复轮询 | 已完成核心 | main `requestRecordingApi` 1.2s TTL 缓存 + 同 key 并发合并，写操作/force/启停失效；导出统计；录播页/视频页/监控室隐藏暂停、恢复可见立即刷新、in-flight 防重入；缓存与 force 行为新增测试 | `tests/recordingService.test.ts` 6 项、`tests/recorderEngine.test.ts` 8 项通过 |
+| O-10 检查失败无退避 | 已完成 | 引擎录制器包装层：检查失败指数退避（检查间隔 ×2^n，上限 5 分钟），成功或手动操作重置；退避期间跳过自动检查 | 代码审查 + 现有引擎回归通过（可后续加故障注入用例） |
+| O-11 配置热加载/密钥 | 部分完成 | 引擎新增 `POST /reload`；`config:save` 成功后主进程 `notifyRecorderConfigChanged()` 主动推送（失败记日志，watchFile 兜底）；token 不再进 `/` 健康响应；Cookie 仍存 config.json（拆 secrets 文件待后续） | 集成测试验证 `/reload` 200、metrics 需 token |
+| O-12 磁盘/并发护栏 | 已完成 | 第 2 批已落地；本批补充升级切段保护 | 第 2 批测试通过 |
+| O-13 升级重启会中断录制 | 已完成核心 | 引擎包 mtime 变化时先查 `/metrics.recording`，有活跃录制则暂缓切换并保留旧引擎，下次空闲启动生效；空闲才优雅重启 | `tests/recorderEngine.test.ts` 通过 |
+| O-17 可观测性 | 部分完成 | 引擎新增 `/metrics`（RSS/heap/事件循环 p99/活跃录制/退避数/历史版本）；诊断报告暂未接入 `/metrics` | `recorderEngine.test.ts` 断言 metrics 字段与鉴权 |
+| O-19 安全边界 | 部分完成 | 引擎校验回环 Host（403）；`/` 最小健康信息；现有 token 鉴权、日志脱敏保留；Cookie/secrets 拆分与更全面脱敏待后续 | 集成测试通过 |
+| O-20 vendor 维护 | 已完成文档 | 新增 `recorder-engine/vendor/biliLive-tools/PATCHES.md`（来源、许可、全部本地补丁、升级步骤） | — |
+| O-09/O-14/O-15/O-16/O-18 | 待后续 | 单一 schema 生成、去 blt 兼容层/死代码、媒体并发降优先级、场次元数据 sidecar、旧组件正式退役清理 | 需较大改动/独立验证，保留在后续 Phase 3 |
+
+**说明**：按用户要求本轮未运行全量 `check:all`（留到最终打包时统一跑）；已运行 `test:recording` 83 项、`test:engine` 3 项、`recordingService/recorderEngine` 14 项、双 strict tsc 通过。debug 验证仍用 `npm run dev`。
