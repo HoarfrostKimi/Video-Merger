@@ -638,6 +638,15 @@ export async function getRecordingConsoleStatus(): Promise<RecordingConsoleStatu
   return statusSnapshot(engineOnline)
 }
 
+/**
+ * 录播控制台回环源地址（如 http://127.0.0.1:54321）；未就绪返回 null。
+ * 只读取当前状态，不探测引擎，供手机端媒体/封面的流式代理直连使用。
+ */
+export function getRecordingConsoleOrigin(): string | null {
+  if (status.state === 'ready' && status.url && status.port > 0) return status.url
+  return null
+}
+
 export type RecordingApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
 export interface RecordingApiRequest {

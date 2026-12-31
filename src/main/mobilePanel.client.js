@@ -56,6 +56,7 @@ function loadToken() {
 // === 登录 ===
 function showLogin() {
   stopPolling();
+  stopRecorderLive();
   document.getElementById('loginPage').classList.remove('hidden');
   document.getElementById('mainPage').classList.add('hidden');
   document.getElementById('bottomBar').classList.add('hidden');
@@ -64,6 +65,9 @@ function showMain() {
   document.getElementById('loginPage').classList.add('hidden');
   document.getElementById('mainPage').classList.remove('hidden');
   document.getElementById('bottomBar').classList.remove('hidden');
+  // 登录后默认进入「录制」tab（同时决定底部合并栏是否显示）
+  switchTab('rooms');
+  startRecorderEvents();
 }
 async function doLogin() {
   var pwdEl = document.getElementById('passwordInput');
@@ -100,16 +104,27 @@ function enterPanel(token) {
     .catch(function() { showLogin(); });
 })();
 
-// === Tab 切换 ===
+// === Tab 切换（录制 / 录像 / 合并 / 投稿 / 设置） ===
 function switchTab(tab) {
-  var tabs = ['groups','upload','settings'];
-  document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('active', tabs[i] === tab));
+  var tabs = ['rooms','videos','groups','upload','settings'];
+  if (tabs.indexOf(tab) === -1) tab = 'rooms';
+  currentTab = tab;
+  document.querySelectorAll('.tab').forEach(function(t, i) { t.classList.toggle('active', tabs[i] === tab); });
+  document.getElementById('tabRooms').classList.toggle('hidden', tab !== 'rooms');
+  document.getElementById('tabVideos').classList.toggle('hidden', tab !== 'videos');
   document.getElementById('tabGroups').classList.toggle('hidden', tab !== 'groups');
   document.getElementById('tabUpload').classList.toggle('hidden', tab !== 'upload');
   document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
+  // 底部扫描/合并操作栏只在「合并」tab 显示
   document.getElementById('bottomBar').style.display = tab === 'groups' ? 'flex' : 'none';
   if (tab === 'upload') loadMergedFiles();
   if (tab === 'settings') loadSettings();
+  if (tab === 'rooms') {
+    loadRecorderOverview();
+    loadRecorderRooms(false);
+    scheduleRecRoomsPoll();
+  }
+  if (tab === 'videos') loadRecorderVideos(false);
 }
 
 // === 状态更新（核心：增强版进度显示） ===
@@ -647,9 +662,948 @@ function stopPolling() {
     pollTimer = null;
   }
 }
-// 页面可见且已登录进入主面板时才恢复轮询
+// 页面可见且已登录进入主面板时才恢复轮询（合并轮询 + 录播 SSE/兜底轮询）
 document.addEventListener('visibilitychange', function() {
   var mainVisible = !document.getElementById('mainPage').classList.contains('hidden');
-  if (!document.hidden && mainVisible) startPolling();
-  else if (document.hidden) stopPolling();
+  if (!document.hidden && mainVisible) {
+    startPolling();
+    startRecorderEvents();
+    if (currentTab === 'rooms') {
+      loadRecorderOverview();
+      loadRecorderRooms(true);
+      scheduleRecRoomsPoll();
+    } else if (currentTab === 'videos') {
+      loadRecorderVideos(true);
+    }
+  } else if (document.hidden) {
+    stopPolling();
+    stopRecorderEvents();
+    stopRecRoomsPoll();
+  }
 });
+
+// ========================================================================
+// 录播模块：录制房间管理（rooms）+ 录像回放（videos）
+// 接口：/api/recorder/*（鉴权沿用 api() 的 X-Token / 同源 Cookie）
+// ========================================================================
+var currentTab = 'rooms';
+var recOverview = null, recOverviewError = '';
+var recRooms = [], recRoomsAt = 0, recRoomsLoading = false, recRoomsError = '';
+var recRoomsFilter = 'all', recRoomsQuery = '', recRoomsSeq = 0;
+var recBusyRooms = {};
+var recRoomsPollTimer = null;
+var recVideos = [], recVideosTotal = 0, recVideosStats = null, recVideosFilter = 'all';
+var recVideosLoading = false, recVideosError = '', recVideosSeq = 0;
+var recEventCtrl = null, recEventReconnectTimer = null, recEventDebounce = null, recEventConnected = false;
+var recPlayerOpen = false, recPlayerCurrent = null, recPlayerReqSeq = 0, recPlayerPollTimer = null, recPlayerDeadline = 0;
+var recAddPlatform = 'DouYin', recAddSubmitting = false;
+var REC_PROVIDER_URLS = {
+  DouYin: function(id) { return 'https://live.douyin.com/' + id; },
+  Bilibili: function(id) { return 'https://live.bilibili.com/' + id; },
+  HuYa: function(id) { return 'https://www.huya.com/' + id; },
+  DouYu: function(id) { return 'https://www.douyu.com/' + id; }
+};
+
+// ---------- 通用格式化 ----------
+function recPad2(n) { return n < 10 ? '0' + n : '' + n; }
+function formatBytes(n) {
+  if (typeof n === 'string') {
+    var s = n.trim();
+    if (!s) return '';
+    if (!/^\d+(\.\d+)?$/.test(s)) return s; // 后端已格式化好的字符串直接返回
+    n = parseFloat(s);
+  }
+  n = Number(n);
+  if (!isFinite(n) || n <= 0) return '0 B';
+  var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var i = 0;
+  while (n >= 1024 && i < units.length - 1) { n = n / 1024; i++; }
+  var text = i === 0 ? String(Math.round(n)) : (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2));
+  return text + ' ' + units[i];
+}
+function formatDuration(sec) {
+  var s = Number(sec);
+  if (!isFinite(s) || s <= 0) return '';
+  s = Math.round(s);
+  var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h > 0) return h + ':' + recPad2(m) + ':' + recPad2(r);
+  return m + ':' + recPad2(r);
+}
+function formatDateTime(ms) {
+  var n = Number(ms);
+  if (!isFinite(n) || n <= 0) return '';
+  var d = new Date(n);
+  if (isNaN(d.getTime())) return '';
+  var md = recPad2(d.getMonth() + 1) + '-' + recPad2(d.getDate()) + ' ' + recPad2(d.getHours()) + ':' + recPad2(d.getMinutes());
+  return d.getFullYear() === new Date().getFullYear() ? md : d.getFullYear() + '-' + md;
+}
+function formatClock(ms) {
+  var n = Number(ms);
+  if (!isFinite(n) || n <= 0) return '';
+  var d = new Date(n);
+  if (isNaN(d.getTime())) return '';
+  return recPad2(d.getHours()) + ':' + recPad2(d.getMinutes()) + ':' + recPad2(d.getSeconds());
+}
+function recSafeUrl(u) {
+  var s = String(u || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s) || s.charAt(0) === '/') return s;
+  return '';
+}
+function recPlatformMeta(obj) {
+  var raw = String((obj && (obj.platform || obj.providerId || obj.provider)) || '').trim();
+  var s = raw.toLowerCase();
+  if (!s) return null;
+  if (s.indexOf('bili') !== -1) return { label: 'B站', cls: 'plat-bilibili' };
+  if (s.indexOf('huya') !== -1) return { label: '虎牙', cls: 'plat-huya' };
+  if (s.indexOf('douyu') !== -1) return { label: '斗鱼', cls: 'plat-douyu' };
+  if (s.indexOf('douyin') !== -1 || s.indexOf('dy') === 0) return { label: '抖音', cls: 'plat-douyin' };
+  return { label: raw.slice(0, 6), cls: 'plat-douyin' };
+}
+
+// ---------- 概览 ----------
+async function loadRecorderOverview() {
+  try {
+    var data = await api('GET', '/api/recorder/overview');
+    if (!data) {
+      if (!recOverview) { recOverviewError = '概览加载失败，请检查连接后重试'; renderRecOverview(); }
+      return;
+    }
+    recOverview = data;
+    recOverviewError = '';
+    renderRecOverview();
+  } catch (e) {
+    if (!recOverview) { recOverviewError = '概览加载失败，请检查连接后重试'; renderRecOverview(); }
+  }
+}
+function recNumText(v) { return (v === undefined || v === null || v === '') ? '-' : String(v); }
+function recStatCard(num, label, cls) {
+  return '<div class="rec-stat' + (cls ? ' ' + cls : '') + '"><div class="num">' + escHtml(String(num)) + '</div><div class="lbl">' + escHtml(String(label)) + '</div></div>';
+}
+function renderRecOverview() {
+  var el = document.getElementById('recOverview');
+  var errEl = document.getElementById('recOverviewError');
+  if (!el || !errEl) return;
+  var o = recOverview;
+  var errMsg = recOverviewError || (o && (o.engineError || o.error)) || '';
+  if (errMsg) {
+    errEl.innerHTML = '<span>' + escHtml(String(errMsg)) + '</span><button class="btn btn-ghost" type="button" onclick="recRetryOverview()">重试</button>';
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.classList.add('hidden');
+    errEl.innerHTML = '';
+  }
+  if (!o) { el.innerHTML = ''; return; }
+  var r = o.rooms || {};
+  var disk = o.disk || null;
+  var diskFree = disk ? formatBytes(disk.free) : '';
+  var usedPct = '-';
+  if (disk && disk.usedPercent !== undefined && disk.usedPercent !== null) {
+    var up = Number(disk.usedPercent);
+    if (isFinite(up)) usedPct = Math.round(up) + '%';
+  }
+  var diskSub = disk ? ('已用 ' + usedPct + ' · 共 ' + formatBytes(disk.total)) : '磁盘信息不可用';
+  var html = '';
+  html += recStatCard(recNumText(r.total), '直播间', '');
+  html += recStatCard(recNumText(r.living), '直播中', 'c-live');
+  html += recStatCard(recNumText(r.recording), '录制中', 'c-rec');
+  html += recStatCard(recNumText(r.monitoring), '监控中', 'c-watch');
+  html += '<div class="rec-stat wide"><div><div class="lbl">磁盘剩余</div><div class="num">' + escHtml(diskFree || '-') + '</div></div><div class="sub">' + escHtml(diskSub) + '</div></div>';
+  el.innerHTML = html;
+}
+function recRetryOverview() {
+  recOverviewError = '';
+  loadRecorderOverview();
+  if (currentTab === 'rooms') loadRecorderRooms(false);
+}
+
+// ---------- 录制房间 ----------
+async function loadRecorderRooms(silent, force) {
+  var seq = ++recRoomsSeq;
+  if (!silent) { recRoomsLoading = true; recRoomsError = ''; renderRecRooms(); }
+  try {
+    var url = '/api/recorder/rooms' + ((force || !silent) ? '?force=1' : '');
+    var data = await api('GET', url);
+    if (seq !== recRoomsSeq) return;
+    if (!data) {
+      if (!silent || recRooms.length === 0) {
+        recRoomsLoading = false;
+        if (!recRooms.length) recRoomsError = '加载失败，请检查连接后重试';
+        renderRecRooms();
+      }
+      return;
+    }
+    if (data.error && !Array.isArray(data.list)) {
+      recRoomsLoading = false;
+      recRoomsError = String(data.error);
+      renderRecRooms();
+      return;
+    }
+    recRooms = Array.isArray(data.list) ? data.list : [];
+    recRoomsError = data.error ? String(data.error) : '';
+    recRoomsAt = data.at || Date.now();
+    recRoomsLoading = false;
+    renderRecRooms();
+  } catch (e) {
+    if (seq !== recRoomsSeq) return;
+    recRoomsLoading = false;
+    if (!silent || recRooms.length === 0) { recRoomsError = '加载失败，请检查连接后重试'; renderRecRooms(); }
+  }
+}
+function recRetryRooms() { recOverviewError = ''; loadRecorderOverview(); loadRecorderRooms(false); }
+function recRefreshRoomsAndOverview() {
+  loadRecorderOverview();
+  return loadRecorderRooms(true, true);
+}
+function findRecRoom(id) {
+  for (var i = 0; i < recRooms.length; i++) { if (String(recRooms[i].id) === String(id)) return recRooms[i]; }
+  return null;
+}
+function roomDisplayName(r) {
+  return String(r.remarks || r.owner || r.name || r.title || r.channelId || r.id || '未命名直播间');
+}
+function roomStateInfo(r) {
+  if (r.recording) return { text: '录制中', dot: 'dot-rec', cls: 'rst-rec' };
+  if (r.living) return { text: '直播中', dot: 'dot-live', cls: 'rst-live' };
+  if (!r.autoCheck) return { text: '未监控', dot: '', cls: '' };
+  return { text: '空闲', dot: '', cls: '' };
+}
+function renderRecRoomsChips() {
+  var el = document.getElementById('recRoomsChips');
+  if (!el) return;
+  var counts = { all: recRooms.length, recording: 0, living: 0, off: 0 };
+  recRooms.forEach(function(r) { if (r.recording) counts.recording++; if (r.living) counts.living++; if (!r.autoCheck) counts.off++; });
+  var defs = [
+    ['all', '全部', counts.all],
+    ['recording', '录制中', counts.recording],
+    ['living', '直播中', counts.living],
+    ['off', '未监控', counts.off]
+  ];
+  el.innerHTML = defs.map(function(d) {
+    return '<div class="date-chip' + (recRoomsFilter === d[0] ? ' active' : '') + '" data-rec-filter="' + d[0] + '" onclick="setRecRoomsFilter(\'' + d[0] + '\')">' + d[1] + '<span class="cnt">' + d[2] + '</span></div>';
+  }).join('');
+}
+function filteredRooms() {
+  var q = recRoomsQuery;
+  return recRooms.filter(function(r) {
+    if (recRoomsFilter === 'recording' && !r.recording) return false;
+    if (recRoomsFilter === 'living' && !r.living) return false;
+    if (recRoomsFilter === 'off' && r.autoCheck) return false;
+    if (q) {
+      var hay = [r.name, r.owner, r.title, r.remarks, r.channelId].join(' ').toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+}
+function setRecRoomsFilter(f) {
+  if (recRoomsFilter === f) return;
+  recRoomsFilter = f;
+  renderRecRooms();
+}
+function onRecRoomSearch(val) {
+  recRoomsQuery = String(val || '').trim().toLowerCase();
+  renderRecRooms();
+}
+function recFieldText(v) {
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'number') return v > 0 ? formatBytes(v) : '';
+  return String(v).trim();
+}
+function renderRoomCard(r) {
+  var id = String(r.id || '');
+  var busy = !!recBusyRooms[id];
+  var st = roomStateInfo(r);
+  var plat = recPlatformMeta(r);
+  var name = roomDisplayName(r);
+  var avatar = recSafeUrl(r.avatar) || recSafeUrl(r.cover);
+  var subParts = [];
+  if (r.owner && String(r.owner) !== name) subParts.push(String(r.owner));
+  if (r.name && String(r.name) !== name && String(r.name) !== String(r.owner || '')) subParts.push(String(r.name));
+  if (r.channelId && String(r.channelId) !== name && subParts.indexOf(String(r.channelId)) === -1) subParts.push('#' + r.channelId);
+  var metaHtml = '';
+  var rt = typeof r.recordTime === 'number' ? formatDuration(r.recordTime) : recFieldText(r.recordTime);
+  var rs = recFieldText(r.recordSize);
+  var rr = recFieldText(r.recordRate);
+  var rres = recFieldText(r.recordRes);
+  [rt, rs, rr, rres].forEach(function(v) {
+    if (v) metaHtml += '<span class="meta-pill">' + escHtml(String(v)) + '</span>';
+  });
+  var actions = '';
+  var mainAct, mainCls, mainText;
+  if (r.recording) { mainAct = 'stop'; mainCls = 'btn-danger'; mainText = busy ? '处理中…' : '停止录制'; }
+  else { mainAct = 'start'; mainCls = 'btn-primary'; mainText = busy ? '处理中…' : '开始录制'; }
+  var dis = (busy || !id) ? ' disabled' : '';
+  actions += '<button class="btn ' + mainCls + ' btn-main" type="button" data-rec-act="' + mainAct + '" data-rec-id="' + escHtml(id) + '"' + dis + '>' + mainText + '</button>';
+  if (r.recording) {
+    actions += '<button class="btn btn-outline" type="button" data-rec-act="cut" data-rec-id="' + escHtml(id) + '"' + dis + '>切割</button>';
+  }
+  actions += '<button class="btn btn-outline btn-sm' + (r.autoCheck ? ' on' : '') + '" type="button" title="自动监控开关" data-rec-act="auto" data-rec-id="' + escHtml(id) + '"' + dis + '>监控：' + (r.autoCheck ? '开' : '关') + '</button>';
+  actions += '<button class="btn btn-outline btn-sm" type="button" data-rec-act="remark" data-rec-id="' + escHtml(id) + '"' + (!id ? ' disabled' : '') + '>备注</button>';
+  actions += '<button class="btn btn-danger-outline btn-sm" type="button" data-rec-act="delete" data-rec-id="' + escHtml(id) + '"' + dis + '>删除</button>';
+  var titleLine = (r.title && String(r.title) !== name) ? '<div class="room-title">' + escHtml(String(r.title)) + '</div>' : '';
+  return '<div class="room-card">' +
+    '<div class="room-head">' +
+      '<div class="room-avatar"><span>📺</span>' + (avatar ? '<img src="' + escHtml(avatar) + '" alt="" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
+      '<div class="room-main">' +
+        '<div class="room-name-row"><div class="room-name">' + escHtml(name) + '</div>' + (plat ? '<span class="plat-tag ' + plat.cls + '">' + escHtml(plat.label) + '</span>' : '') + '</div>' +
+        '<div class="room-state ' + st.cls + '"><span class="state-dot ' + st.dot + '"></span>' + st.text + '</div>' +
+        (subParts.length ? '<div class="room-sub">' + escHtml(subParts.join(' · ')) + '</div>' : '') +
+      '</div>' +
+    '</div>' +
+    titleLine +
+    (metaHtml ? '<div class="room-meta">' + metaHtml + '</div>' : '') +
+    '<div class="room-actions">' + actions + '</div>' +
+  '</div>';
+}
+function renderRecRooms() {
+  var listEl = document.getElementById('recRoomsList');
+  var errEl = document.getElementById('recRoomsError');
+  if (!listEl || !errEl) return;
+  renderRecRoomsChips();
+  if (recRoomsError) {
+    errEl.innerHTML = '<span>' + escHtml(recRoomsError) + '</span><button class="btn btn-ghost" type="button" onclick="recRetryRooms()">重试</button>';
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.classList.add('hidden');
+    errEl.innerHTML = '';
+  }
+  var total = recRooms.length;
+  var list = filteredRooms();
+  var countEl = document.getElementById('recRoomsCount');
+  if (countEl) {
+    if (!total) countEl.textContent = recRoomsLoading ? '加载中…' : '';
+    else {
+      var parts = [];
+      parts.push((recRoomsFilter === 'all' && !recRoomsQuery) ? ('共 ' + total + ' 个直播间') : ('筛选 ' + list.length + '/' + total + ' 个'));
+      if (recRoomsLoading) parts.push('刷新中…');
+      else if (recRoomsAt) { var ck = formatClock(recRoomsAt); if (ck) parts.push('更新于 ' + ck); }
+      countEl.textContent = parts.join(' · ');
+    }
+  }
+  if (recRoomsLoading && total === 0) { listEl.innerHTML = '<div class="empty">加载中…</div>'; return; }
+  if (total === 0) { listEl.innerHTML = '<div class="empty">还没有监控的直播间<br>点击右上角「＋ 添加直播间」开始录制</div>'; return; }
+  if (list.length === 0) { listEl.innerHTML = '<div class="empty">没有符合条件的直播间</div>'; return; }
+  listEl.innerHTML = list.map(renderRoomCard).join('');
+}
+function onRecRoomsClick(e) {
+  var btn = e && e.target && e.target.closest ? e.target.closest('[data-rec-act]') : null;
+  if (!btn || btn.disabled) return;
+  var act = btn.getAttribute('data-rec-act');
+  var id = btn.getAttribute('data-rec-id') || '';
+  if (!id) return;
+  if (act === 'start' || act === 'stop' || act === 'cut') recRoomAction(id, act);
+  else if (act === 'auto') recToggleAuto(id);
+  else if (act === 'remark') recEditRemark(id);
+  else if (act === 'delete') recDeleteRoom(id);
+}
+async function recRoomAction(id, action) {
+  if (!id || recBusyRooms[id]) return;
+  recBusyRooms[id] = true;
+  renderRecRooms();
+  try {
+    var data = await api('POST', '/api/recorder/rooms/' + encodeURIComponent(id) + '/' + action, {});
+    if (!data) toast('请求失败，请检查网络后重试');
+    else if (data.error || data.ok === false) toast(String(data.error || '操作失败'));
+    else {
+      toast(action === 'start' ? '已开始录制' : action === 'stop' ? '已停止录制' : '已切割分段');
+      await recRefreshRoomsAndOverview();
+    }
+  } catch (e) { toast('操作失败'); }
+  delete recBusyRooms[id];
+  renderRecRooms();
+}
+async function recToggleAuto(id) {
+  var room = findRecRoom(id);
+  if (!room || recBusyRooms[id]) return;
+  var next = !room.autoCheck;
+  recBusyRooms[id] = true;
+  renderRecRooms();
+  try {
+    var data = await api('PUT', '/api/recorder/rooms/' + encodeURIComponent(id), { autoCheck: next });
+    if (!data) toast('请求失败，请检查网络后重试');
+    else if (data.error || data.ok === false) toast(String(data.error || '操作失败'));
+    else {
+      toast(next ? '已开启自动监控' : '已关闭自动监控');
+      await recRefreshRoomsAndOverview();
+    }
+  } catch (e) { toast('操作失败'); }
+  delete recBusyRooms[id];
+  renderRecRooms();
+}
+async function recEditRemark(id) {
+  var room = findRecRoom(id);
+  if (!room || recBusyRooms[id]) return;
+  var input = prompt('编辑备注名称（留空则恢复默认名称）', room.remarks || '');
+  if (input === null) return;
+  input = String(input).trim().slice(0, 60);
+  recBusyRooms[id] = true;
+  renderRecRooms();
+  try {
+    var data = await api('PUT', '/api/recorder/rooms/' + encodeURIComponent(id), { remarks: input });
+    if (!data) toast('请求失败，请检查网络后重试');
+    else if (data.error || data.ok === false) toast(String(data.error || '保存失败'));
+    else {
+      toast('备注已保存');
+      await recRefreshRoomsAndOverview();
+    }
+  } catch (e) { toast('保存失败'); }
+  delete recBusyRooms[id];
+  renderRecRooms();
+}
+async function recDeleteRoom(id) {
+  var room = findRecRoom(id);
+  if (!room || recBusyRooms[id]) return;
+  var name = roomDisplayName(room);
+  var tip = '确定删除直播间「' + name + '」？' + (room.recording ? '\n该直播间正在录制，删除后录制将会停止。' : '');
+  if (!confirm(tip)) return;
+  recBusyRooms[id] = true;
+  renderRecRooms();
+  try {
+    var data = await api('DELETE', '/api/recorder/rooms/' + encodeURIComponent(id));
+    if (!data) toast('请求失败，请检查网络后重试');
+    else if (data.error || data.ok === false) toast(String(data.error || '删除失败'));
+    else {
+      toast('已删除直播间');
+      await recRefreshRoomsAndOverview();
+    }
+  } catch (e) { toast('删除失败'); }
+  delete recBusyRooms[id];
+  renderRecRooms();
+}
+
+// ---------- 添加直播间 ----------
+function recAddIsOpen() {
+  var modal = document.getElementById('recAddModal');
+  return !!(modal && modal.classList.contains('open'));
+}
+function recLegacyOverlayOpen() {
+  var vo = document.getElementById('videoPlayerOverlay');
+  return !!(vo && vo.style.display === 'flex');
+}
+function openRecAdd() {
+  var modal = document.getElementById('recAddModal');
+  if (!modal) return;
+  modal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  var res = document.getElementById('recAddResult');
+  if (res && !recAddSubmitting) { res.className = 'rec-result'; res.innerHTML = ''; }
+  var btn = document.getElementById('recAddSubmitBtn');
+  if (btn && !recAddSubmitting) { btn.disabled = false; btn.textContent = '开始添加'; }
+  var ta = document.getElementById('recAddInput');
+  if (ta) setTimeout(function() { try { ta.focus(); } catch (e) {} }, 80);
+}
+function closeRecAdd() {
+  var modal = document.getElementById('recAddModal');
+  if (modal) modal.classList.remove('open');
+  if (!recPlayerOpen && !recLegacyOverlayOpen()) document.body.style.overflow = '';
+}
+function setRecAddPlatform(platform) {
+  if (!REC_PROVIDER_URLS[platform]) return;
+  recAddPlatform = platform;
+  var row = document.getElementById('recPlatRow');
+  if (!row) return;
+  var chips = row.querySelectorAll('.rec-plat');
+  for (var i = 0; i < chips.length; i++) {
+    chips[i].classList.toggle('active', chips[i].getAttribute('data-plat') === platform);
+  }
+}
+// 与桌面端 parseQuickAddInputs 同思路的简化版：提取链接 / 房间号，纯编号按所选平台拼 URL
+function parseRecorderInputs(raw, platform) {
+  var out = [], seenInput = {};
+  function add(value) {
+    var s = String(value || '').trim().replace(/[).,;!?]+$/, '');
+    if (!s) return;
+    var k = s.toLowerCase();
+    if (seenInput[k]) return;
+    seenInput[k] = 1;
+    out.push(s);
+  }
+  var urlRe = /(?:https?:\/\/[^\s，。；、"'<>（）()]+|(?:[A-Za-z0-9-]+\.)+(?:com|cn|tv|net)\/[^\s，。；、"'<>（）()]+)/gi;
+  var lines = String(raw || '').split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    var urls = line.match(urlRe) || [];
+    if (urls.length) { for (var u = 0; u < urls.length; u++) add(urls[u]); continue; }
+    var before = out.length;
+    var tokens = line.split(/\s+/);
+    for (var j = 0; j < tokens.length; j++) {
+      var token = tokens[j];
+      if (token && /^[A-Za-z0-9_.-]+$/.test(token) && !/^\d{1,4}[-.]\d{1,2}([-.]\d{1,2})?$/.test(token)) add(token);
+    }
+    if (out.length === before) {
+      // 兜底：从「房间号：123456」等中文分享文案里提取编号
+      var m = line.match(/(?:房间号|直播间|房间|ID|id)[:：\s]*([A-Za-z0-9_.-]{2,})/);
+      if (m) add(m[1]);
+    }
+  }
+  var normalized = [], seenUrl = {};
+  for (var k = 0; k < out.length; k++) {
+    var item = out[k], url;
+    if (/^[A-Za-z0-9_.-]+$/.test(item)) url = (REC_PROVIDER_URLS[platform] || REC_PROVIDER_URLS.DouYin)(item);
+    else if (!/^https?:\/\//i.test(item) && item.indexOf('.') !== -1) url = 'https://' + item;
+    else url = item;
+    var uk = url.toLowerCase();
+    if (seenUrl[uk]) continue;
+    seenUrl[uk] = 1;
+    normalized.push(url);
+  }
+  return normalized;
+}
+function showRecAddResult(lines) {
+  var el = document.getElementById('recAddResult');
+  if (!el) return;
+  var okCount = 0, failCount = 0;
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i].ok === true) okCount++;
+    else if (lines[i].ok === false) failCount++;
+  }
+  var html = '';
+  if (okCount || failCount) {
+    html += '<div class="rhead">' + (okCount ? '成功 ' + okCount + ' 个' : '') + (okCount && failCount ? '，' : '') + (failCount ? '失败 ' + failCount + ' 个' : '') + '</div>';
+  }
+  html += lines.map(function(l) {
+    var cls = l.ok === true ? ' good' : l.ok === false ? ' bad' : '';
+    var prefix = l.ok === true ? '✓ ' : l.ok === false ? '✕ ' : '· ';
+    return '<div class="rline' + cls + '">' + prefix + escHtml(String(l.text || '')) + '</div>';
+  }).join('');
+  el.innerHTML = html;
+  el.className = 'rec-result show' + (failCount && !okCount ? ' err' : (okCount && !failCount ? ' ok' : ''));
+}
+async function submitRecAdd(preResolvedUrls) {
+  if (recAddSubmitting) return;
+  var ta = document.getElementById('recAddInput');
+  var raw = ta ? (ta.value || '') : '';
+  var urls = (Array.isArray(preResolvedUrls) && preResolvedUrls.length) ? preResolvedUrls : parseRecorderInputs(raw, recAddPlatform);
+  if (!urls.length) {
+    showRecAddResult([{ ok: false, text: '未识别到直播间链接或房间号，请粘贴分享文案/链接，或直接输入房间号' }]);
+    return;
+  }
+  var autoEl = document.getElementById('recAddAuto');
+  var autoCheck = autoEl ? !!autoEl.checked : true;
+  var submitBtn = document.getElementById('recAddSubmitBtn');
+  recAddSubmitting = true;
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '正在处理…'; }
+  var lines = [];
+  try {
+    var finalUrls = urls.slice();
+    // 1) 预检解析（接口不可用时直接进入添加）
+    var resolved = await api('POST', '/api/recorder/rooms/resolve', { urls: urls });
+    if (resolved && Array.isArray(resolved.results) && resolved.results.length) {
+      var aligned = resolved.results.length === urls.length;
+      var keep = [];
+      for (var i = 0; i < resolved.results.length; i++) {
+        var item = resolved.results[i] || {};
+        var src = String((aligned ? urls[i] : item.input) || item.input || urls[i] || '');
+        var label = String(item.input || src || '');
+        if (item.exists) { lines.push({ ok: true, text: label + '：已在监控列表中，已跳过' }); continue; }
+        if (item.ok === false || item.error) { lines.push({ ok: false, text: label + '：' + String(item.error || '解析失败') }); continue; }
+        if (src && keep.indexOf(src) === -1) keep.push(src);
+      }
+      finalUrls = keep;
+    } else if (resolved && resolved.error) {
+      lines.push({ ok: null, text: '预检失败（' + String(resolved.error) + '），直接尝试添加' });
+    }
+    // 2) 添加
+    if (finalUrls.length) {
+      var created = await api('POST', '/api/recorder/rooms', { urls: finalUrls, autoCheck: autoCheck });
+      if (!created) {
+        lines.push({ ok: false, text: '添加请求失败，请检查网络或重新登录后重试' });
+      } else {
+        if (created.error) lines.push({ ok: false, text: String(created.error) });
+        if (Array.isArray(created.results) && created.results.length) {
+          for (var j = 0; j < created.results.length; j++) {
+            var c = created.results[j] || {};
+            var clabel = String(c.input || finalUrls[j] || finalUrls[0] || '');
+            if (c.ok === false || c.error) {
+              lines.push({ ok: false, text: clabel + '：' + String(c.error || '添加失败') });
+            } else {
+              var info = c.info || {};
+              var nameText = info.remarks || info.owner || info.name || info.title || '';
+              lines.push({ ok: true, text: clabel + '：已添加' + (nameText ? '（' + String(nameText) + '）' : '') });
+            }
+          }
+        } else if (!created.error) {
+          for (var k = 0; k < finalUrls.length; k++) lines.push({ ok: true, text: finalUrls[k] + '：已添加' });
+        }
+      }
+    }
+    showRecAddResult(lines);
+    var okCount = 0, failCount = 0;
+    lines.forEach(function(l) { if (l.ok === true) okCount++; else if (l.ok === false) failCount++; });
+    if (okCount > 0) {
+      if (ta && !failCount) ta.value = '';
+      toast(failCount ? ('已添加 ' + okCount + ' 个，' + failCount + ' 个失败') : ('已添加 ' + okCount + ' 个直播间'));
+      recRefreshRoomsAndOverview();
+    } else if (!failCount) {
+      toast('没有可添加的直播间');
+    }
+  } catch (e) {
+    showRecAddResult([{ ok: false, text: '添加失败：' + String((e && e.message) || '未知错误') }]);
+  }
+  recAddSubmitting = false;
+  if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = '开始添加'; }
+}
+
+// ---------- 录像列表 ----------
+async function loadRecorderVideos(silent) {
+  var seq = ++recVideosSeq;
+  if (!silent) { recVideosLoading = true; recVideosError = ''; renderRecVideos(); }
+  try {
+    var data = await api('GET', '/api/recorder/videos?limit=60&offset=0' + (silent ? '' : '&force=1'));
+    if (seq !== recVideosSeq) return;
+    if (!data) {
+      if (!silent || recVideos.length === 0) {
+        recVideosLoading = false;
+        recVideosError = '加载失败，请检查连接后重试';
+        renderRecVideos();
+      }
+      return;
+    }
+    if (data.error && !Array.isArray(data.list)) {
+      recVideosLoading = false;
+      recVideosError = String(data.error);
+      renderRecVideos();
+      return;
+    }
+    recVideos = Array.isArray(data.list) ? data.list : [];
+    recVideosTotal = (typeof data.total === 'number') ? data.total : recVideos.length;
+    recVideosStats = data.stats || null;
+    recVideosError = data.error ? String(data.error) : '';
+    recVideosLoading = false;
+    renderRecVideos();
+  } catch (e) {
+    if (seq !== recVideosSeq) return;
+    recVideosLoading = false;
+    if (!silent || recVideos.length === 0) { recVideosError = '加载失败，请检查连接后重试'; renderRecVideos(); }
+  }
+}
+function recRefreshVideos() { loadRecorderVideos(false); }
+function recRetryVideos() { loadRecorderVideos(false); }
+function findRecVideo(id) {
+  for (var i = 0; i < recVideos.length; i++) { if (String(recVideos[i].id) === String(id)) return recVideos[i]; }
+  return null;
+}
+function recVideoTitle(v) { return String(v.title || v.owner || v.name || '未命名录像'); }
+function filteredVideos() {
+  if (recVideosFilter === 'rec') return recVideos.filter(function(v) { return !!v.recording; });
+  if (recVideosFilter === 'merged') return recVideos.filter(function(v) { return v.kind === 'merged'; });
+  return recVideos;
+}
+function setRecVideosFilter(f) {
+  if (recVideosFilter === f) return;
+  recVideosFilter = f;
+  renderRecVideos();
+}
+function renderRecVideosChips() {
+  var el = document.getElementById('recVideosChips');
+  if (!el) return;
+  var counts = { all: recVideos.length, rec: 0, merged: 0 };
+  recVideos.forEach(function(v) { if (v.recording) counts.rec++; if (v.kind === 'merged') counts.merged++; });
+  var defs = [['all', '全部', counts.all], ['rec', '录制中', counts.rec], ['merged', '合并成品', counts.merged]];
+  el.innerHTML = defs.map(function(d) {
+    return '<div class="date-chip' + (recVideosFilter === d[0] ? ' active' : '') + '" data-rec-vfilter="' + d[0] + '" onclick="setRecVideosFilter(\'' + d[0] + '\')">' + d[1] + '<span class="cnt">' + d[2] + '</span></div>';
+  }).join('');
+}
+function renderVideoCard(v) {
+  var id = String(v.id || '');
+  var title = recVideoTitle(v);
+  var plat = recPlatformMeta(v);
+  var dur = formatDuration(v.durationSec);
+  var segs = Array.isArray(v.segments) ? v.segments.length : (Number(v.segments) || 0);
+  var fileCount = Number(v.fileCount) || 0;
+  var thumb = id ? ('/api/recorder/videos/' + encodeURIComponent(id) + '/thumb') : '';
+  var tags = '';
+  if (v.recording) tags += '<span class="vtag tag-rec">录制中</span>';
+  if (v.kind === 'merged') tags += '<span class="vtag tag-merged">合并成品</span>';
+  if (segs > 1) tags += '<span class="vtag tag-plain">' + segs + ' 段</span>';
+  else if (fileCount > 1) tags += '<span class="vtag tag-plain">' + fileCount + ' 个文件</span>';
+  if (plat) tags += '<span class="plat-tag ' + plat.cls + '">' + escHtml(plat.label) + '</span>';
+  var metaParts = [];
+  var dt = formatDateTime(v.startMs);
+  if (dt) metaParts.push(dt);
+  if (v.totalSize) metaParts.push(formatBytes(v.totalSize));
+  if (dur) metaParts.push(dur);
+  var segLine = segs > 1 ? (segs + ' 段') : (fileCount > 1 ? (fileCount + ' 个文件') : '');
+  return '<div class="video-card" data-vid="' + escHtml(id) + '">' +
+    '<div class="video-thumb">' +
+      '<span>🎬</span>' +
+      (thumb ? '<img src="' + escHtml(thumb) + '" alt="" loading="lazy" onerror="this.remove()">' : '') +
+      '<span class="vplay">▶</span>' +
+      (dur ? '<span class="vdur">' + escHtml(dur) + '</span>' : '') +
+    '</div>' +
+    '<div class="video-info">' +
+      '<div class="video-title">' + escHtml(title) + '</div>' +
+      '<div class="video-owner">' + escHtml(String(v.owner || '未知主播')) + (segLine ? ' · ' + escHtml(segLine) : '') + '</div>' +
+      (metaParts.length ? '<div class="video-meta">' + escHtml(metaParts.join(' · ')) + '</div>' : '') +
+      (tags ? '<div class="video-tags">' + tags + '</div>' : '') +
+    '</div>' +
+  '</div>';
+}
+function renderRecVideos() {
+  var listEl = document.getElementById('recVideosList');
+  var errEl = document.getElementById('recVideosError');
+  var countEl = document.getElementById('recVideosCount');
+  if (!listEl || !errEl) return;
+  if (recVideosError) {
+    errEl.innerHTML = '<span>' + escHtml(recVideosError) + '</span><button class="btn btn-ghost" type="button" onclick="recRetryVideos()">重试</button>';
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.classList.add('hidden');
+    errEl.innerHTML = '';
+  }
+  renderRecVideosChips();
+  var total = recVideos.length;
+  var list = filteredVideos();
+  if (countEl) countEl.textContent = total ? ('共 ' + total + ' 条') : '';
+  if (recVideosLoading && total === 0) { listEl.innerHTML = '<div class="empty">加载中…</div>'; return; }
+  if (total === 0) { listEl.innerHTML = '<div class="empty">暂无录像<br>开启直播录制后，录像会自动出现在这里</div>'; return; }
+  if (list.length === 0) { listEl.innerHTML = '<div class="empty">没有符合条件的录像</div>'; return; }
+  listEl.innerHTML = list.map(renderVideoCard).join('');
+}
+function onRecVideosClick(e) {
+  var card = e && e.target && e.target.closest ? e.target.closest('.video-card') : null;
+  if (!card) return;
+  openRecPlayer(card.getAttribute('data-vid') || '');
+}
+
+// ---------- 录像回放播放器 ----------
+function recPlayerSetStatus(html) {
+  var el = document.getElementById('recPlayerStatus');
+  if (!el) return;
+  if (!html) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  el.innerHTML = '<div>' + html + '</div>';
+}
+function recPlayerStopPoll() {
+  if (recPlayerPollTimer) { clearTimeout(recPlayerPollTimer); recPlayerPollTimer = null; }
+}
+function recPlayerResetVideo() {
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  try { video.pause(); } catch (e) {}
+  video.classList.remove('ready');
+  try { video.removeAttribute('src'); video.load(); } catch (e) {}
+}
+function openRecPlayer(id) {
+  if (!id) return;
+  var overlay = document.getElementById('recPlayerOverlay');
+  if (!overlay) return;
+  // 播放器打开时禁止同时打开多个：先释放上一个
+  if (recPlayerOpen) closeRecPlayer();
+  var v = findRecVideo(id);
+  recPlayerOpen = true;
+  recPlayerCurrent = { id: id, title: v ? recVideoTitle(v) : '录像回放' };
+  recPlayerDeadline = Date.now() + 40000;
+  var titleEl = document.getElementById('recPlayerTitle');
+  if (titleEl) titleEl.textContent = recPlayerCurrent.title;
+  overlay.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  recPlayerLoad();
+}
+function closeRecPlayer() {
+  recPlayerOpen = false;
+  recPlayerReqSeq++;
+  recPlayerStopPoll();
+  recPlayerCurrent = null;
+  recPlayerResetVideo();
+  recPlayerSetStatus('');
+  var overlay = document.getElementById('recPlayerOverlay');
+  if (overlay) overlay.classList.remove('open');
+  document.body.style.overflow = (recAddIsOpen() || recLegacyOverlayOpen()) ? 'hidden' : '';
+}
+function recPlayerShowError(msg) {
+  recPlayerStopPoll();
+  recPlayerResetVideo();
+  recPlayerSetStatus(escHtml(String(msg || '播放失败')) + '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" type="button" onclick="retryRecPlayer()">重试</button></div>');
+}
+function recPlayerAttach(url) {
+  recPlayerStopPoll();
+  var video = document.getElementById('recPlayer');
+  if (!video || !recPlayerOpen) return;
+  recPlayerSetStatus('');
+  video.classList.add('ready');
+  video.setAttribute('src', url);
+  try { video.load(); } catch (e) {}
+  var p = null;
+  try { p = video.play(); } catch (e) { p = null; }
+  if (p && typeof p.catch === 'function') {
+    p.catch(function() { /* 自动播放被浏览器拒绝时保留原生控件手动播放 */ });
+  }
+}
+function retryRecPlayer() {
+  if (!recPlayerOpen || !recPlayerCurrent) return;
+  recPlayerDeadline = Date.now() + 40000;
+  recPlayerLoad();
+}
+async function recPlayerLoad() {
+  var cur = recPlayerCurrent;
+  if (!recPlayerOpen || !cur) return;
+  recPlayerStopPoll();
+  var seq = ++recPlayerReqSeq;
+  recPlayerSetStatus('正在准备 MP4…');
+  var data = null;
+  try {
+    data = await api('GET', '/api/recorder/videos/' + encodeURIComponent(cur.id) + '/play');
+  } catch (e) { data = null; }
+  if (!recPlayerOpen || seq !== recPlayerReqSeq || recPlayerCurrent !== cur) return;
+  if (!data) { recPlayerShowError('获取播放信息失败，请检查网络后重试'); return; }
+  var job = data.job || null;
+  var jobStatus = job && job.status ? String(job.status) : '';
+  var errMsg = '';
+  if (data.error) errMsg = String(data.error);
+  else if (jobStatus === 'error' || data.status === 'error') errMsg = String((job && job.error) || '生成 MP4 失败');
+  if (errMsg) { recPlayerShowError(errMsg); return; }
+  var url = typeof data.url === 'string' ? data.url : '';
+  var ready = data.ready !== false;
+  if (url && ready) { recPlayerAttach(url); return; }
+  if (Date.now() >= recPlayerDeadline) {
+    recPlayerShowError('等待 MP4 生成超时，请稍后重试');
+    return;
+  }
+  if (jobStatus) {
+    recPlayerSetStatus('正在准备 MP4…<div style="font-size:11.5px;opacity:.7;margin-top:4px">任务状态：' + escHtml(jobStatus) + '</div>');
+  }
+  recPlayerPollTimer = setTimeout(function() { recPlayerPollTimer = null; recPlayerLoad(); }, 1500);
+}
+
+// ---------- 实时刷新：SSE（fetch 流式读取，支持 X-Token）+ 兜底轮询 ----------
+function recPanelActive() {
+  var main = document.getElementById('mainPage');
+  return !document.hidden && !!main && !main.classList.contains('hidden');
+}
+function stopRecorderEvents() {
+  if (recEventReconnectTimer) { clearTimeout(recEventReconnectTimer); recEventReconnectTimer = null; }
+  if (recEventDebounce) { clearTimeout(recEventDebounce); recEventDebounce = null; }
+  var ctrl = recEventCtrl;
+  recEventCtrl = null;
+  recEventConnected = false;
+  if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+}
+function scheduleRecorderReconnect() {
+  if (recEventReconnectTimer) return;
+  if (!recPanelActive()) return;
+  recEventReconnectTimer = setTimeout(function() {
+    recEventReconnectTimer = null;
+    startRecorderEvents();
+  }, 3000);
+}
+function scheduleRecorderRefresh() {
+  if (recEventDebounce) clearTimeout(recEventDebounce);
+  recEventDebounce = setTimeout(function() {
+    recEventDebounce = null;
+    if (!recPanelActive()) return;
+    if (currentTab === 'rooms') {
+      loadRecorderOverview();
+      loadRecorderRooms(true);
+    } else if (currentTab === 'videos') {
+      loadRecorderVideos(true);
+    }
+  }, 300);
+}
+function handleRecEventLine(line) {
+  if (!line) return;
+  if (line.charAt(0) === ':') return; // 心跳（: ping）
+  var payload = '';
+  if (line.indexOf('data:') === 0) payload = line.slice(5).trim();
+  else return; // event:/id:/retry: 等字段忽略
+  if (!payload || payload === '[DONE]') return;
+  var evt = null;
+  try { evt = JSON.parse(payload); } catch (e) { return; }
+  if (!evt || !evt.type) return;
+  if (evt.type === 'data' || evt.type === 'overview') scheduleRecorderRefresh();
+  else if (evt.type === 'status') { if (currentTab === 'rooms') loadRecorderOverview(); }
+}
+function startRecorderEvents() {
+  if (recEventCtrl || recEventReconnectTimer) return;
+  if (!recPanelActive()) return;
+  if (typeof fetch !== 'function' || typeof AbortController === 'undefined') return;
+  var ctrl = new AbortController();
+  recEventCtrl = ctrl;
+  var headers = {};
+  if (authToken) headers['X-Token'] = authToken;
+  fetch('/api/recorder/events', {
+    method: 'GET',
+    headers: headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: ctrl.signal
+  }).then(function(res) {
+    if (res && (res.status === 401 || res.status === 403)) {
+      // 会话失效：回到登录页（showLogin 会 abort 本连接并停止轮询/重连）
+      showLogin();
+      return;
+    }
+    if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {
+      throw new Error('sse unavailable');
+    }
+    var reader = res.body.getReader();
+    var decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+    var buf = '';
+    recEventConnected = true;
+    function pump() {
+      return reader.read().then(function(r) {
+        if (recEventCtrl !== ctrl) { try { reader.cancel(); } catch (e) {} return; }
+        if (r.done) throw new Error('sse closed');
+        var chunk = r.value;
+        var text = decoder ? decoder.decode(chunk, { stream: true }) : '';
+        if (!decoder && chunk) { for (var i = 0; i < chunk.length; i++) text += String.fromCharCode(chunk[i]); }
+        buf += text;
+        var idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          var line = buf.slice(0, idx).replace(/\r$/, '');
+          buf = buf.slice(idx + 1);
+          if (line) { try { handleRecEventLine(line); } catch (e) { /* 单行事件解析失败不影响后续事件 */ } }
+        }
+        if (buf.length > 65536) buf = ''; // 异常超长行保护
+        return pump();
+      });
+    }
+    return pump();
+  }).catch(function() {
+    if (recEventCtrl === ctrl) {
+      recEventCtrl = null;
+      recEventConnected = false;
+      scheduleRecorderReconnect();
+    }
+  });
+}
+function stopRecRoomsPoll() {
+  if (recRoomsPollTimer) { clearTimeout(recRoomsPollTimer); recRoomsPollTimer = null; }
+}
+// 录制 tab 兜底轮询：SSE 正常时 10s，SSE 断开时 5s
+function scheduleRecRoomsPoll() {
+  if (recRoomsPollTimer) return;
+  var interval = recEventConnected ? 10000 : 5000;
+  recRoomsPollTimer = setTimeout(function() {
+    recRoomsPollTimer = null;
+    if (!recPanelActive()) return;
+    if (currentTab !== 'rooms') return;
+    loadRecorderOverview();
+    loadRecorderRooms(true);
+    scheduleRecRoomsPoll();
+  }, interval);
+}
+// 登出/会话失效：停止 SSE、轮询、播放器并清理录播状态
+function stopRecorderLive() {
+  stopRecorderEvents();
+  stopRecRoomsPoll();
+  closeRecAdd();
+  closeRecPlayer();
+  recOverview = null; recOverviewError = '';
+  recRooms = []; recRoomsAt = 0; recRoomsLoading = false; recRoomsError = '';
+  recRoomsFilter = 'all'; recRoomsQuery = ''; recRoomsSeq++;
+  recBusyRooms = {};
+  recVideos = []; recVideosTotal = 0; recVideosStats = null; recVideosFilter = 'all';
+  recVideosLoading = false; recVideosError = ''; recVideosSeq++;
+  var s = document.getElementById('recRoomSearch');
+  if (s) s.value = '';
+  var listEl = document.getElementById('recRoomsList');
+  if (listEl) listEl.innerHTML = '';
+  var vEl = document.getElementById('recVideosList');
+  if (vEl) vEl.innerHTML = '';
+  var oEl = document.getElementById('recOverview');
+  if (oEl) oEl.innerHTML = '';
+  var oe = document.getElementById('recOverviewError');
+  if (oe) { oe.classList.add('hidden'); oe.innerHTML = ''; }
+}

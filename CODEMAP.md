@@ -19,7 +19,7 @@
 - `src/main/configUtils.ts` — 配置写入校验：键白名单 + 类型校验 + 数值钳制
   导出: `sanitizeConfigPatch`、`HTTP_ALLOWED_KEYS`
 - `src/main/controlServer.ts` — 局域网手机控制面板服务器
-  导出: `clearControlSessions`、`clearVideoFileCache`、`getLocalIP`、`setConfigCallbacks`、`refreshConfig`、`setFileServerCallback`、`setOpenExternalCallback`、`setCdpUploadCallback`、`setScanCallback`、`setUploadDoneCallback`、`setResetUploadDoneCallback`、`setMarkUploadDoneCallback`、`setIsMainAppMergingCallback`、`setMergeLockCallbacks`、`updateScanResults`、`applyExcludeFilter`、`getControlUrl`、`getControlPort`、`startControlServer`、`stopControlServer`
+  导出: `clearControlSessions`、`clearVideoFileCache`、`getLocalIP`、`setConfigCallbacks`、`refreshConfig`、`setFileServerCallback`、`setOpenExternalCallback`、`setCdpUploadCallback`、`setScanCallback`、`setUploadDoneCallback`、`setResetUploadDoneCallback`、`setMarkUploadDoneCallback`、`setIsMainAppMergingCallback`、`setMergeLockCallbacks`、`updateScanResults`、`applyExcludeFilter`、`getControlUrl`、`getControlPort`、`rewriteRecorderMediaUrls`、`startControlServer`、`stopControlServer`
 - `src/main/daemonMergeSync.ts` — 导入常驻录制引擎在 App 关闭期间完成的自动合并结果（daemon-merges.jsonl）
   导出: `getDaemonMergeLogPath`、`parseDaemonMergeLine`、`createDaemonMergeImporter`、`appendDaemonMergeLog`、`getDaemonMergeLogSize`
 - `src/main/diagnostics.ts` — 一键导出脱敏诊断包（配置敏感字段掩码 + 版本信息 + CDP 日志尾部 + 最近失败截图）
@@ -63,7 +63,7 @@
 - `src/main/recorderSecrets.ts` — 录播 Cookie 密钥文件（userData/recorder/secrets.json）读写、迁移与 config.json/rooms.json 剥离
   导出: `getRecorderSecretsPath`、`roomCookieKey`、`emptyRecorderSecrets`、`normalizeRecorderSecrets`、`loadRecorderSecrets`、`saveRecorderSecrets`、`updateRecorderSecrets`、`applySecretsToRecorderConfig`、`syncRecorderCookiesToSecrets`、`stripRecorderCookiesForDisk`、`migrateLegacySecretsOnStartup`、`extractRoomCookie`、`secretsFileExists`、`SECRET_PLATFORM_KEYS`、`SECRET_MASK`
 - `src/main/recordingService.ts` — 托管内置录播控制台子进程与无头录制引擎（都只监听回环随机端口）
-  导出: `resolveRecordingConsoleRoot`、`getRecordingConsoleDataDir`、`getRecorderDataDir`、`prepareBililiveBinary`、`resolveRecorderEngineEntry`、`ensureRecorderEngine`、`buildRecordingRuntimeConfig`、`parseReadyLine`、`isTrustedRecordingUrl`、`probeRecorderEngine`、`runEngineHealthCheck`、`stopEngineSupervisor`、`startRecordingConsole`、`restartRecordingConsole`、`stopRecordingConsole`、`getRecordingConsoleStatus`、`invalidateRecordingApiCache`、`getRecordingApiCacheStats`、`buildRecordingApiUrl`、`subscribeRecordingUpdates`、`requestRecordingApi`、`notifyRecorderConfigChanged`
+  导出: `resolveRecordingConsoleRoot`、`getRecordingConsoleDataDir`、`getRecorderDataDir`、`prepareBililiveBinary`、`resolveRecorderEngineEntry`、`ensureRecorderEngine`、`buildRecordingRuntimeConfig`、`parseReadyLine`、`isTrustedRecordingUrl`、`probeRecorderEngine`、`runEngineHealthCheck`、`stopEngineSupervisor`、`startRecordingConsole`、`restartRecordingConsole`、`stopRecordingConsole`、`getRecordingConsoleStatus`、`getRecordingConsoleOrigin`、`invalidateRecordingApiCache`、`getRecordingApiCacheStats`、`buildRecordingApiUrl`、`subscribeRecordingUpdates`、`requestRecordingApi`、`notifyRecorderConfigChanged`
 - `src/main/scan.ts` — 扫描输入目录中的直播分段并按「场次」分组
   导出: `clearScanCache`、`isVideoFile`、`stripVideoExtension`、`parseFileName`、`performScan`
 - `src/main/scanUtils.ts` — 扫描结果合并工具（按文件绝对路径去重，防止重叠/大小写不同目录重复计数）

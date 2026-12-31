@@ -480,3 +480,10 @@
 - 验证：`test:engine` 9 项、`test:recording` 113 项、Vitest（daemonMergeSync/autoMergeCompleted/recordingService/recorderEngine 等）33+ 项、双 tsc/ESLint/check:docs 通过（未跑全量 `check:all`/未打包）。
 
 - 补充：FFmpeg 路径支持 `VM_FFMPEG_PATH` 环境变量或随包 `resources/bin/ffmpeg.exe` 覆盖（可放入新版静态 FFmpeg 取代 2018 旧构建，无需改代码；默认仍回退 `@ffmpeg-installer`）。
+
+### 2027-01-01 第 12 批（手机端录播控制 + 录像回放）
+
+- 手机控制面板新增「录制 / 录像」tab（默认录制）：房间概览/筛选/搜索、开始/停止/切割/监控开关/备注/删除、快捷添加直播间、录像库封面与点播播放器；
+- `controlServer` 新增 `/api/recorder/*` 代理（会话鉴权、URL 重写、媒体/封面 Range 流式转发）与 SSE `/api/recorder/events`（fetch 流订阅，断线重连、兜底轮询）；
+- 按用户要求不含手机提醒；
+- 验证：`tests/recorderMobileProxy.test.ts` 7 项 + 控制服务/录播服务/解构/边界共 32 项通过，双 tsc、ESLint、client `node --check`、`check:docs` 通过（未跑全量 `check:all`/未打包）。

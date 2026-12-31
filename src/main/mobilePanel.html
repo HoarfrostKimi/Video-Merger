@@ -139,6 +139,115 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
 .upload-status.done{background:rgba(48,199,89,.12);border-color:rgba(48,199,89,.3)}
 .toast{border:1px solid rgba(255,255,255,.16);background:rgba(15,23,42,.82);border-radius:999px}
 .disconnect-banner{background:rgba(255,69,58,.12);border-color:rgba(255,69,58,.3);border-radius:16px}
+/* ===== 录播模块（录制房间 / 录像回放） ===== */
+.tab-bar-5 .tab{font-size:12px;padding:10px 2px;white-space:nowrap;letter-spacing:0}
+.rec-overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.rec-stat{background:var(--bg-card);border:1px solid rgba(255,255,255,.72);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);border-radius:18px;padding:10px 6px;text-align:center;box-shadow:var(--shadow);min-width:0}
+.rec-stat .num{font-size:19px;font-weight:800;letter-spacing:-.03em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec-stat .lbl{font-size:11px;color:var(--text-secondary);margin-top:2px;font-weight:600;white-space:nowrap}
+.rec-stat .sub{font-size:10.5px;color:var(--text-secondary);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec-stat.c-live .num{color:var(--success)}
+.rec-stat.c-rec .num{color:var(--danger)}
+.rec-stat.c-watch .num{color:var(--primary)}
+.rec-stat.wide{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;padding:10px 14px}
+.rec-stat.wide .num{font-size:15px}
+.rec-stat.wide .lbl{margin-top:0}
+.rec-stat.wide .sub{margin-top:0;text-align:right;white-space:normal;line-height:1.5}
+.rec-error{display:flex;align-items:center;gap:8px;background:var(--danger-light);border:1px solid rgba(255,69,58,.3);border-radius:16px;padding:10px 12px;margin-bottom:12px;color:#c9180c;font-size:12.5px;line-height:1.5}
+.rec-error span{flex:1;min-width:0;word-break:break-word}
+.rec-error .btn{flex-shrink:0;min-height:32px;padding:6px 12px;font-size:12px;box-shadow:none}
+.rec-toolbar{display:flex;gap:8px;align-items:center;margin-bottom:10px}
+.rec-search{flex:1;min-width:0;height:40px;padding:0 14px;border-radius:999px;border:1px solid rgba(15,23,42,.08);background:rgba(255,255,255,.66);font-size:14px;color:var(--text);outline:none;-webkit-appearance:none;appearance:none}
+.rec-search:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(10,132,255,.12)}
+.rec-add-btn{flex-shrink:0;min-height:40px;padding:0 14px;font-size:13px;white-space:nowrap}
+.rec-chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px;margin-bottom:12px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.rec-chips::-webkit-scrollbar{display:none}
+.rec-sync{font-size:11.5px;color:var(--text-secondary);font-weight:500}
+.rec-head-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.rec-head-row h3{font-size:16px;font-weight:700;letter-spacing:-.02em;color:var(--text);margin:0}
+.room-card{background:var(--bg-card);border:1px solid rgba(255,255,255,.72);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border-radius:20px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
+.room-head{display:flex;gap:10px;align-items:flex-start}
+.room-avatar{position:relative;width:46px;height:46px;border-radius:50%;flex-shrink:0;overflow:hidden;background:linear-gradient(135deg,#dfe9ff,#f3e7ff);display:flex;align-items:center;justify-content:center;font-size:19px;color:#7d8aa3;border:1px solid rgba(255,255,255,.85)}
+.room-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}
+.room-main{flex:1;min-width:0}
+.room-name-row{display:flex;align-items:center;gap:6px;min-width:0}
+.room-name{font-size:15px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.plat-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:1.6;flex-shrink:0}
+.plat-douyin{background:rgba(15,23,42,.08);color:#0B1220}
+.plat-bilibili{background:rgba(251,114,153,.18);color:#d6336c}
+.plat-huya{background:rgba(255,159,10,.18);color:#b25f00}
+.plat-douyu{background:rgba(255,96,0,.16);color:#c2410c}
+.room-state{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-top:4px}
+.state-dot{width:7px;height:7px;border-radius:50%;background:#b9c2d0;flex-shrink:0}
+.state-dot.dot-rec{background:var(--danger);box-shadow:0 0 0 3px rgba(255,69,58,.18);animation:pulse 1.2s ease-in-out infinite}
+.state-dot.dot-live{background:var(--success);box-shadow:0 0 0 3px rgba(48,199,89,.18)}
+.rst-rec{color:#d92d20}
+.rst-live{color:#1a9e45}
+.room-sub{font-size:11.5px;color:var(--text-secondary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room-title{font-size:12.5px;color:var(--text-secondary);margin-top:6px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.room-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.meta-pill{font-size:11px;color:var(--text-secondary);background:rgba(15,23,42,.055);border-radius:999px;padding:3px 9px;line-height:1.45;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.room-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.room-actions .btn{min-height:38px;padding:8px 14px;font-size:13px;box-shadow:none}
+.room-actions .btn-main{flex:1 1 108px;min-width:108px;box-shadow:0 10px 22px -12px rgba(10,132,255,.5)}
+.btn-sm{min-height:34px;padding:6px 12px;font-size:12.5px}
+.btn-outline{background:rgba(15,23,42,.05);color:var(--text);border:1px solid rgba(15,23,42,.08);box-shadow:none}
+.btn-outline:active{background:rgba(15,23,42,.1)}
+.btn-outline.on{background:var(--success-light);color:#1a7f37;border-color:rgba(48,199,89,.35)}
+.btn-danger-outline{background:rgba(255,69,58,.08);color:#d92d20;border:1px solid rgba(255,69,58,.22);box-shadow:none}
+.btn-danger-outline:active{background:rgba(255,69,58,.16)}
+/* 添加直播间面板 */
+.rec-modal{display:none;position:fixed;inset:0;z-index:80;background:rgba(15,23,42,.45);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);padding:12px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.rec-modal.open{display:flex;align-items:center;justify-content:center}
+.rec-sheet{width:100%;max-width:480px;margin:auto;background:rgba(255,255,255,.94);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);border:1px solid rgba(255,255,255,.85);border-radius:24px;padding:18px;box-shadow:0 24px 60px -20px rgba(15,23,42,.5);max-height:90vh;overflow-y:auto}
+.rec-sheet h3{font-size:16px;font-weight:700;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;color:var(--text)}
+.rec-sheet-close{width:30px;height:30px;border-radius:50%;border:none;background:rgba(15,23,42,.06);color:var(--text-secondary);font-size:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
+.rec-sheet textarea{width:100%;min-height:108px;padding:12px;border-radius:16px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.72);font-size:14px;font-family:inherit;color:var(--text);line-height:1.55;outline:none;resize:vertical;display:block;-webkit-appearance:none}
+.rec-sheet textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(10,132,255,.12)}
+.rec-hint{font-size:11.5px;color:var(--text-secondary);margin-top:6px;line-height:1.5}
+.rec-field-label{font-size:12px;font-weight:600;color:var(--text-secondary);margin:12px 0 6px}
+.rec-plat-row{display:flex;gap:6px}
+.rec-plat{flex:1 1 0;min-width:0;min-height:38px;display:flex;align-items:center;justify-content:center;padding:6px 4px;border-radius:999px;background:rgba(15,23,42,.055);border:1px solid rgba(15,23,42,.06);font-size:12.5px;font-weight:600;color:var(--text-secondary);cursor:pointer;-webkit-user-select:none;user-select:none}
+.rec-plat.active{background:linear-gradient(135deg,#0A84FF,#0071E3);color:#fff;border-color:transparent;box-shadow:0 8px 18px -8px rgba(10,132,255,.65)}
+.rec-check-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(15,23,42,.04);font-size:13.5px;font-weight:500}
+.rec-check-row input{width:20px;height:20px;accent-color:var(--primary);flex-shrink:0}
+.rec-sheet-actions{display:flex;gap:8px;margin-top:14px}
+.rec-sheet-actions .btn{flex:1;min-height:46px}
+.rec-result{display:none;margin-top:12px;border-radius:14px;padding:10px 12px;font-size:12.5px;line-height:1.6;background:rgba(15,23,42,.045);border:1px solid rgba(15,23,42,.06);color:var(--text)}
+.rec-result.show{display:block}
+.rec-result.ok{background:var(--success-light);border-color:rgba(48,199,89,.3)}
+.rec-result.err{background:var(--danger-light);border-color:rgba(255,69,58,.3)}
+.rec-result .rhead{font-weight:700;margin-bottom:4px}
+.rec-result .rline{padding:2px 0;word-break:break-all}
+.rec-result .rline.good{color:#1a7f37}
+.rec-result .rline.bad{color:#c9180c}
+/* 录像列表 */
+.video-card{display:flex;gap:12px;background:var(--bg-card);border:1px solid rgba(255,255,255,.72);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border-radius:20px;padding:12px;margin-bottom:12px;box-shadow:var(--shadow);cursor:pointer;transition:transform .15s ease}
+.video-card:active{transform:scale(.985)}
+.video-thumb{position:relative;width:116px;height:76px;border-radius:14px;overflow:hidden;flex-shrink:0;background:linear-gradient(135deg,#cfe1ff,#e6d8ff);display:flex;align-items:center;justify-content:center;font-size:22px;color:rgba(15,23,42,.32)}
+.video-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.video-thumb .vplay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:rgba(8,12,24,.5);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;z-index:2;padding-left:2px}
+.video-thumb .vdur{position:absolute;right:5px;bottom:5px;z-index:2;background:rgba(8,12,24,.62);color:#fff;font-size:10px;font-weight:600;padding:1px 5px;border-radius:6px;line-height:1.5}
+.video-info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+.video-title{font-size:14px;font-weight:700;line-height:1.4;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.video-owner{font-size:12px;color:var(--text-secondary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.video-meta{font-size:11.5px;color:var(--text-secondary);margin-top:5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.video-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;align-items:center}
+.vtag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:1.6}
+.tag-rec{background:var(--danger-light);color:#d92d20}
+.tag-merged{background:var(--primary-light);color:var(--primary)}
+.tag-plain{background:rgba(15,23,42,.06);color:var(--text-secondary)}
+/* 录像回放浮层 */
+.rec-player{display:none;position:fixed;inset:0;z-index:900;background:rgba(8,12,24,.95);color:#fff;flex-direction:column;padding:14px;padding-top:calc(14px + env(safe-area-inset-top,0));padding-bottom:calc(14px + env(safe-area-inset-bottom,0))}
+.rec-player.open{display:flex}
+.rec-player-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:10px;flex-shrink:0}
+.rec-player-title{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.5;word-break:break-word;color:#fff}
+.rec-player-close{width:38px;height:38px;border-radius:50%;border:none;background:rgba(255,255,255,.16);color:#fff;font-size:16px;flex-shrink:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.rec-player-body{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;overflow:auto}
+.rec-player video{display:none;width:100%;max-height:70vh;border-radius:16px;background:#000}
+.rec-player video.ready{display:block}
+.rec-player-status{font-size:13px;color:rgba(255,255,255,.78);text-align:center;line-height:1.6;padding:0 10px;word-break:break-word;max-width:420px}
+.rec-player-status .btn{margin-top:10px;box-shadow:none}
 </style>
 </head>
 <body>
@@ -156,8 +265,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
 
 <!-- 主页面 -->
 <div id="mainPage" class="hidden">
-  <div class="tab-bar">
-    <div class="tab active" onclick="switchTab('groups')">分组</div>
+  <div class="tab-bar tab-bar-5">
+    <div class="tab active" onclick="switchTab('rooms')">录制</div>
+    <div class="tab" onclick="switchTab('videos')">录像</div>
+    <div class="tab" onclick="switchTab('groups')">合并</div>
     <div class="tab" onclick="switchTab('upload')">投稿</div>
     <div class="tab" onclick="switchTab('settings')">设置</div>
   </div>
@@ -176,8 +287,37 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
 
   <!-- 已合并文件提示（已移除） -->
 
-  <!-- 分组列表 -->
-  <div id="tabGroups">
+  <!-- 录制页（直播录制房间管理） -->
+  <div id="tabRooms">
+    <div class="rec-overview" id="recOverview"></div>
+    <div class="rec-error hidden" id="recOverviewError"></div>
+    <div class="card">
+      <div class="rec-toolbar">
+        <input type="search" id="recRoomSearch" class="rec-search" placeholder="搜索主播 / 房间 / 标题" autocomplete="off" oninput="onRecRoomSearch(this.value)">
+        <button class="btn btn-primary rec-add-btn" id="recAddOpenBtn" onclick="openRecAdd()">＋ 添加直播间</button>
+      </div>
+      <div class="rec-chips" id="recRoomsChips"></div>
+      <div class="rec-sync" id="recRoomsCount" style="display:block;margin:-6px 0 10px 2px"></div>
+      <div class="rec-error hidden" id="recRoomsError"></div>
+      <div id="recRoomsList" onclick="onRecRoomsClick(event)"><div class="empty">加载中...</div></div>
+    </div>
+  </div>
+
+  <!-- 录像页（录像回放） -->
+  <div id="tabVideos" class="hidden">
+    <div class="card">
+      <div class="rec-head-row">
+        <h3>录像回放 <span class="rec-sync" id="recVideosCount"></span></h3>
+        <button class="btn btn-outline btn-sm" id="recVideosRefreshBtn" onclick="recRefreshVideos()">刷新</button>
+      </div>
+      <div class="rec-chips" id="recVideosChips"></div>
+      <div class="rec-error hidden" id="recVideosError"></div>
+      <div id="recVideosList" onclick="onRecVideosClick(event)"><div class="empty">加载中...</div></div>
+    </div>
+  </div>
+
+  <!-- 分组列表（合并） -->
+  <div id="tabGroups" class="hidden">
     <div class="card">
       <h3 style="display:flex;align-items:center;gap:8px">视频分组 <span class="group-count" id="groupCount" style="float:none;margin-left:auto"></span><span id="selectAllWrap" style="font-size:12px;color:#1890ff;cursor:pointer;flex-shrink:0" onclick="toggleSelectAll()">全选</span></h3>
       <div class="date-filter" id="dateFilter"></div>
@@ -211,7 +351,41 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
   <video id="videoPlayer" controls autoplay onclick="event.stopPropagation()"></video>
 </div>
 
-<div class="bottom-bar" id="bottomBar">
+<!-- 添加直播间面板 -->
+<div class="rec-modal" id="recAddModal" onclick="if(event.target===this)closeRecAdd()">
+  <div class="rec-sheet">
+    <h3>添加直播间 <button class="rec-sheet-close" type="button" onclick="closeRecAdd()">✕</button></h3>
+    <textarea id="recAddInput" placeholder="粘贴直播间分享文案 / 链接，或直接输入房间号&#10;每行一个，也可用空格分隔"></textarea>
+    <div class="rec-hint">支持抖音 / B站 / 虎牙 / 斗鱼 直播间链接；纯房间号将按下方所选平台解析。</div>
+    <div class="rec-field-label">平台（用于纯房间号）</div>
+    <div class="rec-plat-row" id="recPlatRow">
+      <div class="rec-plat active" data-plat="DouYin" onclick="setRecAddPlatform('DouYin')">抖音</div>
+      <div class="rec-plat" data-plat="Bilibili" onclick="setRecAddPlatform('Bilibili')">B站</div>
+      <div class="rec-plat" data-plat="HuYa" onclick="setRecAddPlatform('HuYa')">虎牙</div>
+      <div class="rec-plat" data-plat="DouYu" onclick="setRecAddPlatform('DouYu')">斗鱼</div>
+    </div>
+    <label class="rec-check-row"><span>自动监控（开播自动录制）</span><input type="checkbox" id="recAddAuto" checked></label>
+    <div class="rec-result" id="recAddResult"></div>
+    <div class="rec-sheet-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeRecAdd()">关闭</button>
+      <button class="btn btn-primary" type="button" id="recAddSubmitBtn" onclick="submitRecAdd()">开始添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- 录像回放播放器 -->
+<div class="rec-player" id="recPlayerOverlay">
+  <div class="rec-player-head">
+    <div class="rec-player-title" id="recPlayerTitle">录像回放</div>
+    <button class="rec-player-close" type="button" onclick="closeRecPlayer()">✕</button>
+  </div>
+  <div class="rec-player-body">
+    <video id="recPlayer" controls playsinline preload="metadata"></video>
+    <div class="rec-player-status" id="recPlayerStatus" style="display:none"></div>
+  </div>
+</div>
+
+<div class="bottom-bar hidden" id="bottomBar">
   <button class="btn btn-primary" id="scanBtn" onclick="doScan()">📡 扫描</button>
   <button class="btn btn-success" id="batchMergeBtn" onclick="doBatchMerge()" disabled>⚡ 批量合并</button>
   <button class="btn btn-warning" id="mergeUploadBtn" onclick="doMergeAndUpload()" disabled>📤 合并投稿</button>

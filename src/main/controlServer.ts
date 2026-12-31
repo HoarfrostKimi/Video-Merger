@@ -21,6 +21,13 @@ import {
   parseCookies, buildSessionCookie, buildClearSessionCookie,
   PASSWORD_MASK, SESSION_COOKIE_NAME
 } from './authUtils'
+import { Readable, pipeline } from 'node:stream'
+import {
+  getRecordingConsoleOrigin,
+  requestRecordingApi,
+  subscribeRecordingUpdates,
+  type RecordingApiResult,
+} from './recordingService'
 
 // ============ 类型定义 ============
 
@@ -434,6 +441,325 @@ async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; e
   }
 }
 
+// ============ 手机端录播控制代理（/api/recorder/*） ============
+// 手机面板只和本服务同源通信（X-Token / HttpOnly Cookie），由主进程转发到只监听回环的录播控制台：
+// - JSON 接口走 requestRecordingApi（沿用 1.2s 短缓存；写操作清缓存并推送 SSE 事件），
+//   响应里以 /media/ 开头的 URL 统一改写成 /api/recorder/media/...（手机端同源拉流）
+// - 媒体（片段 / MP4 / HLS / raw）与封面走流式代理并透传 Range，手机可直接拖动进度条
+
+const RECORDER_ID_RE = /^[A-Za-z0-9_-]+$/
+/** 媒体代理透传给手机端的上游响应头白名单（其它头一律不透传） */
+const RECORDER_MEDIA_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']
+/** 手机端录播 SSE 心跳间隔 */
+const RECORDER_SSE_PING_MS = 20000
+
+/**
+ * 把录播控制台返回里所有以 /media/ 开头的字符串 URL 改写成经本服务代理的 /api/recorder/media/...，
+ * 递归处理对象与数组；非 /media/ 开头的字符串保持原样。
+ */
+export function rewriteRecorderMediaUrls(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.startsWith('/media/') ? `/api/recorder${value}` : value
+  }
+  if (Array.isArray(value)) return value.map((item) => rewriteRecorderMediaUrls(item))
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = rewriteRecorderMediaUrls(v)
+    }
+    return out
+  }
+  return value
+}
+
+/** 把 requestRecordingApi 的结果写回手机端：成功时改写媒体 URL，失败时保留上游 error 文案 */
+function sendRecorderResult(res: ServerResponse, result: RecordingApiResult): void {
+  if (result.ok) {
+    sendJson(res, result.status, rewriteRecorderMediaUrls(result.data ?? {}))
+    return
+  }
+  const data = result.data
+  if (data && typeof data === 'object' && !Array.isArray(data) && typeof (data as Record<string, unknown>).error === 'string') {
+    sendJson(res, result.status, rewriteRecorderMediaUrls(data))
+    return
+  }
+  sendJson(res, result.status, { error: result.error || '录播服务请求失败' })
+}
+
+async function readRecorderJsonBody(req: IncomingMessage): Promise<{ ok: true; body: unknown } | { ok: false; error: string }> {
+  let raw: string
+  try {
+    raw = await readBody(req)
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '读取请求体失败' }
+  }
+  if (!raw.trim()) return { ok: true, body: {} }
+  try {
+    return { ok: true, body: JSON.parse(raw) }
+  } catch {
+    return { ok: false, error: '请求格式错误' }
+  }
+}
+
+/** 校验 /api/recorder/media/... 并转成控制台路径 /media/...；越权 / 反斜杠 / 空段 / 编码穿越一律返回 null */
+function normalizeRecorderMediaPath(pathname: string): string | null {
+  if (!pathname.startsWith('/api/recorder/media/')) return null
+  const consolePath = pathname.slice('/api/recorder'.length)
+  if (!consolePath.startsWith('/media/') || consolePath.length <= '/media/'.length) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(consolePath)
+  } catch {
+    return null
+  }
+  // 解码后再查一次，拦截 %2e%2e / %5c 这类编码绕过
+  // eslint-disable-next-line no-control-regex -- 拒绝控制字符
+  if (decoded.includes('..') || /[\\\u0000-\u001f]/.test(decoded) || decoded.includes('//')) return null
+  if (consolePath.split('/').slice(1).some((seg) => !seg)) return null
+  return consolePath
+}
+
+/** SSE：把录播状态变更事件推给手机面板（订阅 subscribeRecordingUpdates，20s 心跳；连接关闭即清理） */
+function handleRecorderEvents(req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  res.write(': connected\n\n')
+  let closed = false
+  let pingTimer: NodeJS.Timeout | null = null
+  let unsubscribe: (() => void) | null = null
+  const cleanup = (): void => {
+    if (closed) return
+    closed = true
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null }
+    if (unsubscribe) { unsubscribe(); unsubscribe = null }
+  }
+  unsubscribe = subscribeRecordingUpdates((event) => {
+    if (closed || res.writableEnded || res.destroyed) return
+    try {
+      res.write(`data: ${JSON.stringify(event)}\n\n`)
+    } catch {
+      cleanup()
+    }
+  })
+  pingTimer = setInterval(() => {
+    if (closed || res.writableEnded || res.destroyed) return
+    try {
+      res.write(': ping\n\n')
+    } catch {
+      cleanup()
+    }
+  }, RECORDER_SSE_PING_MS)
+  if (typeof pingTimer.unref === 'function') pingTimer.unref()
+  req.on('close', cleanup)
+  res.on('close', cleanup)
+  res.on('error', cleanup)
+}
+
+/** 拼出控制台上游地址；解析失败或跨源（防 //evil 等）返回 null */
+function buildRecorderUpstreamUrl(origin: string, consolePath: string, search: string): string | null {
+  try {
+    const base = new URL(origin)
+    const target = new URL(`${consolePath}${search}`, base)
+    return target.origin === base.origin ? target.toString() : null
+  } catch {
+    return null
+  }
+}
+
+/** 原样流式代理控制台二进制响应（媒体 / 封面）：透传 Range、状态码与白名单响应头，不缓存整包 */
+async function proxyRecorderRaw(req: IncomingMessage, res: ServerResponse, consolePath: string, search: string): Promise<void> {
+  const origin = getRecordingConsoleOrigin()
+  if (!origin) {
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Recorder console not ready')
+    return
+  }
+  const targetUrl = buildRecorderUpstreamUrl(origin, consolePath, search)
+  if (!targetUrl) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Bad path')
+    return
+  }
+
+  // 只透传 Range；要求上游不压缩（避免 Content-Length 与解压后的响应体错配）
+  const upstreamHeaders: Record<string, string> = { 'accept-encoding': 'identity' }
+  const range = req.headers.range
+  if (typeof range === 'string' && range) upstreamHeaders.range = range
+
+  const ctrl = new AbortController()
+  const abortUpstream = (): void => { ctrl.abort() }
+  res.on('close', abortUpstream)
+  const method = req.method === 'HEAD' ? 'HEAD' : 'GET'
+  let upstream: Response
+  try {
+    upstream = await fetch(targetUrl, { method, headers: upstreamHeaders, signal: ctrl.signal, redirect: 'manual' })
+  } catch {
+    res.off('close', abortUpstream)
+    if (!res.destroyed && !res.writableEnded) {
+      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('录播服务不可达')
+    }
+    return
+  }
+  if (res.destroyed || res.writableEnded) {
+    ctrl.abort()
+    try { await upstream.body?.cancel() } catch { /* 手机端已断开 */ }
+    return
+  }
+  const outHeaders: Record<string, string> = {}
+  for (const name of RECORDER_MEDIA_HEADERS) {
+    const value = upstream.headers.get(name)
+    if (value !== null) outHeaders[name] = value
+  }
+  res.writeHead(upstream.status, outHeaders)
+  if (method === 'HEAD' || !upstream.body) {
+    res.off('close', abortUpstream)
+    res.end()
+    return
+  }
+  const body = Readable.fromWeb(upstream.body as unknown as Parameters<typeof Readable.fromWeb>[0])
+  pipeline(body, res, () => {
+    res.off('close', abortUpstream)
+    ctrl.abort()
+  })
+}
+
+/** 手机端录播控制代理入口：/api/recorder/* 按与 /api/video-stream 相同的会话语义自行鉴权后转发 */
+async function handleRecorderProxy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  path: string,
+  method: string
+): Promise<void> {
+  const pwd = getCurrentControlPassword()
+  if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
+    // 媒体流给 text 401（同 /api/video-stream），JSON 接口给 JSON 401（同其它 /api/*）
+    if (path.startsWith('/api/recorder/media/')) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Unauthorized')
+    } else {
+      sendJson(res, 401, { error: '未授权，请先登录' })
+    }
+    return
+  }
+
+  const rest = path.slice('/api/recorder'.length)
+  const search = url.search
+
+  // ---- SSE：录播状态变更推送 ----
+  if (method === 'GET' && rest === '/events') {
+    handleRecorderEvents(req, res)
+    return
+  }
+
+  // ---- 媒体流（/api/recorder/media/* → console /media/*）----
+  if (rest.startsWith('/media/')) {
+    if (method !== 'GET' && method !== 'HEAD') {
+      sendJson(res, 405, { error: '不支持的请求方式' })
+      return
+    }
+    const mediaPath = normalizeRecorderMediaPath(path)
+    if (!mediaPath) {
+      sendJson(res, 400, { error: '不合法的媒体路径' })
+      return
+    }
+    await proxyRecorderRaw(req, res, mediaPath, search)
+    return
+  }
+
+  // ---- 封面缩略图（二进制流式代理）----
+  const thumbMatch = rest.match(/^\/videos\/([^/]+)\/thumb$/)
+  if (thumbMatch && method === 'GET') {
+    const id = thumbMatch[1]
+    if (!RECORDER_ID_RE.test(id)) {
+      sendJson(res, 400, { error: '场次 id 不合法' })
+      return
+    }
+    await proxyRecorderRaw(req, res, `/api/videos/${id}/thumb`, search)
+    return
+  }
+
+  // ---- JSON 代理 ----
+  if (method === 'GET' && rest === '/overview') {
+    sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: '/api/overview' }))
+    return
+  }
+  if (method === 'GET' && rest === '/rooms') {
+    sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/rooms${search}` }))
+    return
+  }
+  if (method === 'POST' && rest === '/rooms/resolve') {
+    const parsed = await readRecorderJsonBody(req)
+    if (!parsed.ok) { sendJson(res, 400, { error: parsed.error }); return }
+    sendRecorderResult(res, await requestRecordingApi({ method: 'POST', path: '/api/rooms/resolve', body: parsed.body }))
+    return
+  }
+  if (method === 'POST' && rest === '/rooms') {
+    const parsed = await readRecorderJsonBody(req)
+    if (!parsed.ok) { sendJson(res, 400, { error: parsed.error }); return }
+    sendRecorderResult(res, await requestRecordingApi({ method: 'POST', path: '/api/rooms', body: parsed.body }))
+    return
+  }
+  const roomAction = rest.match(/^\/rooms\/([^/]+)\/(start|stop|cut|live|stream)$/)
+  if (roomAction && method === 'POST') {
+    const id = roomAction[1]
+    if (!RECORDER_ID_RE.test(id)) {
+      sendJson(res, 400, { error: '房间 id 不合法' })
+      return
+    }
+    sendRecorderResult(res, await requestRecordingApi({ method: 'POST', path: `/api/rooms/${id}/${roomAction[2]}` }))
+    return
+  }
+  const roomItem = rest.match(/^\/rooms\/([^/]+)$/)
+  if (roomItem) {
+    const id = roomItem[1]
+    if (!RECORDER_ID_RE.test(id)) {
+      sendJson(res, 400, { error: '房间 id 不合法' })
+      return
+    }
+    if (method === 'PUT') {
+      const parsed = await readRecorderJsonBody(req)
+      if (!parsed.ok) { sendJson(res, 400, { error: parsed.error }); return }
+      sendRecorderResult(res, await requestRecordingApi({ method: 'PUT', path: `/api/rooms/${id}`, body: parsed.body }))
+      return
+    }
+    if (method === 'DELETE') {
+      sendRecorderResult(res, await requestRecordingApi({ method: 'DELETE', path: `/api/rooms/${id}${search}` }))
+      return
+    }
+    sendJson(res, 405, { error: '不支持的请求方式' })
+    return
+  }
+  if (method === 'GET' && rest === '/videos') {
+    sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos${search}` }))
+    return
+  }
+  const videoAction = rest.match(/^\/videos\/([^/]+)\/(play|follow|remux|stop)$/)
+  if (videoAction) {
+    const id = videoAction[1]
+    const action = videoAction[2]
+    if (!RECORDER_ID_RE.test(id)) {
+      sendJson(res, 400, { error: '场次 id 不合法' })
+      return
+    }
+    if (method === 'GET' && action === 'play') {
+      sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos/${id}/play` }))
+      return
+    }
+    if (method === 'POST' && action !== 'play') {
+      sendRecorderResult(res, await requestRecordingApi({ method: 'POST', path: `/api/videos/${id}/${action}` }))
+      return
+    }
+  }
+
+  sendJson(res, 404, { error: 'Not found' })
+}
+
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost')
   const path = url.pathname
@@ -575,8 +901,15 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!res.headersSent) { res.writeHead(500); res.end('Stream error') }
     }
     return
-  
-  }  // API 认证检查：只认 SessionStore 中的随机会话令牌（X-Token 或 HttpOnly Cookie）
+  }
+
+  // 手机端录播控制代理（/api/recorder/*）：在通用 /api/* 鉴权之前自行按相同会话语义校验后转发
+  if (path === '/api/recorder' || path.startsWith('/api/recorder/')) {
+    await handleRecorderProxy(req, res, url, path, method)
+    return
+  }
+
+  // API 认证检查：只认 SessionStore 中的随机会话令牌（X-Token 或 HttpOnly Cookie）
   if (path.startsWith('/api/')) {
     const password = getCurrentControlPassword()
     if (password && !sessionStore.validate(getRequestSessionToken(req))) {
