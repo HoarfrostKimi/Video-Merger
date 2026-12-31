@@ -13,6 +13,7 @@ import { isSessionMerged } from './mergedFiles'
 import { mergeVideos, type MergeVideoOutcome } from './ffmpeg'
 import { genSessionBaseName } from '../shared/naming'
 import { computePostMergePlan } from '../shared/postMergePlan'
+import { getErrorMessage } from '../shared/errorMessage'
 
 export interface AutoMergeDeps {
   /** 合并成功且未跳过文件时记录场次 */
@@ -111,8 +112,8 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
             // 漏段半成品：不记整场、不自动投稿，留人工检查
             console.warn(`[autoMerge] 合并有 ${outcome.skippedFiles.length} 个分段被跳过，记为部分完成且不自动投稿: ${base}`)
           }
-        } catch (e: any) {
-          console.error(`[autoMerge] 合并失败: ${base} -`, e?.message || e)
+        } catch (e) {
+          console.error(`[autoMerge] 合并失败: ${base} -`, getErrorMessage(e, String(e)))
         }
       }
     } finally {
@@ -141,15 +142,15 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
         } else {
           console.log('[autoMerge] 已打开投稿页，等待插件自动上传')
         }
-      } catch (e: any) {
-        console.error('[autoMerge] 自动投稿失败:', e?.message || e)
+      } catch (e) {
+        console.error('[autoMerge] 自动投稿失败:', getErrorMessage(e, String(e)))
       }
     } else {
       console.log('[autoMerge] 未开启自动投稿，仅完成合并')
     }
     return true
-  } catch (e: any) {
-    console.error('[autoMerge] 定时合并流程异常:', e?.message || e)
+  } catch (e) {
+    console.error('[autoMerge] 定时合并流程异常:', getErrorMessage(e, String(e)))
     return false
   } finally {
     if (mergeLockOwned) setIsMerging(false)
@@ -184,8 +185,8 @@ export function startAutoMergeTimer(deps: AutoMergeDeps): void {
         memoryLastRunDate = today
         deps.saveLastRunDate?.(today)
       }
-    } catch (e: any) {
-      console.error('[autoMerge] 调度异常:', e?.message || e)
+    } catch (e) {
+      console.error('[autoMerge] 调度异常:', getErrorMessage(e, String(e)))
     }
   }
   autoMergeTimer = setInterval(() => { void tick() }, 30 * 1000)

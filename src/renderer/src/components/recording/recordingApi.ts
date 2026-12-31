@@ -122,7 +122,7 @@ declare global {
   interface RecordingApiResult {
     ok: boolean
     status: number
-    data?: any
+    data?: unknown
     error?: string
   }
 }
@@ -137,7 +137,7 @@ export class RecordingRequestError extends Error {
 }
 
 /** 调用受控 IPC 代理；CSP 下渲染层不直接 fetch 录播 API，只有视频流走 <video>/hls.js。 */
-export async function recRequest<T = any>(
+export async function recRequest<T = unknown>(
   path: string,
   options: { method?: RecordingApiMethod; body?: unknown } = {}
 ): Promise<T> {

@@ -360,11 +360,11 @@ export async function openUploadPage(
   // （2026-12-05 两次事故都是加完第 2 个 P 后 Chrome 干净退出，一直没拿到原因）
   await conn.send('Target.setDiscoverTargets', { discover: true }).catch(() => { /* 不支持就少一条诊断 */ })
   const known = new Map<string, string>()
-  conn.on('Target.targetCreated', (p: any) => {
+  conn.on('Target.targetCreated', (p: { targetInfo?: { targetId?: string; type?: string; url?: string } } | undefined) => {
     const t = p?.targetInfo
     if (t?.targetId) known.set(t.targetId, `${t.type} ${t.url || ''}`.slice(0, 120))
   })
-  conn.on('Target.targetDestroyed', (p: any) => {
+  conn.on('Target.targetDestroyed', (p: { targetId?: string } | undefined) => {
     const id = p?.targetId
     if (!id) return
     const what = known.get(id) || ''
@@ -376,7 +376,7 @@ export async function openUploadPage(
     onLog(`⚠ 标签被关闭: ${what || id}`)
   })
   conn.on('Inspector.targetCrashed', () => onLog('⚠ 投稿页崩溃（Inspector.targetCrashed）'))
-  conn.on('Inspector.detached', (p: any) => onLog(`⚠ 会话被剥离（Inspector.detached: ${p?.reason || '未知'}）`))
+  conn.on('Inspector.detached', (p: { reason?: string } | undefined) => onLog(`⚠ 会话被剥离（Inspector.detached: ${p?.reason || '未知'}）`))
 
   // 每次都开**新标签**，并关掉所有旧投稿页标签。
   //

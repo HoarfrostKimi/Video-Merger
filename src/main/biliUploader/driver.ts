@@ -69,10 +69,10 @@ export class Driver {
     public readonly sessionId: string,
     private readonly onLog: Logger
   ) {
-    this.conn.on('Runtime.executionContextsCleared', (_p: any, sid?: string) => {
+    this.conn.on('Runtime.executionContextsCleared', (_p: unknown, sid?: string) => {
       if (!sid || sid === this.sessionId) this.isolatedContextId = null
     })
-    this.conn.on('Runtime.executionContextDestroyed', (p: any, sid?: string) => {
+    this.conn.on('Runtime.executionContextDestroyed', (p: { executionContextId?: number } | undefined, sid?: string) => {
       if ((!sid || sid === this.sessionId) && p?.executionContextId === this.isolatedContextId) {
         this.isolatedContextId = null
       }
@@ -102,9 +102,9 @@ export class Driver {
   }
 
   /** 在隔离世界执行同步表达式（页面脚本无法覆盖其中的探针全局） */
-  async eval<T = any>(expression: string): Promise<T> {
+  async eval<T = unknown>(expression: string): Promise<T> {
     const ctxParams = this.isolatedContextId !== null ? { contextId: this.isolatedContextId } : {}
-    const res = await this.conn.send<{ result?: { value?: T; objectId?: string; description?: string }; exceptionDetails?: any }>(
+    const res = await this.conn.send<{ result?: { value?: T; objectId?: string; description?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>(
       'Runtime.evaluate',
       {
         expression,
@@ -124,7 +124,7 @@ export class Driver {
   }
 
   /** 调用 pageAgent 的 api 方法：method 限标识符，参数 undefined 序列化为字面 undefined 防拼出语法错误 */
-  call<T = any>(method: string, ...args: unknown[]): Promise<T> {
+  call<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
     if (!/^[A-Za-z][A-Za-z0-9]*$/.test(method)) {
       return Promise.reject(new Error(`非法探针方法名: ${method}`))
     }
@@ -305,7 +305,7 @@ export class Driver {
       this.onLog(`页面弹出「${p?.message || p?.type || '确认'}」→ 自动选「离开」`)
       return this.conn.send('Page.handleJavaScriptDialog', { accept: true }, this.sessionId).catch(() => { /* ignore */ })
     }
-    const off = this.conn.on('Page.javascriptDialogOpening', (p: any, sid?: string) => {
+    const off = this.conn.on('Page.javascriptDialogOpening', (p: { type?: string; message?: string } | undefined, sid?: string) => {
       if (sid && sid !== this.sessionId) return
       void accept(p)
     })
@@ -377,8 +377,8 @@ export class Driver {
 
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
     const chooserRef: { value: { backendNodeId?: number; frameId?: string } | null } = { value: null }
-    const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-      if (!sid || sid === this.sessionId) chooserRef.value = p
+    const off = this.conn.on('Page.fileChooserOpened', (p: { backendNodeId?: number; frameId?: string } | undefined, sid?: string) => {
+      if (p && (!sid || sid === this.sessionId)) chooserRef.value = p
     })
     try {
       await this.clickRect(target2)
@@ -431,8 +431,8 @@ export class Driver {
     // 全程开启文件选择框拦截：切画布过程中即使点到空画布直接弹框也不会卡在系统窗口，而是被我们接住写文件
     await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
     const chooserRef: { value: { backendNodeId?: number } | null } = { value: null }
-    const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-      if ((!sid || sid === this.sessionId) && !chooserRef.value) chooserRef.value = p
+    const off = this.conn.on('Page.fileChooserOpened', (p: { backendNodeId?: number } | undefined, sid?: string) => {
+      if (p && (!sid || sid === this.sessionId) && !chooserRef.value) chooserRef.value = p
     })
     const isActive = async (): Promise<boolean> => {
       const p = await this.call<{ ok: boolean; active?: boolean }>('coverRatioPanel', ratio).catch((): { ok: boolean; active?: boolean } => ({ ok: false }))
@@ -526,8 +526,8 @@ export class Driver {
 
       await this.conn.send('Page.setInterceptFileChooserDialog', { enabled: true }, this.sessionId)
       const chooserRef: { value: { backendNodeId?: number } | null } = { value: null }
-      const off = this.conn.on('Page.fileChooserOpened', (p: any, sid?: string) => {
-        if (!sid || sid === this.sessionId) chooserRef.value = p
+      const off = this.conn.on('Page.fileChooserOpened', (p: { backendNodeId?: number } | undefined, sid?: string) => {
+        if (p && (!sid || sid === this.sessionId)) chooserRef.value = p
       })
       try {
         await this.clickRect(btn.c)

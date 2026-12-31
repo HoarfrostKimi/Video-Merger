@@ -6,6 +6,7 @@ import { isFfmpegAvailable, getActiveMergeCount } from '../ffmpeg'
 import { loadConfig } from '../config'
 import { getIsMerging } from '../mergeState'
 import { buildDiagnosticsZip } from '../diagnostics'
+import { getErrorMessage } from '../../shared/errorMessage'
 
 export interface SystemInfoIpcDeps {
   getMainWindow: () => BrowserWindow | null
@@ -59,8 +60,8 @@ export function registerSystemInfoIpc(deps: SystemInfoIpcDeps): void {
       })
       writeFileSync(res.filePath, Buffer.from(zip.data))
       return { success: true, data: { canceled: false, filePath: res.filePath, screenshots: zip.includedScreenshots } }
-    } catch (error: any) {
-      return { success: false, message: error?.message || '导出诊断包失败' }
+    } catch (error) {
+      return { success: false, message: getErrorMessage(error, '导出诊断包失败') }
     }
   })
 }

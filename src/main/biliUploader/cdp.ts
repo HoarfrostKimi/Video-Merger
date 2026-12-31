@@ -19,10 +19,13 @@ export class CdpError extends Error {
 }
 
 type Pending = {
-  resolve: (value: any) => void
+  resolve: (value: unknown) => void
   reject: (err: Error) => void
   timer: NodeJS.Timeout
 }
+
+/** CDP 事件监听器：params 由订阅方按事件名声明具体类型（见 on<P>()） */
+type CdpListener = (params: unknown, sessionId?: string) => void
 
 /** 仅允许 ws://127.0.0.1:<expectedPort>/devtools/browser/...（防恶意 HTTP 响应把 WS 指到外部主机） */
 export function isValidBrowserWsUrl(wsUrl: unknown, expectedPort?: number): boolean {
@@ -47,7 +50,7 @@ export class CdpConnection {
   private ws: WebSocket | null = null
   private nextId = 1
   private pending = new Map<number, Pending>()
-  private listeners = new Map<string, Set<(params: any, sessionId?: string) => void>>()
+  private listeners = new Map<string, Set<CdpListener>>()
   private closed = false
 
   private constructor(ws: WebSocket) {
@@ -93,8 +96,10 @@ export class CdpConnection {
   }
 
   private onMessage(text: string): void {
-    let msg: any
-    try { msg = JSON.parse(text) } catch { return }
+    let parsed: unknown
+    try { parsed = JSON.parse(text) } catch { return }
+    if (!parsed || typeof parsed !== 'object') return
+    const msg = parsed as Record<string, unknown>
 
     if (typeof msg.id === 'number') {
       const p = this.pending.get(msg.id)
@@ -102,19 +107,21 @@ export class CdpConnection {
       this.pending.delete(msg.id)
       clearTimeout(p.timer)
       if (msg.error) {
-        p.reject(new CdpError(`${msg.error.message}${msg.error.data ? ' — ' + msg.error.data : ''}`, msg.error))
+        const err = msg.error as { message?: unknown; data?: unknown }
+        p.reject(new CdpError(`${String(err.message ?? 'CDP 错误')}${err.data ? ' — ' + String(err.data) : ''}`, msg.error))
       } else {
         p.resolve(msg.result)
       }
       return
     }
 
-    if (msg.method) {
+    if (typeof msg.method === 'string') {
       const set = this.listeners.get(msg.method)
       if (set) {
+        const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined
         for (const fn of Array.from(set)) {
           // 单个事件监听器抛错不能影响其他监听器或变成 uncaughtException
-          try { fn(msg.params, msg.sessionId) } catch (e) { console.error('[CDP] 事件监听异常:', e) }
+          try { fn(msg.params, sessionId) } catch (e) { console.error('[CDP] 事件监听异常:', e) }
         }
       }
     }
@@ -131,13 +138,13 @@ export class CdpConnection {
   }
 
   /** 发送命令；检查 WebSocket.OPEN 状态并捕获同步 send 异常 */
-  send<T = any>(method: string, params: Record<string, any> = {}, sessionId?: string, timeoutMs = 30000): Promise<T> {
+  send<T = unknown>(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = 30000): Promise<T> {
     if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('CDP 连接已关闭或未就绪'))
     }
     const ws = this.ws
     const id = this.nextId++
-    const payload: Record<string, any> = { id, method, params }
+    const payload: Record<string, unknown> = { id, method, params }
     if (sessionId) payload.sessionId = sessionId
 
     return new Promise<T>((resolve, reject) => {
@@ -145,7 +152,7 @@ export class CdpConnection {
         this.pending.delete(id)
         reject(new Error(`CDP 命令超时（${timeoutMs}ms）: ${method}`))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer })
       try {
         ws.send(JSON.stringify(payload), (err) => {
           if (err) {
@@ -162,11 +169,13 @@ export class CdpConnection {
     })
   }
 
-  on(event: string, handler: (params: any, sessionId?: string) => void): () => void {
+  /** 订阅 CDP 事件；P 为该方法 params 的形状（由调用方按事件名声明） */
+  on<P = unknown>(event: string, handler: (params: P, sessionId?: string) => void): () => void {
     let set = this.listeners.get(event)
     if (!set) { set = new Set(); this.listeners.set(event, set) }
-    set.add(handler)
-    return () => { set!.delete(handler) }
+    const listener = handler as unknown as CdpListener
+    set.add(listener)
+    return () => { set!.delete(listener) }
   }
 
   get isClosed(): boolean { return this.closed }

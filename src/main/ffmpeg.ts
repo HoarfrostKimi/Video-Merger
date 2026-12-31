@@ -5,6 +5,7 @@ import { writeFileSync, unlinkSync, existsSync, renameSync, mkdirSync, openSync,
 import { rename, copyFile, unlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'
+import { getErrorMessage } from '../shared/errorMessage'
 
 // 打包后路径在 app.asar 内，spawn 无法从 asar 虚拟文件系统启动 exe，需重定向到 unpacked 目录
 const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
@@ -237,8 +238,8 @@ async function replaceOutputSafely(tempOutput: string, outputPath: string): Prom
     backupPath = `${outputPath}.bak-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.mp4`
     try {
       await rename(outputPath, backupPath)
-    } catch (e: any) {
-      throw new Error(`无法替换已有文件（可能被占用）: ${e.message}`)
+    } catch (e) {
+      throw new Error(`无法替换已有文件（可能被占用）: ${getErrorMessage(e)}`)
     }
   }
   try {
@@ -246,7 +247,7 @@ async function replaceOutputSafely(tempOutput: string, outputPath: string): Prom
     if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
       throw new Error('输出文件验证失败（不存在或大小为 0）')
     }
-  } catch (err: any) {
+  } catch (err) {
     if (backupPath && existsSync(backupPath)) {
       try {
         if (existsSync(outputPath)) unlinkSync(outputPath)
@@ -339,8 +340,8 @@ export async function mergeVideos(
   const outDir = dirname(outputPath)
   try {
     mkdirSync(outDir, { recursive: true })
-  } catch (err: any) {
-    throw new Error(`无法创建输出目录: ${err.message}`)
+  } catch (err) {
+    throw new Error(`无法创建输出目录: ${getErrorMessage(err)}`)
   }
 
   let totalDuration = estimatedDuration && estimatedDuration > 0 ? estimatedDuration : 0
@@ -411,9 +412,9 @@ export async function mergeVideos(
       reservationBytes = requiredSpace
       diskReservations.set(reservationKey, reservationBytes)
     }
-  } catch (err: any) {
+  } catch (err) {
     releaseReservation()
-    if (err?.message?.startsWith('磁盘空间不足')) throw err
+    if (getErrorMessage(err).startsWith('磁盘空间不足')) throw err
     console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
   }
   const listFile = join(tmpdir(), `merge-list-${uniqueSuffix}.txt`)
@@ -547,9 +548,9 @@ export async function mergeVideos(
             usedFiles: accessibleFiles.slice(),
             skippedFiles: skippedFilesList.slice()
           }))
-        } catch (err: any) {
+        } catch (err) {
           try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-          finish(() => reject(new Error(`移动输出文件失败: ${err.message}`)))
+          finish(() => reject(new Error(`移动输出文件失败: ${getErrorMessage(err)}`)))
         }
       })()
     })
@@ -585,8 +586,8 @@ export function convertToMp4(
     const outDir = dirname(outputPath)
     try {
       mkdirSync(outDir, { recursive: true })
-    } catch (err: any) {
-      reject(new Error(`无法创建输出目录: ${err.message}`))
+    } catch (err) {
+      reject(new Error(`无法创建输出目录: ${getErrorMessage(err)}`))
       return
     }
 
@@ -605,8 +606,8 @@ export function convertToMp4(
           return
         }
       }
-    } catch (err: any) {
-      if (err?.message?.startsWith('磁盘空间不足')) { reject(err); return }
+    } catch (err) {
+      if (getErrorMessage(err).startsWith('磁盘空间不足')) { reject(err); return }
       console.warn('警告：无法检查磁盘空间（statfsSync 不可用），跳过空间预检')
     }
 
@@ -640,7 +641,7 @@ export function convertToMp4(
       .outputOptions(['-movflags', '+faststart'])
       .on('start', (cmd) => {
         console.log('FFmpeg 转换命令:', cmd)
-        const proc = (command as any).ffmpegProc as ChildProcess | undefined
+        const proc = (command as unknown as { ffmpegProc?: ChildProcess }).ffmpegProc
         if (proc) activeMerges.set(convertKey, proc)
       })
       .on('progress', (info) => {
@@ -655,9 +656,9 @@ export function convertToMp4(
           try {
             await replaceOutputSafely(tempOutput, outputPath)
             finish(() => resolve())
-          } catch (err: any) {
+          } catch (err) {
             try { if (existsSync(tempOutput)) unlinkSync(tempOutput) } catch { /* ignore */ }
-            finish(() => reject(new Error(`移动输出文件失败: ${err.message}`)))
+            finish(() => reject(new Error(`移动输出文件失败: ${getErrorMessage(err)}`)))
           }
         })()
       })

@@ -4,6 +4,7 @@ import { ipcMain } from 'electron'
 import { loadConfig } from '../config'
 import { isPathUnderBases } from '../pathUtils'
 import { registerFileForServe, registerFilesForServe, getUploadDone } from '../fileServer'
+import { getErrorMessage } from '../../shared/errorMessage'
 
 export function registerFileServerIpc(): void {
   ipcMain.handle('fileServer:register', async (_event, filePath: string) => {
@@ -15,8 +16,8 @@ export function registerFileServerIpc(): void {
       }
       const url = await registerFileForServe(filePath)
       return { success: true, data: url }
-    } catch (error: any) {
-      return { success: false, message: error?.message || '文件服务启动失败' }
+    } catch (error) {
+      return { success: false, message: getErrorMessage(error, '文件服务启动失败') }
     }
   })
 
@@ -31,8 +32,8 @@ export function registerFileServerIpc(): void {
       }
       const urls = await registerFilesForServe(filePaths as string[])
       return { success: true, data: urls }
-    } catch (error: any) {
-      return { success: false, message: error?.message || '文件服务启动失败' }
+    } catch (error) {
+      return { success: false, message: getErrorMessage(error, '文件服务启动失败') }
     }
   })
 

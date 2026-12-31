@@ -3,6 +3,7 @@ import { ipcMain, app, dialog, type BrowserWindow, type SaveDialogOptions } from
 import { writeFileSync } from 'fs'
 import { join } from 'path'
 import { formatDateKey, type DiagnosticsStore } from '../diagnosticsStore'
+import { getErrorMessage } from '../../shared/errorMessage'
 
 export interface DiagnosticsIpcDeps {
   store: DiagnosticsStore
@@ -43,8 +44,8 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
       })
       pushDiagnosticsSummary(getMainWindow(), store)
       return { success: true }
-    } catch (e: any) {
-      return { success: false, message: e?.message || '记录诊断事件失败' }
+    } catch (e) {
+      return { success: false, message: getErrorMessage(e, '记录诊断事件失败') }
     }
   })
 
@@ -52,8 +53,8 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
     try {
       store.ensureToday()
       return { success: true, data: store.getSummary() }
-    } catch (e: any) {
-      return { success: false, message: e?.message || '读取健康状态失败' }
+    } catch (e) {
+      return { success: false, message: getErrorMessage(e, '读取健康状态失败') }
     }
   })
 
@@ -65,8 +66,8 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
         success: true,
         data: { date: report.date, path: report.path, markdown: report.markdown, summary: report.summary },
       }
-    } catch (e: any) {
-      return { success: false, message: e?.message || '生成故障报告失败' }
+    } catch (e) {
+      return { success: false, message: getErrorMessage(e, '生成故障报告失败') }
     }
   })
 
@@ -86,8 +87,8 @@ export function registerDiagnosticsIpc(deps: DiagnosticsIpcDeps): void {
       if (res.canceled || !res.filePath) return { success: true, data: { canceled: true } }
       writeFileSync(res.filePath, report.markdown, 'utf-8')
       return { success: true, data: { canceled: false, filePath: res.filePath, date: report.date } }
-    } catch (e: any) {
-      return { success: false, message: e?.message || '导出故障报告失败' }
+    } catch (e) {
+      return { success: false, message: getErrorMessage(e, '导出故障报告失败') }
     }
   })
 }

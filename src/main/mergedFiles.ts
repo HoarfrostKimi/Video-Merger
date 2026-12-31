@@ -290,8 +290,8 @@ export async function scanFolderAsync(folderPath: string, opts?: { recursive?: b
     const paths: string[] = []
     const collect = async (dir: string): Promise<void> => {
       const entries: Array<string | { name: string; isDirectory(): boolean; isFile(): boolean }> = opts?.recursive
-        ? await readdir(dir, { withFileTypes: true }) as any
-        : (await readdir(dir) as unknown as string[]).map((name) => ({ name, isDirectory: () => false, isFile: () => true }))
+        ? await readdir(dir, { withFileTypes: true })
+        : (await readdir(dir)).map((name) => ({ name, isDirectory: () => false, isFile: () => true }))
       for (const entry of entries) {
         const entryName = typeof entry === 'string' ? entry : entry.name
         if (entryName.startsWith('.')) continue

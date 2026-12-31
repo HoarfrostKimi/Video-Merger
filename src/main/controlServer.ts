@@ -531,7 +531,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       // 缓存 5 秒 TTL：同名文件被覆盖/替换后重新 stat，避免拿旧 size 计算 Content-Length/Range 错配
       if (!cached || Date.now() - cached.cachedAt > 5000) {
         const files = await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
-        const found = files.find((f: any) => f.name === nameParam) || files.find((f: any) => String(f.index) === nameParam)
+        const found = files.find((f) => f.name === nameParam) || files.find((f) => String(f.index) === nameParam)
         if (!found) { res.writeHead(404); res.end('Not found'); return }
         const fp = found.path
         try { cached = { path: fp, size: statSync(fp).size, cachedAt: Date.now() }; videoFileCache.set(nameParam, cached) }

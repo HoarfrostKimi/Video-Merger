@@ -31,7 +31,7 @@ type RecordingApiMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 interface RecordingApiResult {
   ok: boolean
   status: number
-  data?: any
+  data?: unknown
   error?: string
 }
 

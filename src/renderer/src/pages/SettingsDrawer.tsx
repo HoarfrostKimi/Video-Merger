@@ -1,6 +1,7 @@
 import { useState, useReducer, useEffect, useRef } from 'react'
 import { Drawer, Button, Space, Input, InputNumber, Switch, Typography, Divider, Select, message, Modal, Tag } from 'antd'
 import { CONFIG_LIMITS } from '../../../shared/configRules'
+import { getErrorMessage } from '../../../shared/errorMessage'
 
 const { Text } = Typography
 
@@ -179,9 +180,9 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
       baselineRef.current = JSON.stringify(draft)
       onClose()
       message.success('设置已保存并生效')
-    } catch (err: any) {
+    } catch (err) {
       await fetchNetworkInfo()
-      message.error(`控制服务更新失败：${err?.message || '端口可能被占用'}（配置已尝试写入，请检查端口后重试）`)
+      message.error(`控制服务更新失败：${getErrorMessage(err, '端口可能被占用')}（配置已尝试写入，请检查端口后重试）`)
     } finally {
       setSaving(false)
     }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Checkbox, Collapse, Empty, List, message, Modal, Space, Tabs, Tag, Typography } from 'antd'
 import { DeleteOutlined, ReloadOutlined } from '@ant-design/icons'
 import { formatSize } from '../utils/format'
+import { getErrorMessage } from '../../../shared/errorMessage'
 
 const { Text } = Typography
 
@@ -55,8 +56,8 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
       setMerged(data.merged)
       setSegSelected(new Set())
       setMergedSelected(new Set())
-    } catch (e: any) {
-      message.error(e.message || '加载文件列表失败')
+    } catch (e) {
+      message.error(getErrorMessage(e, '加载文件列表失败'))
     } finally {
       setLoading(false)
     }
@@ -135,8 +136,8 @@ const FileCleanupModal: React.FC<FileCleanupModalProps> = ({ open, onClose, onDe
           }
           await load()
           onDeleted()
-        } catch (e: any) {
-          message.error(e.message || '删除失败')
+        } catch (e) {
+          message.error(getErrorMessage(e, '删除失败'))
         } finally {
           setDeleting(false)
         }

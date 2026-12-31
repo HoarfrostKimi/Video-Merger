@@ -38,11 +38,11 @@ export interface MergeSummary {
 }
 
 /** 按选中的分组 key 构建批量合并任务；分组已被删除时抛出明确错误（由调用方 finally 恢复状态） */
-export function buildMergeTasks(
+export function buildMergeTasks<T extends MergeTaskSource>(
   targetKeys: ReadonlyArray<unknown>,
-  folders: MergeTaskSource[],
+  folders: T[],
   outputFolder: string,
-  genFileName: (folder: any) => string
+  genFileName: (folder: T) => string
 ): BuiltMergeTask[] {
   return targetKeys.map((key) => {
     const folder = folders.find((f) => f.key === String(key))

@@ -97,14 +97,15 @@ export async function captureCoverFrames(videoPath: string, opts: FrameOptions =
 async function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
   try {
     await execFileAsync(FFMPEG_PATH, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
-  } catch (err: any) {
-    const stderr = String(err?.stderr || '')
+  } catch (err) {
+    const e = err as { stderr?: unknown; killed?: boolean; message?: unknown }
+    const stderr = String(e?.stderr || '')
     const tail = stderr.split('\n').slice(-3).join(' | ')
     if (/Invalid data found|No such file/i.test(stderr)) {
       throw new Error(`视频文件损坏或格式不支持（${tail}）`)
     }
-    if (err?.killed) throw new Error(`截帧超时（${timeoutMs}ms）`)
-    throw new Error(`ffmpeg 截帧失败: ${tail || err?.message || 'unknown'}`)
+    if (e?.killed) throw new Error(`截帧超时（${timeoutMs}ms）`)
+    throw new Error(`ffmpeg 截帧失败: ${tail || (typeof e?.message === 'string' ? e.message : 'unknown')}`)
   }
 }
 
@@ -114,8 +115,8 @@ async function probeDuration(videoPath: string, timeoutMs: number): Promise<numb
   try {
     await execFileAsync(FFMPEG_PATH, ['-hide_banner', '-protocol_whitelist', 'file', '-i', videoPath], { timeout: timeoutMs, windowsHide: true })
     return NaN
-  } catch (err: any) {
-    const stderr = String(err?.stderr || '')
+  } catch (err) {
+    const stderr = String((err as { stderr?: unknown })?.stderr || '')
     const m = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
     if (!m) return NaN
     return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])

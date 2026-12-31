@@ -101,7 +101,7 @@ src/
 │       └── frame.ts             # FFmpeg 截帧（4:3 / 16:9）
 ├── preload/index.ts             # contextBridge 仅暴露受控 window.api（无 electronAPI，不透传事件对象）
 ├── shared/                      # 主进程与渲染进程共享纯逻辑（配置范围 configRules、命名 naming、筛选 groupFilter）
-└── renderer/src/                # React UI（pages/Home.tsx、SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板）
+└── renderer/src/                # React UI（pages/Home.tsx + hooks/ useAppConfig/useScanWorkspace/useUploadFlow/useMergeController；pages/SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板）
 
 bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
 ├── src/content/                 # 源码（模块化 ES module）

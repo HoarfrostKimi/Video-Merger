@@ -17,6 +17,7 @@ import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
 import trayIconPath2 from '../../resources/tray@2x.png?asset'
 import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, type MergeVideoOutcome } from './ffmpeg'
 import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
+import { getErrorMessage } from '../shared/errorMessage'
 import {
   startControlServer,
   stopControlServer,
@@ -538,8 +539,8 @@ ipcMain.handle('scan:flvFiles', async (_event, folderPath: string | string[], ma
     const filteredForControl = result.folders.filter((f) => !isHidden(f))
     updateScanResults(filteredForControl)
     return { success: true, data: result }
-  } catch (error: any) {
-    return { success: false, message: error.message || '扫描失败' }
+  } catch (error) {
+    return { success: false, message: getErrorMessage(error, '扫描失败') }
   }
 })
 
@@ -561,8 +562,8 @@ ipcMain.handle('dialog:openDirectory', async (_event, path: unknown) => {
     const errMessage = await shell.openPath(path)
     if (errMessage) return { success: false, message: errMessage }
     return { success: true }
-  } catch (error: any) {
-    return { success: false, message: error.message || '打开目录失败' }
+  } catch (error) {
+    return { success: false, message: getErrorMessage(error, '打开目录失败') }
   }
 })
 
@@ -574,8 +575,8 @@ ipcMain.handle('dialog:openExternal', async (_event, url: unknown) => {
     }
     await shell.openExternal(url)
     return { success: true }
-  } catch (error: any) {
-    return { success: false, message: error.message || '打开链接失败' }
+  } catch (error) {
+    return { success: false, message: getErrorMessage(error, '打开链接失败') }
   }
 })
 
@@ -597,8 +598,8 @@ ipcMain.handle('video:getInfo', async (_event, filePath: string) => {
   try {
     const info = await getVideoInfo(filePath)
     return { success: true, data: info }
-  } catch (error: any) {
-    return { success: false, message: error.message }
+  } catch (error) {
+    return { success: false, message: getErrorMessage(error) }
   }
 })
 
@@ -635,9 +636,9 @@ ipcMain.handle('video:merge', async (event, filePaths: string[], outputPath: str
       console.warn(`[video:merge] 有 ${outcome.skippedFiles.length} 个分段被跳过/剔除，不记整场已合并`)
     }
     return { success: true, data: outcome.warning }
-  } catch (error: any) {
+  } catch (error) {
     mergeProgress = 0
-    return { success: false, message: error.message }
+    return { success: false, message: getErrorMessage(error) }
   } finally {
     setIsMerging(false)
   }
@@ -748,13 +749,13 @@ ipcMain.handle('video:batchMerge', async (_event, tasks: BatchMergeTask[], concu
             warning: outcome.warning,
             skippedCount: outcome.skippedFiles.length
           })
-        } catch (error: any) {
+        } catch (error) {
           batchMergeProgress.set(task.taskId, -1) // -1 表示失败
           results.push({
             taskId: task.taskId,
             folderName: task.folderName,
             success: false,
-            error: error.message
+            error: getErrorMessage(error)
           })
         }
       }
@@ -825,9 +826,9 @@ ipcMain.handle('video:convert', async (event, filePath: string, outputPath: stri
     mergedFiles.invalidateCache()
     clearVideoFileCache()
     return { success: true }
-  } catch (error: any) {
+  } catch (error) {
     convertProgress = 0
-    return { success: false, message: error.message }
+    return { success: false, message: getErrorMessage(error) }
   } finally {
     setIsMerging(false)
   }
@@ -1005,9 +1006,9 @@ ipcMain.handle('segments:delete', async (_event, groups: Array<{ key: string; fo
       success: true,
       data: { groupCount: deletedGroups.length, segmentCount: totalSegmentsDeleted, mp4Count: 0, deletedGroups }
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error('[delete] 删除分组失败:', error)
-    return { success: false, message: error.message || '删除失败' }
+    return { success: false, message: getErrorMessage(error, '删除失败') }
   }
 })
 
@@ -1053,9 +1054,9 @@ ipcMain.handle('mergedFiles:delete', async (_event, fileName: unknown) => {
     }
     console.log(`[delete] 已删除合并 MP4: ${fileName}`)
     return { success: true, data: { segmentCount: 0 } }
-  } catch (error: any) {
+  } catch (error) {
     console.error('[delete] 删除失败:', error)
-    return { success: false, message: error.message || '删除失败' }
+    return { success: false, message: getErrorMessage(error, '删除失败') }
   }
 })
 
@@ -1258,9 +1259,9 @@ ipcMain.handle('files:delete', async (_event, paths: string[]) => {
 
     console.log(`[files:delete] 删除 ${deleted} 个文件，失败 ${failed.length} 个`)
     return { success: true, data: { deleted, failed } }
-  } catch (error: any) {
+  } catch (error) {
     console.error('[files:delete] 删除失败:', error)
-    return { success: false, message: error.message || '删除失败' }
+    return { success: false, message: getErrorMessage(error, '删除失败') }
   }
 })
 
@@ -1437,8 +1438,8 @@ ipcMain.handle('mergedFiles:upload', async (_event, filePaths: unknown) => {
   try {
     const { fileUrls, ok, error } = await uploadMergedFiles(filePaths as string[])
     return { success: ok, data: { fileUrls }, message: error || (ok ? undefined : '投稿未全部成功') }
-  } catch (e: any) {
-    return { success: false, message: e?.message || '投稿失败' }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '投稿失败') }
   }
 })
 
@@ -1461,8 +1462,8 @@ function getRecordingRuntimePaths(): { appPath: string; resourcesPath: string; p
 ipcMain.handle('recording:getStatus', async () => {
   try {
     return { success: true, data: await getRecordingConsoleStatus() }
-  } catch (e: any) {
-    return { success: false, message: e?.message || '读取录播监控状态失败' }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '读取录播监控状态失败') }
   }
 })
 
@@ -1470,16 +1471,16 @@ ipcMain.handle('recording:retry', async () => {
   try {
     const data = await restartRecordingConsole(getRecordingRuntimePaths(), loadConfig())
     return { success: true, data }
-  } catch (e: any) {
-    return { success: false, message: e?.message || '重启录播监控失败' }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '重启录播监控失败') }
   }
 })
 
 ipcMain.handle('recording:api', async (_event, payload: RecordingApiRequest) => {
   try {
     return { success: true, data: await requestRecordingApi(payload) }
-  } catch (e: any) {
-    return { success: false, message: e?.message || '调用录播接口失败' }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '调用录播接口失败') }
   }
 })
 
@@ -1487,8 +1488,8 @@ ipcMain.handle('recording:openMonitorWall', async () => {
   try {
     openMonitorWallWindow()
     return { success: true, data: { success: true } }
-  } catch (e: any) {
-    return { success: false, message: e?.message || '打开监控室失败' }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '打开监控室失败') }
   }
 })
 

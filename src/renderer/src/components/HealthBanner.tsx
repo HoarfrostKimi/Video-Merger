@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { message } from 'antd'
 import { CloseOutlined, CopyOutlined, DownloadOutlined, ExclamationCircleFilled } from '@ant-design/icons'
+import { getErrorMessage } from '../../../shared/errorMessage'
 
 const DISMISS_STORAGE_KEY = 'vm_health_dismissed_at'
 
@@ -82,8 +83,8 @@ const HealthBanner: React.FC = () => {
       }
       if (ok) message.success('今日故障报告已复制，直接粘贴给 AI 即可')
       else message.error('复制失败，请点击「导出」保存 Markdown 后再交给 AI')
-    } catch (e: any) {
-      message.error(e?.message || '生成故障报告失败')
+    } catch (e) {
+      message.error(getErrorMessage(e, '生成故障报告失败'))
     } finally {
       setCopying(false)
     }
@@ -95,8 +96,8 @@ const HealthBanner: React.FC = () => {
     try {
       const res = await window.api.exportDiagnosticReport()
       if (!res.canceled && res.filePath) message.success(`故障报告已导出：${res.filePath}`)
-    } catch (e: any) {
-      message.error(e?.message || '导出故障报告失败')
+    } catch (e) {
+      message.error(getErrorMessage(e, '导出故障报告失败'))
     } finally {
       setExporting(false)
     }

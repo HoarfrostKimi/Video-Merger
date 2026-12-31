@@ -156,8 +156,13 @@ describe('B17 pageAgent findVisibility 主路径与兜底都不误判 inactive/u
 
 describe('B2 Home 插件完成轮询不被 handleMerge finally 提前清除', () => {
   it('handleMerge finally 只清合并计时器；自动关闭走 forceQuit 真退出', () => {
-    const home = readFileSync(join(process.cwd(), 'src/renderer/src/pages/Home.tsx'), 'utf-8').replace(/\/\/.*$/gm, '')
-    const block = home.slice(home.indexOf('const handleMerge'), home.indexOf('const handleOpenDirectory'))
+    // Home.tsx 已拆成 hooks，合并控制逻辑在 hooks/useMergeController.ts
+    const src = readFileSync(join(process.cwd(), 'src/renderer/src/hooks/useMergeController.ts'), 'utf-8').replace(/\/\/.*$/gm, '')
+    const start = src.indexOf('const handleMerge')
+    const end = src.indexOf('const handleRetryFailed')
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const block = src.slice(start, end)
     const fin = block.slice(block.lastIndexOf('} finally {'))
     expect(fin).not.toContain('pluginPollTimerRef')
     expect(block).toContain('window.api.forceQuit()')
