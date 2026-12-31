@@ -71,6 +71,7 @@ import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from '.
 import { registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import { createRecorderBackup } from './recorderBackup'
+import { createDaemonMergeImporter } from './daemonMergeSync'
 import { showSystemNotification } from './notifier'
 import {
   startAutoMergeCompletedTimer,
@@ -1655,9 +1656,15 @@ process.on('unhandledRejection', (reason) => {
 // 后台维护定时器（备份/防睡眠），退出时清理
 let maintenanceTimers: NodeJS.Timeout[] = []
 let lastDiskWarnAt = 0
+let heartbeatPath: string | null = null
 function stopBackgroundMaintenance(): void {
   for (const t of maintenanceTimers) clearTimeout(t)
   maintenanceTimers = []
+  // 通知常驻引擎：App 已退出，可由引擎接管后台自动合并
+  if (heartbeatPath) {
+    try { writeFileSync(heartbeatPath, JSON.stringify({ ts: 0, stopped: true }), 'utf-8') } catch { /* ignore */ }
+    heartbeatPath = null
+  }
 }
 
 // 应用启动
@@ -1856,6 +1863,38 @@ app.whenReady().then(() => {
     const metricsTimer = setInterval(() => { void sampleRecorderMetrics() }, 60 * 1000)
     metricsTimer.unref?.()
     maintenanceTimers.push(metricsInitial, metricsTimer)
+
+    // App 存活心跳：每 20s 刷新；常驻录制引擎在心跳过期/退出标记后接管后台自动合并（关 App 也能合）
+    const hbPath = join(app.getPath('userData'), 'app-heartbeat.json')
+    heartbeatPath = hbPath
+    const writeHeartbeat = (): void => {
+      try { writeFileSync(hbPath, JSON.stringify({ ts: Date.now(), pid: process.pid }), 'utf-8') } catch { /* ignore */ }
+    }
+    writeHeartbeat()
+    const heartbeatTimer = setInterval(writeHeartbeat, 20 * 1000)
+    heartbeatTimer.unref?.()
+    maintenanceTimers.push(heartbeatTimer)
+
+    // 导入常驻引擎在 App 关闭期间完成的自动合并结果（daemon-merges.jsonl → mergedSessions + 通知）
+    const daemonMergeImporter = createDaemonMergeImporter({
+      userDataDir: app.getPath('userData'),
+      recordMergedSession: (filePaths) => recordMergedSessionFromPaths(filePaths),
+      notify: (entry) => {
+        const title = entry.title || '已合并为 MP4'
+        showSystemNotification('录制自动合并完成（后台）', entry.date ? `${title}（${entry.date}）` : title)
+      }
+    })
+    const syncDaemonMerges = (): void => {
+      try {
+        const r = daemonMergeImporter.runOnce()
+        if (r.imported > 0) appendAppLog('info', 'recorder-merge', `已导入后台自动合并结果 ${r.imported} 条`)
+      } catch { /* ignore */ }
+    }
+    const mergeInitial = setTimeout(syncDaemonMerges, 5000)
+    mergeInitial.unref?.()
+    const mergeTimer = setInterval(syncDaemonMerges, 20 * 1000)
+    mergeTimer.unref?.()
+    maintenanceTimers.push(mergeInitial, mergeTimer)
   }
 
   // 后台维护：录播配置/密钥每日备份 + 录制中阻止系统睡眠

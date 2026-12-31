@@ -472,3 +472,9 @@
 - 指标趋势：主进程每 60s 采样引擎指标写入 `recorder/metrics-history.jsonl`，诊断报告追加 24h 峰值摘要（新增 `metricsHistory.ts` 13 项测试 + 指标/诊断补测）。
 - 任务栏进度条（合并/转码）与托盘录制路数提示。
 - 验证：`test:engine` 5 项、`test:recording` 113 项、相关 Vitest 通过、双 tsc/ESLint/check:docs 通过（未跑全量 `check:all`/未打包）。
+
+### 2027-01-01 第 11 批（录完即合下沉常驻引擎：关 App 也能自动合）
+
+- 引擎新增 `autoMerge.js`（分组/命名/FFmpeg concat 合并）与 `runDaemonAutoMerge` 30s tick；通过 `userData/app-heartbeat.json` 判断 App 是否在运行，关闭后自动接管合并（延迟 90s、仅 24h 内、去重/重试/输出已存在跳过），结果日志 `recorder/daemon-merges.jsonl`。
+- 主进程维护心跳（20s，退出写 stopped）并每 20s 用 `daemonMergeSync.ts` 增量导入后台合并结果到 `mergedSessions` + 系统通知。
+- 验证：`test:engine` 9 项、`test:recording` 113 项、Vitest（daemonMergeSync/autoMergeCompleted/recordingService/recorderEngine 等）33+ 项、双 tsc/ESLint/check:docs 通过（未跑全量 `check:all`/未打包）。

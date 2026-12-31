@@ -28,6 +28,15 @@ import { readAppConfig, resolveRecorderConfigFromApp, readRecorderSecrets, apply
 import { resolveRoomConfig, pickRoomFields, isSupportedProvider } from './resolve.js';
 import { createRoomsStore, createStateWriter, ensureDir } from './store.js';
 import { createHistoryStore } from './history.js';
+import {
+  groupCompletedSessions,
+  genSessionBaseName,
+  localDateStr,
+  mergeSessionFiles,
+  isAppHeartbeatFresh,
+  DEFAULT_MERGE_DELAY_MS,
+  DEFAULT_WINDOW_MS
+} from './autoMerge.js';
 
 const DEFAULT_PROVIDERS = [providerForDouYu, providerForHuYa, providerForBiliBili, providerForDouYin, providerForXHS, providerForTikTok];
 const CONFIG_KEY_BY_PROVIDER = { Bilibili: 'bilibili', DouYin: 'douyin', HuYa: 'huya', DouYu: 'douyu', XHS: 'xhs', TikTok: 'tiktok' };
@@ -271,6 +280,11 @@ function normalizeRoom(raw) {
 export async function createEngine(opts) {
   const { appConfigPath, dataDir, ffmpegPath, ffprobePath, bililivePath, mesioPath, log = () => {} } = opts;
   const secretsPath = opts.secretsPath || path.join(dataDir, 'secrets.json');
+  // 录完即合下沉：定时周期（默认 30s；<=0 关闭定时器）与场次结束后的稳定等待时长（默认 90s）
+  const autoMergeTickMs = opts.autoMergeTickMs === undefined ? 30000 : (Number.isFinite(Number(opts.autoMergeTickMs)) ? Number(opts.autoMergeTickMs) : 30000);
+  const autoMergeDelayMs = opts.autoMergeDelayMs === undefined
+    ? DEFAULT_MERGE_DELAY_MS
+    : (Number.isFinite(Number(opts.autoMergeDelayMs)) ? Math.max(0, Number(opts.autoMergeDelayMs)) : DEFAULT_MERGE_DELAY_MS);
   const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
   ensureDir(dataDir);
   patchFfmpegDownloaderStop();
@@ -918,8 +932,218 @@ export async function createEngine(opts) {
   }
   watchAppConfig();
 
+  // ---- 录完即合下沉：App 关闭（无新鲜心跳）时由常驻引擎自动合并已结束场次 ----
+  // 与主进程 autoMergeCompleted 的分工：心跳新鲜（App 在跑）时引擎不做，交给主进程；心跳过期/不存在/stopped 才由引擎接手。
+  const autoMergeStatePath = path.join(dataDir, 'daemon-merge-state.json');
+  const daemonMergesPath = path.join(dataDir, 'daemon-merges.jsonl');
+  const heartbeatPath = opts.heartbeatPath || path.join(path.dirname(dataDir), 'app-heartbeat.json');
+  const AUTO_MERGE_MAX_DONE = 200;
+  const AUTO_MERGE_MAX_PER_TICK = 3;
+  const AUTO_MERGE_MAX_ATTEMPTS = 3;
+  const AUTO_MERGE_ERROR_RETRY_MS = 5 * 60 * 1000;
+  const AUTO_MERGE_WINDOW_MS = DEFAULT_WINDOW_MS;
+  const AUTO_MERGE_TERMINAL_STATUSES = new Set(['merged', 'exists', 'partial']);
+  const AUTO_MERGE_PERSISTED_STATUSES = new Set(['merged', 'exists', 'partial', 'error']);
+
+  let autoMergeState = null;
+  const autoMergePending = new Set();
+  let autoMergeRunning = false;
+  let autoMergeTimer = null;
+
+  function normalizeAutoMergeDone(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [key, val] of Object.entries(raw)) {
+      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+      // 进行中占位（pending）或未知状态：加载时丢弃，下一轮自动重试
+      if (!AUTO_MERGE_PERSISTED_STATUSES.has(val.status)) continue;
+      const at = Number(val.at);
+      if (!Number.isFinite(at)) continue;
+      const attemptsNum = Number(val.attempts);
+      const attempts = Number.isFinite(attemptsNum) && attemptsNum > 0 ? Math.floor(attemptsNum) : 1;
+      const lastAtNum = Number(val.lastAt);
+      out[key] = {
+        at,
+        lastAt: Number.isFinite(lastAtNum) ? lastAtNum : at,
+        status: val.status,
+        attempts,
+        ...(typeof val.output === 'string' ? { output: val.output } : {}),
+        ...(typeof val.error === 'string' ? { error: val.error } : {})
+      };
+    }
+    return out;
+  }
+
+  /** 懒加载合并状态文件；首次/损坏自动重建为空状态（引擎只看自己 history 的最近 completed 记录 + 24h 窗口，无需 since 基线） */
+  function loadAutoMergeState() {
+    if (autoMergeState) return autoMergeState;
+    let loaded = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(autoMergeStatePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.version === 1) {
+        loaded = { version: 1, done: normalizeAutoMergeDone(parsed.done) };
+      }
+    } catch {
+      /* 文件不存在/损坏：按空状态重建 */
+    }
+    autoMergeState = loaded || { version: 1, done: {} };
+    return autoMergeState;
+  }
+
+  function saveAutoMergeState() {
+    if (!autoMergeState) return;
+    const tmp = `${autoMergeStatePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(autoMergeState, null, 2), 'utf8');
+      fs.renameSync(tmp, autoMergeStatePath);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      log('warn', `写入引擎自动合并状态失败：${e?.message || e}`);
+    }
+  }
+
+  /** done 最多保留最近 200 条（按 at 淘汰最旧） */
+  function pruneAutoMergeDone(state) {
+    const keys = Object.keys(state.done);
+    if (keys.length <= AUTO_MERGE_MAX_DONE) return false;
+    keys.sort((a, b) => (state.done[a]?.at || 0) - (state.done[b]?.at || 0));
+    const remove = keys.length - AUTO_MERGE_MAX_DONE;
+    for (let i = 0; i < remove; i++) delete state.done[keys[i]];
+    return true;
+  }
+
+  async function runDaemonAutoMergeInner() {
+    const currentAppConfig = readAppConfig(appConfigPath);
+    if (currentAppConfig.autoMergeAfterRecord === false) return { skipped: 'disabled' };
+    const outputFolder = typeof currentAppConfig.outputFolder === 'string' ? currentAppConfig.outputFolder.trim() : '';
+    if (!outputFolder) return { skipped: 'no-output-folder' };
+    const now = Date.now();
+    // 心跳新鲜 = App 仍在运行：让主进程 autoMergeCompleted 处理，避免双份合并竞争
+    if (isAppHeartbeatFresh(heartbeatPath, { now })) return { skipped: 'app-alive' };
+    if (!ffmpegPath) return { skipped: 'no-ffmpeg' };
+
+    const activeRecorders = manager.recorders.filter((r) => r.recordHandle);
+    const activeRooms = activeRecorders.map((r) => `${r.providerId}|${String(r.channelId ?? '').trim()}`);
+    const activeFiles = activeRecorders
+      .map((r) => r.recordHandle?.savePath)
+      .filter((p) => typeof p === 'string' && p);
+    const sessions = groupCompletedSessions(history.allRecords(), {
+      now,
+      activeRooms,
+      activeFiles,
+      delayMs: autoMergeDelayMs,
+      windowMs: AUTO_MERGE_WINDOW_MS
+    });
+    const state = loadAutoMergeState();
+    if (!sessions.length) return { skipped: 'no-sessions', total: 0, processed: 0, merged: 0 };
+
+    let processed = 0;
+    let merged = 0;
+    let dirty = false;
+
+    for (const s of sessions) {
+      if (processed >= AUTO_MERGE_MAX_PER_TICK) break;
+      if (autoMergePending.has(s.key)) continue;
+      const prev = state.done[s.key];
+      if (prev) {
+        if (AUTO_MERGE_TERMINAL_STATUSES.has(prev.status)) continue;
+        if (prev.status === 'error') {
+          if ((prev.attempts || 0) >= AUTO_MERGE_MAX_ATTEMPTS) continue;
+          if (now - (prev.at || 0) < AUTO_MERGE_ERROR_RETRY_MS) continue;
+        }
+      }
+
+      const base = genSessionBaseName({
+        title: s.title || s.owner || '未命名',
+        date: localDateStr(s.startMs),
+        startTimestamp: s.startMs
+      });
+      const outputPath = path.join(outputFolder, `${base}.mp4`);
+      const nextAttempts = (prev?.attempts || 0) + 1;
+      processed += 1;
+
+      // 输出已存在（含主进程已合并过的）：只记 exists，不重复合并
+      if (fs.existsSync(outputPath)) {
+        state.done[s.key] = { at: now, lastAt: now, status: 'exists', attempts: nextAttempts, output: outputPath };
+        dirty = true;
+        continue;
+      }
+
+      // 进行中占位：崩溃残留的 pending 在加载时被丢弃，下一轮自动重试
+      state.done[s.key] = { at: now, lastAt: now, status: 'pending', attempts: nextAttempts, output: outputPath };
+      saveAutoMergeState();
+      autoMergePending.add(s.key);
+      let res;
+      try {
+        res = await mergeSessionFiles(s.files, outputPath, {
+          ffmpegPath,
+          tmpDir: path.join(dataDir, 'merge-tmp'),
+          timeoutMs: 30 * 60 * 1000,
+          log
+        });
+      } finally {
+        autoMergePending.delete(s.key);
+      }
+      const finishedAt = Date.now();
+      if (res && res.ok) {
+        state.done[s.key] = { at: finishedAt, lastAt: finishedAt, status: 'merged', attempts: nextAttempts, output: outputPath };
+        merged += 1;
+        // 通知主进程同步 mergedSessions/通知：只 append 一行，不重写文件（主进程按行幂等处理）
+        try {
+          fs.appendFileSync(
+            daemonMergesPath,
+            JSON.stringify({
+              at: finishedAt,
+              outputPath,
+              filePaths: s.files,
+              title: s.title || s.owner || '未命名',
+              date: localDateStr(s.startMs),
+              roomId: String(s.roomId ?? ''),
+              platform: String(s.platform ?? ''),
+              liveId: s.liveId || ''
+            }) + '\n',
+            'utf8'
+          );
+        } catch (e) {
+          log('warn', `写入 daemon-merges.jsonl 失败（合并结果已保留）：${e?.message || e}`);
+        }
+        log('info', `引擎自动合并完成：${base}.mp4（${s.files.length} 个分段）`);
+      } else {
+        const errMsg = (res && res.error) || '未知错误';
+        state.done[s.key] = { at: finishedAt, lastAt: finishedAt, status: 'error', attempts: nextAttempts, output: outputPath, error: errMsg };
+        log('warn', `引擎自动合并失败（第 ${nextAttempts}/${AUTO_MERGE_MAX_ATTEMPTS} 次）：${base}.mp4：${errMsg}`);
+      }
+      dirty = false;
+      saveAutoMergeState();
+    }
+
+    if (pruneAutoMergeDone(state)) dirty = true;
+    if (dirty) saveAutoMergeState();
+    return { total: sessions.length, processed, merged };
+  }
+
+  /** 执行一轮引擎侧自动合并（防重入；任何异常只记日志，不抛出）。测试可直接 await 调用。 */
+  async function runDaemonAutoMerge() {
+    if (autoMergeRunning) return { skipped: 'busy' };
+    autoMergeRunning = true;
+    try {
+      return await runDaemonAutoMergeInner();
+    } catch (e) {
+      log('warn', `引擎自动合并调度异常：${e?.message || e}`);
+      return { skipped: 'error', error: e?.message || String(e) };
+    } finally {
+      autoMergeRunning = false;
+    }
+  }
+
+  if (autoMergeTickMs > 0) {
+    autoMergeTimer = setInterval(() => { void runDaemonAutoMerge(); }, autoMergeTickMs);
+    if (typeof autoMergeTimer.unref === 'function') autoMergeTimer.unref();
+  }
+
   async function shutdown() {
     clearInterval(diskGuardTimer);
+    if (autoMergeTimer) clearInterval(autoMergeTimer);
     try { manager.stopCheckLoop(); } catch { /* ignore */ }
     const active = manager.recorders.filter((r) => r.recordHandle);
     await Promise.all(active.map(async (r) => {
@@ -946,6 +1170,7 @@ export async function createEngine(opts) {
     resolveChannel,
     getStreamUrl,
     reloadConfig,
+    runDaemonAutoMerge,
     shutdown,
     ping() {
       // 最小健康信息：不泄露房间/录制计数；详细指标走需要 token 的 /metrics

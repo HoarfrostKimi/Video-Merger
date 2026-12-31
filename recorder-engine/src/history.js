@@ -173,6 +173,11 @@ export function createHistoryStore(dataDir) {
       return findRecord(query || {});
     },
 
+    /** 只读返回全部历史记录的浅拷贝（供引擎自动合并等只读扫描使用，不暴露内部 Map） */
+    allRecords() {
+      return [...records.values()].map((rec) => ({ ...rec }));
+    },
+
     /**
      * 查询房间历史。
      * - 不传 sinceRev：兼容旧行为（分页返回全量）；
