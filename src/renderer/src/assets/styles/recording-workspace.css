@@ -240,7 +240,7 @@
   font-weight: 700;
 }
 
-.vm-rec-blt-warning {
+.vm-rec-engine-warning {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -254,11 +254,11 @@
   line-height: 1.4;
 }
 
-.vm-rec-blt-warning span {
+.vm-rec-engine-warning span {
   color: var(--vm-text);
 }
 
-.vm-rec-blt-warning button {
+.vm-rec-engine-warning button {
   flex: none;
   padding: 3px 9px;
   border: 1px solid rgba(255, 159, 10, 0.35);

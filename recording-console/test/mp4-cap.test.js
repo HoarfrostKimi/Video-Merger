@@ -22,7 +22,7 @@ fs.writeFileSync(
     cache: { mp4MaxBytes: 100 },
     remuxConcurrency: 1,
     // 指向临时路径，避免测试过程中任何代码误读真实机器配置
-    blt: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
+    engine: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
     merger: { base: 'http://127.0.0.1:1', configPaths: [path.join(tmpRoot, 'merger-config.json')] }
   }),
   'utf8'

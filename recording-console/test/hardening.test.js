@@ -99,7 +99,7 @@ test('纯 API 边界：设口令后旧 /go/merger 也不得放行或跳转（一
 });
 
 test('同一批重复添加只成功一次（服务端兜底）', async () => {
-  // helpers 的 blt stub 对 resolve-channel/add 返回空 payload，两次解析会落到同一个 key，
+  // helpers 的引擎 stub 对 resolve-channel/add 返回空 payload，两次解析会落到同一个 key，
   // 足以验证服务端在 roomsCache 尚未刷新时正确识别同批重复。
   const r = await open.api('/api/rooms', { method: 'POST', body: { urls: ['dup-a', 'dup-b'], autoCheck: true } });
   assert.strictEqual(r.status, 200, `应 200，实际 ${r.status}：${r.body}`);

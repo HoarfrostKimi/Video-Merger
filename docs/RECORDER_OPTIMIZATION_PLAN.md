@@ -425,3 +425,14 @@
 | O-17/O-19 余项 | 部分 | 诊断报告尚未接入引擎 `/metrics`；其余按之前批次 | — |
 
 **说明**：仍按用户要求未运行全量 `check:all`（留到最终打包）；定向验证：`npm run test:recording` 102 项、`npm run test:engine` 3 项、Vitest（配置同步/主进程集成/引擎集成）17 项、双 strict tsc 通过。
+
+### 2027-01-01 第 5 批（收尾：Cookie secrets、blt 命名清理、诊断接入 /metrics）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| Cookie 拆分独立 secrets.json | 已完成 | 新增 `src/main/recorderSecrets.ts`：明文 Cookie 只存 `userData/recorder/secrets.json`（平台级小写键 + 房间级 `Provider|channelId`，原子写 + chmod 600，损坏备份）；`config.ts` 保存时同步并剥离、加载时合并、`***` 占位保留、空值删除；启动 `migrateLegacySecretsOnStartup` 一次性搬迁旧 config.json/rooms.json 明文；旧 biliLive-tools 迁移直接抽取到 secrets；引擎 `--secrets` 读取并热加载、房间 Cookie 不落 rooms.json、API 传入 Cookie 被忽略（`seed` 仅内存/密钥） | `tests/recorderSecrets.test.ts` 6 项、`tests/configRecorderSecrets.test.ts` 1 项、引擎回归 4 项；`test:recording` 102 项、tsc/lint 通过 |
+| blt.js 命名与兼容层清理 | 已完成 | `recording-console/src/blt.js` → `engineClient.js`（`EngineClientError`），运行配置 `blt` → `engine`；`/api/health.blt` → `engine`、`/api/overview.bltError` → `engineError`；主进程 `bltOnline` → `engineOnline`、`probeBiliLiveTools` → `probeRecorderEngine`、运行时配置 `blt` → `engine`（旧 `blt` 键不再保留）；渲染层/环境类型/CSS 类同步改名 | `test:recording` 102 项、`tests/recordingService.test.ts`/`recorderEngine.test.ts`/`recordingPanels.test.tsx` 22 项、双 tsc 通过 |
+| O-17 诊断报告接入引擎 /metrics | 已完成 | 新增 `src/main/recorderMetrics.ts`：读 daemon.json 取 port/token 请求 `/metrics`（1.2s 超时、白名单标量字段、异常返回 null）；`diagnostics:getReport`/`exportReport` 生成报告时插入 `## 录制引擎指标` 段（RSS/Heap、事件循环 p99、房间/录制/退避、历史 revision/epoch、运行时长）；事件追加落盘的日报保持同步不附加 | `tests/recorderMetrics.test.ts` 14 项、`tests/diagnosticsStore.test.ts` 新增 3 项、eslint/tsc 通过 |
+| 剩余 | — | 仅保留可选增强（如自动更新/更多平台测试），核心优化计划已全部完成 | — |
+
+**说明**：按用户要求本轮未运行全量 `check:all`（留到最终打包）；定向验证：`npm run test:recording` 102 项（首轮 1 项偶发失败、连续复跑 102/102 通过）、`npm run test:engine` 4 项、相关 Vitest 60 项、双 strict tsc 与改动文件 ESLint 通过。

@@ -74,6 +74,82 @@ describe('每日故障报告生成', () => {
   })
 })
 
+describe('录制引擎指标小节（每日故障报告）', () => {
+  const ts = new Date(2026, 11, 30, 9, 0, 0).getTime()
+  const date = formatDateKey(ts)
+  const ENGINE_METRICS = {
+    ok: true,
+    engine: 'video-merger-recorder',
+    version: '1.0.0',
+    pid: 4321,
+    uptimeMs: 125100,
+    rssMB: 85.34,
+    heapUsedMB: 42.16,
+    eventLoopDelayP99Ms: 12.34,
+    rooms: 8,
+    recording: 2,
+    backoffRooms: 1,
+    historyRevision: 12,
+    historyEpoch: 3,
+  }
+
+  it('buildReport(date, { engineMetrics }) 在「今日概览」之后、「给 AI 的排查说明」之前包含录制引擎指标与关键数值', () => {
+    const store = new DiagnosticsStore(dir, { getMeta: () => META })
+    store.append({ kind: 'error', source: 'main', message: '示例报错', at: ts })
+
+    const report = store.buildReport(date, { engineMetrics: ENGINE_METRICS })
+    const md = report.markdown
+    expect(md).toContain('## 录制引擎指标')
+    expect(md).toContain('- 引擎：video-merger-recorder · v1.0.0 · pid 4321')
+    expect(md).toContain('- 运行时长：2 分 5 秒（共 2.1 分钟）')
+    expect(md).toContain('- 内存：RSS 85.3 MB / Heap 已用 42.2 MB')
+    expect(md).toContain('- 事件循环延迟 p99：12.3 ms')
+    expect(md).toContain('- 房间：共 8 个 · 录制中 2 个 · 退避中 1 个')
+    expect(md).toContain('- 历史版本：revision 12 / epoch 3')
+    expect(md).not.toContain('未运行或暂时无法连接')
+
+    const overviewIdx = md.indexOf('## 今日概览')
+    const metricsIdx = md.indexOf('## 录制引擎指标')
+    const aiIdx = md.indexOf('## 给 AI 的排查说明')
+    expect(overviewIdx).toBeGreaterThan(-1)
+    expect(metricsIdx).toBeGreaterThan(overviewIdx)
+    expect(aiIdx).toBeGreaterThan(metricsIdx)
+    // 小节标题与现有段落同级：只出现一次，且前面有空行分隔
+    expect(md.split('## 录制引擎指标').length).toBe(2)
+    expect(md).toContain('\n\n## 录制引擎指标\n\n- 引擎：')
+    expect(md).toContain('\n\n## 给 AI 的排查说明\n')
+    // 原有段落仍在
+    expect(md).toContain('## 构建与环境')
+    expect(md).toContain('## 事件明细')
+    expect(md).toContain('示例报错')
+  })
+
+  it('engineMetrics 为 null 时仍输出小节并注明引擎未运行或无法连接', () => {
+    const store = new DiagnosticsStore(dir, { getMeta: () => META })
+    const md = store.buildReport(date, { engineMetrics: null }).markdown
+    expect(md).toContain('## 录制引擎指标')
+    expect(md).toContain('- 录制引擎：未运行或暂时无法连接')
+    expect(md.indexOf('## 录制引擎指标')).toBeLessThan(md.indexOf('## 给 AI 的排查说明'))
+  })
+
+  it('不传 extras 时保持旧行为：报告与落盘文件都不含录制引擎小节；传入 extras 也不改变落盘文件', () => {
+    const store = new DiagnosticsStore(dir, { getMeta: () => META })
+    store.append({ kind: 'error', source: 'main', message: '落盘示例报错', at: ts })
+
+    const plain = store.buildReport(date)
+    expect(plain.markdown).not.toContain('## 录制引擎指标')
+    expect(plain.markdown).not.toContain('录制引擎')
+    const onDisk = readFileSync(plain.path, 'utf-8')
+    expect(onDisk).not.toContain('## 录制引擎指标')
+
+    const withMetrics = store.buildReport(date, { engineMetrics: ENGINE_METRICS })
+    expect(withMetrics.markdown).toContain('## 录制引擎指标')
+    // 摘要与落盘文件不受 extras 影响
+    expect(withMetrics.summary).toEqual(plain.summary)
+    expect(readFileSync(withMetrics.path, 'utf-8')).not.toContain('## 录制引擎指标')
+  })
+})
+
 describe('异常退出检测与正常退出标记', () => {
   it('上次运行只留下 running 心跳时，下次启动补记 unclean-exit；正常结束时不误报', () => {
     const t0 = new Date(2026, 11, 30, 10, 0, 0).getTime()

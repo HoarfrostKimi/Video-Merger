@@ -1,4 +1,4 @@
-// server.js - 无头录制引擎的本地 HTTP 接口（兼容 recording-console/src/blt.js 使用的 biliLive-tools 子集）
+// server.js - 无头录制引擎的本地 HTTP 接口（供 recording-console/src/engineClient.js 调用）
 import http from 'node:http';
 
 const MAX_BODY = 2 * 1024 * 1024;

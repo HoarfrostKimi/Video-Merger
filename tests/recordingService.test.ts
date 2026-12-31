@@ -14,7 +14,7 @@ import {
   isTrustedRecordingUrl,
   notifyRecorderConfigChanged,
   parseReadyLine,
-  probeBiliLiveTools,
+  probeRecorderEngine,
   requestRecordingApi,
   resolveRecordingConsoleRoot,
   startRecordingConsole,
@@ -35,7 +35,7 @@ describe('recording console runtime helpers', () => {
   it('目录跟随合并 App 配置，运行数据全部进 userData，合并反代关闭', () => {
     const userData = join(tmpdir(), 'vm-rec-userdata-unit')
     const cfg = buildRecordingRuntimeConfig(
-      { blt: { base: 'http://127.0.0.1:19010' }, recordRoots: ['D:\\old'], cacheDir: 'D:\\old-cache', port: 8080 },
+      { engine: { base: 'http://127.0.0.1:19010' }, recordRoots: ['D:\\old'], cacheDir: 'D:\\old-cache', port: 8080 },
       { inputFolders: ['D:\\A', 'D:\\B'], outputFolder: 'D:\\out' },
       userData
     )
@@ -44,19 +44,19 @@ describe('recording console runtime helpers', () => {
     expect(cfg.recordRoots).toEqual(['D:\\A', 'D:\\B'])
     expect(cfg.mergedDir).toBe('D:\\out')
     expect(cfg.cacheDir).toBe(join(getRecordingConsoleDataDir(userData), 'cache'))
-    expect(cfg.blt.base).toBe('http://127.0.0.1:19010')
+    expect(cfg.engine.base).toBe('http://127.0.0.1:19010')
     expect(cfg.mergerProxy.enabled).toBe(false)
     expect(resolveRecordingConsoleRoot({ appPath: 'C:\\app', resourcesPath: 'C:\\res', packaged: true }))
       .toBe(join('C:\\res', 'app.asar.unpacked', 'recording-console'))
   })
 
-  it('探测 biliLive-tools 端口：能连上算在线，关闭后算离线', async () => {
+  it('探测录制引擎端口：能连上算在线，关闭后算离线', async () => {
     const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
     await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
     const port = (srv.address() as AddressInfo).port
-    expect(await probeBiliLiveTools(`http://127.0.0.1:${port}`)).toBe(true)
+    expect(await probeRecorderEngine(`http://127.0.0.1:${port}`)).toBe(true)
     await new Promise<void>((resolve) => srv.close(() => resolve()))
-    expect(await probeBiliLiveTools(`http://127.0.0.1:${port}`)).toBe(false)
+    expect(await probeRecorderEngine(`http://127.0.0.1:${port}`)).toBe(false)
   })
 
   it('IPC 代理路径白名单：只放行录播服务自身的 /api/ 路径', () => {
@@ -220,12 +220,12 @@ describe('内置录播控制台真实子进程', () => {
     expect(getRecordingApiCacheStats().misses).toBe(beforeCfg.misses + 1)
     expect(getRecordingApiCacheStats().hits).toBe(beforeCfg.hits)
 
-    // 单测未配置内置引擎 token（外部 blt 兼容路径）：不向 /reload 发请求，直接返回 false
+    // 单测未配置内置引擎 token（引擎未启动）：不向 /reload 发请求，直接返回 false
     expect(await notifyRecorderConfigChanged()).toBe(false)
 
     const status = await getRecordingConsoleStatus()
     expect(status.state).toBe('ready')
-    expect(typeof status.bltOnline).toBe('boolean') // 本机是否开着 biliLive-tools 不影响控制台自身就绪
+    expect(typeof status.engineOnline).toBe('boolean') // 本机是否开着录制引擎不影响控制台自身就绪
 
     await stopRecordingConsole()
     await expect(fetch(`http://127.0.0.1:${st.port}/api/config`)).rejects.toThrow()

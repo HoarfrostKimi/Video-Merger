@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
+import { formatRecorderMetricsSection } from './recorderMetrics'
 
 export type DiagnosticKind = 'error' | 'unhandled-rejection' | 'hang' | 'jank' | 'crash' | 'unclean-exit' | 'info' | string
 
@@ -56,6 +57,16 @@ export interface DiagnosticsStoreOptions {
   /** 默认 true；开发模式可关闭，避免开发期重启被记为异常退出 */
   detectUncleanExit?: boolean
   getMeta?: () => DiagnosticMeta
+}
+
+/** buildReport 的附加数据（只影响本次生成的报告内容，不改变落盘文件） */
+export interface DiagnosticReportExtras {
+  /**
+   * 录制引擎 /metrics 白名单快照：
+   * - undefined：不输出「录制引擎指标」小节（保持旧报告格式，写盘路径走这里）；
+   * - null：报告仍输出该小节并注明「未运行或暂时无法连接」，便于排查引擎没起的情况。
+   */
+  engineMetrics?: Record<string, unknown> | null
 }
 
 const MAX_INCIDENTS_PER_DAY = 120
@@ -256,7 +267,7 @@ export class DiagnosticsStore {
     }
   }
 
-  private buildMarkdown(date: string, incidents: DiagnosticIncident[]): string {
+  private buildMarkdown(date: string, incidents: DiagnosticIncident[], extras?: DiagnosticReportExtras): string {
     let meta: DiagnosticMeta
     try {
       meta = this.getMeta() || {}
@@ -298,6 +309,9 @@ export class DiagnosticsStore {
       lines.push('- 最近一次：无')
     }
     lines.push('')
+    // 录制引擎指标（仅按需附加在「今日概览」之后、「给 AI 的排查说明」之前；无 extras 时不输出，保持旧格式）
+    const engineMetricsLines = formatRecorderMetricsSection(extras?.engineMetrics)
+    if (engineMetricsLines.length > 0) lines.push(...engineMetricsLines)
     lines.push('## 给 AI 的排查说明')
     lines.push('')
     lines.push('请先阅读仓库根目录的 `AGENTS.md`，然后按下面的流程处理本报告：')
@@ -385,7 +399,7 @@ export class DiagnosticsStore {
     }
   }
 
-  buildReport(date = formatDateKey()): DailyDiagnosticReport {
+  buildReport(date = formatDateKey(), extras?: DiagnosticReportExtras): DailyDiagnosticReport {
     this.ensureToday(date)
     const incidents = this.readIncidents(date)
     const counts = countFromIncidents(incidents)
@@ -393,7 +407,7 @@ export class DiagnosticsStore {
     return {
       date,
       path: this.dailyPath(date),
-      markdown: this.buildMarkdown(date, incidents),
+      markdown: this.buildMarkdown(date, incidents, extras),
       incidents,
       summary: {
         date,

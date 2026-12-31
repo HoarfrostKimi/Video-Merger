@@ -1,5 +1,5 @@
 'use strict';
-// 回归测试脚手架：起真实 server.js（独立端口/独立配置/临时目录），biliLive-tools 用本地 stub。
+// 回归测试脚手架：起真实 server.js（独立端口/独立配置/临时目录），录制引擎用本地 stub。
 // 录播服务已是纯本机 API 版（不再托管网页、不再启动合并面板反代），故不再起合并面板 stub。
 // 不触碰用户正在运行的 8080/8081 实例，也不读写用户的录制目录。
 const http = require('http');
@@ -51,8 +51,8 @@ async function waitFor(fn, timeoutMs = 15000, stepMs = 100) {
   }
 }
 
-// ---- blt 上游 stub ----
-function startBltStub() {
+// ---- 录制引擎上游 stub ----
+function startEngineStub() {
   const state = {
     counts: { list: 0, history: 0, stream: 0, other: 0 },
     listDelayMs: 0,
@@ -102,7 +102,7 @@ function sessionFileName(i, ext = '.mp4', title = '测试标题') {
 }
 
 // 旧 biliLive-tools 安装目录：仅作为本机测试找二进制的最后兜底，产品代码不再读取它
-function legacyBltBinDir() {
+function legacyDesktopBinDir() {
   return path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin');
 }
 
@@ -128,7 +128,7 @@ function findFfmpeg() {
     /* 没装 @ffmpeg-installer 就继续找本机 */
   }
   if (!ffmpeg) {
-    const legacy = path.join(legacyBltBinDir(), 'ffmpeg.exe');
+    const legacy = path.join(legacyDesktopBinDir(), 'ffmpeg.exe');
     if (fs.existsSync(legacy)) ffmpeg = legacy;
   }
   if (!ffmpeg) return null;
@@ -136,7 +136,7 @@ function findFfmpeg() {
   if (onPath('ffprobe')) {
     ffprobe = 'ffprobe';
   } else {
-    const legacy = path.join(legacyBltBinDir(), 'ffprobe.exe');
+    const legacy = path.join(legacyDesktopBinDir(), 'ffprobe.exe');
     if (fs.existsSync(legacy)) ffprobe = legacy;
   }
   return { ffmpeg, ffprobe };
@@ -189,9 +189,9 @@ async function startDashboard(opts = {}) {
     }
   }
 
-  const blt = await startBltStub();
-  blt.state.listDelayMs = opts.listDelayMs || 0;
-  blt.state.historyDelayMs = opts.historyDelayMs || 0;
+  const engineStub = await startEngineStub();
+  engineStub.state.listDelayMs = opts.listDelayMs || 0;
+  engineStub.state.historyDelayMs = opts.historyDelayMs || 0;
 
   // 运行时配置：ffmpeg/ffprobe 路径直接写进临时 config.json（运行时字段，不再走旧桌面端配置）
   const runtimeBins = {};
@@ -205,7 +205,7 @@ async function startDashboard(opts = {}) {
     port, host: '127.0.0.1',
     auth: { token: opts.token || '' },
     ...runtimeBins,
-    blt: { base: `http://127.0.0.1:${blt.port}`, timeoutMs: 5000, token: opts.bltToken || '' },
+    engine: { base: `http://127.0.0.1:${engineStub.port}`, timeoutMs: 5000, token: opts.engineToken || '' },
     recordRoots: [path.join(tmp, 'record', 'DouYin')],
     mergedDir: path.join(tmp, 'merged'),
     sessionGapMs: 30 * 60 * 1000,
@@ -238,7 +238,7 @@ async function startDashboard(opts = {}) {
 
   const handle = {
     port, proxyPort, tmp, ownerDir, files, proc, api,
-    bltState: blt.state,
+    engineState: engineStub.state,
     getStdout: () => stdout, getStderr: () => stderr,
     async stop() {
       // 先记下 ffmpeg 子进程：proc.kill 在 Windows 上是强杀，不会触发被测服务的清理逻辑，
@@ -252,7 +252,7 @@ async function startDashboard(opts = {}) {
         if (pidAlive(p)) { try { process.kill(p); } catch (e) { /* ignore */ } }
       }
       try { proc.channel && proc.disconnect(); } catch (e) { /* ignore */ }
-      await new Promise((r) => blt.srv.close(r));
+      await new Promise((r) => engineStub.srv.close(r));
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   };

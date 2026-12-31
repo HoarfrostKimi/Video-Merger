@@ -34,7 +34,7 @@ export interface RecordingRoom {
 export interface RecordingOverview {
   rooms: { total: number; living: number; recording: number; monitoring: number }
   disk?: { free?: number; total?: number; ok?: boolean }
-  bltError?: string
+  engineError?: string
 }
 
 export interface RecordingVideoFile {

@@ -1,5 +1,5 @@
 'use strict';
-// 房间最后已知的主播名/头像。暂停监控后 biliLive-tools 不再返回 liveInfo，
+// 房间最后已知的主播名/头像。暂停监控后录制引擎不再返回 liveInfo，
 // 靠这份本地缓存让卡片继续显示监控前的头像和名字（重启后也保留）。
 const fs = require('fs');
 const path = require('path');

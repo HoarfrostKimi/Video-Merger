@@ -22,7 +22,7 @@ interface RecordingConsoleStatus {
   state: 'starting' | 'ready' | 'error'
   url: string
   port: number
-  bltOnline: boolean
+  engineOnline: boolean
   message: string
 }
 

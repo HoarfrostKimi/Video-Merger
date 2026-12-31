@@ -34,6 +34,7 @@
 - 录播优化第2批：引擎并发/磁盘护栏与历史增量同步（revision/epoch/sinceRev）
 - 录播优化第3批：录像库增量索引/静默扫描、主进程请求缓存合并与前端轮询、引擎metrics/reload/退避/升级保护
 - 录播优化第4批：媒体动态并发与低优先级、场次元数据sidecar、移除旧biliLive-tools配置回退与死代码、配置双端一致性守护
+- 录播优化收尾：Cookie 拆分到 secrets.json、移除 blt 命名兼容层、诊断报告接入引擎 /metrics
 
 ### 修复
 

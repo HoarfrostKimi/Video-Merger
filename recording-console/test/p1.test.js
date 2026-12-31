@@ -17,10 +17,10 @@ describe('P1 上游去重与请求路径', () => {
   after(async () => { await d?.stop(); });
 
   test('并发 force 轮询共享 in-flight（旧：8 个请求全打到上游）', async () => {
-    d.bltState.counts.list = 0;
+    d.engineState.counts.list = 0;
     const rs = await Promise.all(Array.from({ length: 8 }, () => d.api('/api/rooms?force=1')));
     for (const r of rs) assert.strictEqual(r.status, 200);
-    assert.ok(d.bltState.counts.list <= 2, `上游 list 调用应 ≤2（含后台循环），实际 ${d.bltState.counts.list}`);
+    assert.ok(d.engineState.counts.list <= 2, `上游 list 调用应 ≤2（含后台循环），实际 ${d.engineState.counts.list}`);
   });
 
   test('历史刷新不再由 /api/videos 请求买单（旧：TTL 过期时请求要等 2 秒）', async () => {

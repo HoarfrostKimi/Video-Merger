@@ -28,7 +28,7 @@ type WorkspaceTab = 'rooms' | 'videos' | 'settings'
 interface RecordingWorkspaceProps {
   baseUrl: string
   port: number
-  bltOnline: boolean
+  engineOnline: boolean
   statusMessage: string
   onCheckStatus: () => Promise<void>
 }
@@ -39,7 +39,7 @@ const TAB_ITEMS: Array<{ key: WorkspaceTab; label: string; hint: string; icon: J
   { key: 'settings', label: '录播设置', hint: '目录与活动会话', icon: <SettingOutlined /> },
 ]
 
-function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckStatus }: RecordingWorkspaceProps): JSX.Element {
+function RecordingWorkspace({ baseUrl, port, engineOnline, statusMessage, onCheckStatus }: RecordingWorkspaceProps): JSX.Element {
   const [tab, setTab] = useState<WorkspaceTab>('rooms')
   const [rooms, setRooms] = useState<RecordingRoom[]>([])
   const [overview, setOverview] = useState<RecordingOverview | null>(null)
@@ -200,8 +200,8 @@ function RecordingWorkspace({ baseUrl, port, bltOnline, statusMessage, onCheckSt
             </button>
           ))}
         </div>
-        {!bltOnline && (
-          <div className="vm-rec-blt-warning" role="status">
+        {!engineOnline && (
+          <div className="vm-rec-engine-warning" role="status">
             <ExclamationCircleOutlined />
             <span>后台录制引擎未连接，当前无法查看或控制录制；可点击重启录播服务。</span>
             <button type="button" onClick={() => { void onCheckStatus() }}>
@@ -330,7 +330,7 @@ function RecordingConsoleView(): JSX.Element {
         <RecordingWorkspace
           baseUrl={status.url}
           port={status.port}
-          bltOnline={status.bltOnline}
+          engineOnline={status.engineOnline}
           statusMessage={status.message}
           onCheckStatus={refreshStatus}
         />

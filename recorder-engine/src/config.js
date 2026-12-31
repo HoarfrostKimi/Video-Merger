@@ -148,6 +148,48 @@ export function normalizeRecorderConfig(raw) {
   };
 }
 
+/** 读取录播 Cookie 密钥文件（userData/recorder/secrets.json）；不存在/损坏返回空结构 */
+export function readRecorderSecrets(secretsPath) {
+  const empty = { platformCookies: {}, roomCookies: {} };
+  if (!secretsPath) return empty;
+  try {
+    const raw = JSON.parse(fs.readFileSync(secretsPath, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty;
+    const clean = (value, allow) => {
+      const out = {};
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+      for (const [k, v] of Object.entries(value)) {
+        if (typeof v !== 'string') continue;
+        const t = v.trim();
+        if (!t || t === '***') continue;
+        if (allow && !allow(k)) continue;
+        out[k] = t;
+      }
+      return out;
+    };
+    return {
+      platformCookies: clean(raw.platformCookies, (k) => SUPPORTED_PLATFORM_KEYS.includes(k)),
+      roomCookies: clean(raw.roomCookies, (k) => k.includes('|'))
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** 把密钥文件里的平台 Cookie 合并进规范化后的 recorder 配置（只补空值；配置文件里显式明文优先） */
+export function applySecretCookies(recorderCfg, secrets) {
+  if (!recorderCfg || !secrets) return recorderCfg;
+  for (const key of SUPPORTED_PLATFORM_KEYS) {
+    const secret = secrets.platformCookies && secrets.platformCookies[key];
+    if (!secret) continue;
+    const pconf = recorderCfg[key];
+    if (!pconf || typeof pconf !== 'object') continue;
+    if (typeof pconf.cookie === 'string' && pconf.cookie.trim()) continue;
+    pconf.cookie = secret;
+  }
+  return recorderCfg;
+}
+
 /** 读取 App config.json（只读，不写回；主进程是唯一写者）。 */
 export function readAppConfig(appConfigPath) {
   try {

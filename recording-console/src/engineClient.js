@@ -1,10 +1,11 @@
 'use strict';
+// 录制引擎 HTTP 客户端：把本地 recorder-engine 的 /recorder/*、/record-history/* 接口封装成方法。
 const cfg = require('./config');
 
-class BltError extends Error {
+class EngineClientError extends Error {
   constructor(message, status, body) {
     super(message);
-    this.name = 'BltError';
+    this.name = 'EngineClientError';
     this.status = status;
     this.body = body;
   }
@@ -12,7 +13,7 @@ class BltError extends Error {
 
 async function call(pathname, { method = 'GET', query, body, timeoutMs } = {}) {
   const c = cfg.get();
-  const url = new URL(c.blt.base + pathname);
+  const url = new URL(c.engine.base + pathname);
   if (query) {
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined || v === null || v === '') continue;
@@ -20,7 +21,7 @@ async function call(pathname, { method = 'GET', query, body, timeoutMs } = {}) {
     }
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs || c.blt.timeoutMs || 20000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || c.engine.timeoutMs || 20000);
   let res;
   let text;
   try {
@@ -38,7 +39,7 @@ async function call(pathname, { method = 'GET', query, body, timeoutMs } = {}) {
     text = await res.text();
   } catch (e) {
     clearTimeout(timer);
-    throw new BltError(`连不上 biliLive-tools 桌面端（${c.blt.base}）：${e.message}`, 0, null);
+    throw new EngineClientError(`连不上录制引擎（${c.engine.base}）：${e.message}`, 0, null);
   }
   clearTimeout(timer);
   let json = null;
@@ -48,8 +49,8 @@ async function call(pathname, { method = 'GET', query, body, timeoutMs } = {}) {
     json = { raw: text };
   }
   if (!res.ok) {
-    const msg = (json && (json.message || json.error)) || `桌面端返回 ${res.status}`;
-    throw new BltError(msg, res.status, json);
+    const msg = (json && (json.message || json.error)) || `录制引擎返回 ${res.status}`;
+    throw new EngineClientError(msg, res.status, json);
   }
   if (json && Object.prototype.hasOwnProperty.call(json, 'payload')) return json.payload;
   return json;
@@ -117,7 +118,7 @@ async function ping() {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
-    const res = await fetch(cfg.get().blt.base + '/', { signal: ctrl.signal });
+    const res = await fetch(cfg.get().engine.base + '/', { signal: ctrl.signal });
     // 不消费响应体会占住连接；这里读掉（通常很小）再返回状态。
     await res.arrayBuffer().catch(() => {});
     clearTimeout(timer);
@@ -129,7 +130,7 @@ async function ping() {
 }
 
 module.exports = {
-  BltError,
+  EngineClientError,
   call,
   listRecorders,
   getRecorder,

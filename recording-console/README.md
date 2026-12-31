@@ -1,6 +1,6 @@
 # 录播控制台（内置模块）
 
-这是视频合并 App 内置的录播监控服务，同时保留独立运行能力。它给 **biliLive-tools** 提供直播状态、录像回放、快捷添加直播间和合并入口；桌面端的界面已是 App 内的原生 React「录播」工作区（`src/renderer/src/components/RecordingConsoleView.tsx` 与 `components/recording/*`，监控室为独立窗口），本模块只提供 `/api` 与 `/media`（只监听回环随机端口），`public/` 前端与 `?embed=1` 内嵌布局已移除。
+这是视频合并 App 内置的录播监控服务，同时保留独立运行能力。它给 **录制引擎（recorder-engine）** 提供直播状态、录像回放、快捷添加直播间和合并入口；桌面端的界面已是 App 内的原生 React「录播」工作区（`src/renderer/src/components/RecordingConsoleView.tsx` 与 `components/recording/*`，监控室为独立窗口），本模块只提供 `/api` 与 `/media`（只监听回环随机端口），`public/` 前端与 `?embed=1` 内嵌布局已移除。
 
 - 桌面托管模式：主进程生成 `userData/recording-console/config.json`，录制目录/输出目录跟随合并 App，缓存写 `userData/recording-console/cache`
 - 独立运行：`http://<电脑IP>:8080`（下方说明仍适用于独立/手机访问）
@@ -21,7 +21,7 @@
   - 房间号一行一个可批量添加，不用贴链接；平台选择会记住，下次打开还是上次选的
   - 可选：自动监控（开播自动录）、备注
   - 也支持直接贴直播间地址或分享文案（填了链接就按链接识别）
-  - 识别走的是 biliLive-tools 桌面端自带的解析接口，所以抖音/虎牙/B站/斗鱼/小红书等它认识的都能用
+  - 识别走的是录制引擎自带的解析接口，所以抖音/虎牙/B站/斗鱼/小红书等它认识的都能用
 
 ### 2. 视频页（回放）
 - 一场直播只占一张卡：断流重连会另起文件（名字里的时间戳变了，看着像一堆「一分钟」的小片段），扫描时先按 `live_id` 把同一场收拢，没有历史时退回「同主播 + 时间挨着 + 标题一致」近似归并
@@ -67,7 +67,7 @@
 
 手机访问：设置页里任一地址，例如 `http://192.168.153.1:8080`。
 
-> 前置条件：Node.js 20+；录制引擎由视频合并 App 的 `recorder-engine` 提供（`blt.base` 指向该本地引擎）；本目录单独运行时需自行先启动引擎。
+> 前置条件：Node.js 20+；录制引擎由视频合并 App 的 `recorder-engine` 提供（`engine.base` 指向该本地引擎）；本目录单独运行时需自行先启动引擎。
 
 运行测试：`npm test`（部分用例需要本机 ffmpeg，没有时会自动跳过）；语法检查：`npm run check`。
 
@@ -79,9 +79,9 @@
 | --- | --- | --- |
 | `port` / `host` | 主服务端口与监听地址 | `8080` / `0.0.0.0` |
 | `auth.token` | 访问口令，留空免登录 | `""` |
-| `blt.base` | 内置录制引擎接口 | `http://127.0.0.1:18010` |
-| `blt.token` | 引擎访问 token（由主进程写入运行时配置，不再读取旧 biliLive-tools 桌面端配置） | `""` |
-| `blt.timeoutMs` | 请求引擎接口超时（毫秒） | `20000` |
+| `engine.base` | 内置录制引擎接口 | `http://127.0.0.1:18010` |
+| `engine.token` | 引擎访问 token（由主进程写入运行时配置） | `""` |
+| `engine.timeoutMs` | 请求引擎接口超时（毫秒） | `20000` |
 | `recordRoots` | 录制文件根目录 | `D:\抖音`、`D:\Bilibili` |
 | `mergedDir` | 合并成品目录 | `D:\抖音\合并完成视频` |
 | `sessionGapMs` | 同一场直播相邻两段的最大间隔（毫秒）。拿不到 `live_id` 时，间隔小于它就并成一场；拿得到就按 `live_id` 归并 | `1800000`（30 分钟） |
@@ -131,7 +131,7 @@ lan-dashboard/
 ├─ server.js            主服务（/api + /media + /go/merger；无前端页面）
 ├─ src/
 │  ├─ config.js         配置与合并 App 配置读取（ffmpeg/ffprobe 路径只认运行时配置）
-│  ├─ blt.js            biliLive-tools 18010 客户端
+│  ├─ engineClient.js   录制引擎 HTTP 客户端（recorder-engine）
 │  ├─ library.js        录制目录扫描、按场次聚合、对齐录制历史
 │  ├─ media.js          ffprobe 探测、转封装、HLS 推流、封面、Range 传输
 │  ├─ mergerProxy.js    写请求同源校验（sameOriginWriteAllowed）
@@ -152,7 +152,7 @@ lan-dashboard/
 
 ## 六、已知限制
 
-- 直播实时流依赖 biliLive-tools 给的 FLV 拉流地址；地址过期或主播下播会停流，重新点「看直播」即可。
+- 直播实时流依赖录制引擎给的 FLV 拉流地址；地址过期或主播下播会停流，重新点「看直播」即可。
 - 跟录模式是「读正在增长的文件」，主播刚开播头几秒可能还没数据。
 - 转封装是无损拼接，如果某一段编码参数不一致，个别播放器可能音画不同步；重新点一次播放会重建缓存。
 - 手机和电脑必须在同一局域网；校园网等隔离网络下可能互相访问不到。

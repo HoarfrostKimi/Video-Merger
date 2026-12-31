@@ -39,6 +39,7 @@ const appConfigPath = path.resolve(
   args['app-config'] || process.env.VM_APP_CONFIG_PATH || path.join(path.dirname(dataDir), 'config.json')
 );
 const ffmpegPath = args.ffmpeg || process.env.VM_FFMPEG_PATH || 'ffmpeg';
+const secretsPath = args.secrets || process.env.VM_RECORDER_SECRETS || path.join(dataDir, 'secrets.json');
 const ffprobePath = args.ffprobe || process.env.VM_FFPROBE_PATH || undefined;
 const bililivePath = args.bililive || process.env.VM_BILILIVE_PATH || undefined;
 const mesioPath = args.mesio || process.env.VM_MESIO_PATH || undefined;
@@ -168,7 +169,7 @@ const daemonFile = path.join(dataDir, 'daemon.json');
 
 async function main() {
   log('info', `启动录制引擎 v${VERSION}（dataDir=${dataDir}, appConfig=${appConfigPath}）`);
-  const engine = await createEngine({ appConfigPath, dataDir, ffmpegPath, ffprobePath, bililivePath, mesioPath, log });
+  const engine = await createEngine({ appConfigPath, dataDir, secretsPath, ffmpegPath, ffprobePath, bililivePath, mesioPath, log });
   let triggerShutdown = null;
   const server = createEngineServer(engine, { token, log, onShutdown: () => triggerShutdown?.('http-shutdown') });
   await new Promise((resolve, reject) => {

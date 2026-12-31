@@ -7,7 +7,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const cfg = require('./src/config');
 const { probeResolution } = require('./src/probe');
-const blt = require('./src/blt');
+const engineClient = require('./src/engineClient');
 const library = require('./src/library');
 const media = require('./src/media');
 const roomMeta = require('./src/roomMeta');
@@ -355,7 +355,7 @@ async function getRooms(force = false) {
   if (roomsInflight) return roomsInflight;
   roomsInflight = (async () => {
     try {
-      const { list } = await blt.listRecorders();
+      const { list } = await engineClient.listRecorders();
       const normalized = await Promise.all(list.map(normalizeRoom));
       const aliveIds = new Set(normalized.map((x) => x.id));
       for (const id of rateHistory.keys()) {
@@ -397,7 +397,7 @@ async function hydratePausedRoomMeta(rooms) {
       if (!makeUrl) continue;
       metaResolveAt.set(key, Date.now());
       try {
-        const info = await blt.resolveChannel(makeUrl(r.channelId));
+        const info = await engineClient.resolveChannel(makeUrl(r.channelId));
         if (!info) continue;
         const owner = info.owner || '';
         const avatar = info.avatar || '';
@@ -534,8 +534,8 @@ async function handleApi(req, res, url) {
 
   // 健康检查（局域网总控台用）
   if (p === '/api/check-interval' || p === '/api/health') {
-    const ping = await blt.ping();
-    return sendJson(res, 200, { ok: true, blt: ping, time: Date.now() });
+    const ping = await engineClient.ping();
+    return sendJson(res, 200, { ok: true, engine: ping, time: Date.now() });
   }
 
   // 跳到视频合并 App 的手机面板（用它自带的 #token= 免登录，不改动 App）
@@ -563,7 +563,7 @@ async function handleApi(req, res, url) {
     const lib = library.stats();
     return sendJson(res, 200, {
       time: Date.now(),
-      bltError: rooms.error,
+      engineError: rooms.error,
       rooms: {
         total: rooms.list.length,
         living: rooms.list.filter((r) => r.living).length,
@@ -589,7 +589,7 @@ async function handleApi(req, res, url) {
       const u = String(raw).trim();
       if (!u) continue;
       try {
-        const info = await blt.resolveChannel(u);
+        const info = await engineClient.resolveChannel(u);
         if (!info) {
           results.push({ input: u, ok: false, error: '识别不出这个直播间地址' });
           continue;
@@ -615,7 +615,7 @@ async function handleApi(req, res, url) {
       const u = String(raw).trim();
       if (!u) continue;
       try {
-        const info = await blt.resolveChannel(u);
+        const info = await engineClient.resolveChannel(u);
         if (!info) {
           results.push({ input: u, ok: false, error: '识别不出这个直播间地址' });
           continue;
@@ -637,7 +637,7 @@ async function handleApi(req, res, url) {
         };
         if (body.quality) args.quality = body.quality;
         if (info.uid) args.uid = info.uid;
-        const created = await blt.addRecorder(args);
+        const created = await engineClient.addRecorder(args);
         addedThisBatch.set(dupKey, info.owner || String(info.channelId));
         results.push({ input: u, ok: true, owner: info.owner, id: created && created.id, avatar: info.avatar });
       } catch (e) {
@@ -648,13 +648,13 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { results });
   }
 
-  // 直连原始直播链接：把 biliLive-tools 返回的直播地址原样给播放器（FLV 由 mpegts.js 直接播放，不经 ffmpeg 转封装，延迟最低）
+  // 直连原始直播链接：把录制引擎返回的直播地址原样给播放器（FLV 由 mpegts.js 直接播放，不经 ffmpeg 转封装，延迟最低）
   const roomStream = p.match(/^\/api\/rooms\/([^/]+)\/stream$/);
   if (roomStream && method === 'POST') {
     const id = decodeURIComponent(roomStream[1]);
     if (!/^[A-Za-z0-9_-]+$/.test(id)) return sendJson(res, 400, { error: '房间 id 不合法' });
     try {
-      const streamUrl = await blt.getStreamUrl(id);
+      const streamUrl = await engineClient.getStreamUrl(id);
       if (!streamUrl) return sendJson(res, 400, { error: '拿不到直播流地址（可能没在直播）' });
       return sendJson(res, 200, { url: streamUrl, protocol: liveStreamProtocol(streamUrl) });
     } catch (e) {
@@ -671,7 +671,7 @@ async function handleApi(req, res, url) {
     try {
       if (action === 'live') {
         // 兜底线路：直连原始直播地址播不出来时，才由 ffmpeg 把直播流转封装成 HLS（延迟比直连高）
-        const streamUrl = await blt.getStreamUrl(id);
+        const streamUrl = await engineClient.getStreamUrl(id);
         if (!streamUrl) return sendJson(res, 400, { error: '拿不到直播流地址（可能没在直播）' });
         const key = media.hlsKeyFor('live', id);
         // 不再先跑 ffprobe 判编码（那一步会把点播拖到 0.7~15 秒），直接 -c copy 起流。
@@ -708,9 +708,9 @@ async function handleApi(req, res, url) {
         }
         return sendJson(res, 200, { url: `/media/hls/${key}/index.m3u8`, key, transcoded: false });
       }
-      if (action === 'start') await blt.startRecord(id);
-      else if (action === 'stop') await blt.stopRecord(id);
-      else if (action === 'cut') await blt.cutRecord(id);
+      if (action === 'start') await engineClient.startRecord(id);
+      else if (action === 'stop') await engineClient.stopRecord(id);
+      else if (action === 'cut') await engineClient.cutRecord(id);
       await getRooms(true);
       return sendJson(res, 200, { ok: true });
     } catch (e) {
@@ -732,7 +732,7 @@ async function handleApi(req, res, url) {
         const cur = roomsCache.list.find((r) => r.id === id);
         if (cur) roomMeta.remember(cur.providerId, cur.channelId, { owner: cur.owner, avatar: cur.avatar });
       }
-      await blt.updateRecorder(id, patch);
+      await engineClient.updateRecorder(id, patch);
       await getRooms(true);
       return sendJson(res, 200, { ok: true });
     } catch (e) {
@@ -742,7 +742,7 @@ async function handleApi(req, res, url) {
   if (roomId && method === 'DELETE') {
     const id = decodeURIComponent(roomId[1]);
     try {
-      await blt.removeRecorder(id, url.searchParams.get('removeHistory') === '1');
+      await engineClient.removeRecorder(id, url.searchParams.get('removeHistory') === '1');
       await getRooms(true);
       return sendJson(res, 200, { ok: true });
     } catch (e) {
@@ -1010,7 +1010,7 @@ server.listen(c.port, c.host, () => {
   const livePort = addr && typeof addr === 'object' ? addr.port : c.port;
   cfg.get().port = livePort;
   console.log(`[recording-console] 已启动  http://127.0.0.1:${livePort}`);
-  console.log(`[recording-console] biliLive-tools: ${c.blt.base}`);
+  console.log(`[recording-console] 录制引擎: ${c.engine.base}`);
   // 主进程靠这一行拿到动态端口。
   console.log(`__RECORDING_CONSOLE_READY__ ${JSON.stringify({ port: livePort, host: c.host })}`);
   startLoop();

@@ -9,6 +9,12 @@ import type { MergedSession } from './mergedFiles'
 import { hashPassword, isPasswordHash, PASSWORD_MASK } from './authUtils'
 import { migrateConfigData, CURRENT_CONFIG_VERSION } from '../shared/configMigrations'
 import { maskRecorderSecrets, type RecorderConfig } from '../shared/recorderConfig'
+import {
+  applySecretsToRecorderConfig,
+  loadRecorderSecrets,
+  stripRecorderCookiesForDisk,
+  syncRecorderCookiesToSecrets
+} from './recorderSecrets'
 
 export interface AppConfig {
   inputFolder?: string
@@ -90,7 +96,17 @@ export function loadConfig(): AppConfig {
       throw new Error('配置文件根节点不是普通对象')
     }
     const { config: migrated, changed } = migrateConfigData(data as Record<string, unknown>)
-    configCache = migrated as AppConfig
+    const loaded = migrated as AppConfig
+    // config.json 不保存明文 Cookie：加载时从 userData/recorder/secrets.json 合并回内存（权限/回显逻辑不变）
+    if (loaded.recorder) {
+      try {
+        const secretsPath = join(dirname(path), 'recorder', 'secrets.json')
+        applySecretsToRecorderConfig(loaded.recorder as unknown as Record<string, unknown>, loadRecorderSecrets(secretsPath))
+      } catch (e) {
+        console.error('[loadConfig] 读取录播密钥失败（继续使用配置文件中的 Cookie）：', e)
+      }
+    }
+    configCache = loaded
     configLoadError = null
     configCorruptBackupDone = false
     // 迁移后原子落盘回写（saveConfig 内部同步 lastConfigMtime 防止 watcher 自触发循环）
@@ -137,13 +153,23 @@ export function saveConfig(config: AppConfig): boolean {
     const merged: AppConfig = { ...current, ...patch }
     if (merged.configVersion === undefined) merged.configVersion = CURRENT_CONFIG_VERSION
     const path = getConfigPath()
+    // 录播 Cookie 同步到独立 secrets.json：config.json 落盘时 Cookie 一律写空，内存中的 merged 保留真实值
+    if (merged.recorder) {
+      try {
+        const secretsPath = join(dirname(path), 'recorder', 'secrets.json')
+        syncRecorderCookiesToSecrets(merged.recorder as unknown as Record<string, unknown>, secretsPath)
+      } catch (e) {
+        console.error('[saveConfig] 同步录播 Cookie 到 secrets.json 失败：', e)
+      }
+    }
     const safeMerged: Record<string, unknown> = { ...merged }
     if (safeMerged.controlPassword) safeMerged.controlPassword = '***'
     if (safeMerged.recorder) safeMerged.recorder = maskRecorderSecrets(safeMerged.recorder as RecorderConfig)
     console.log('[saveConfig] 写入:', JSON.stringify(safeMerged))
-    // 原子写入：先写临时文件再重命名
+    // 原子写入：先写临时文件再重命名（落盘副本剥离明文 Cookie）
+    const diskConfig = stripRecorderCookiesForDisk(merged)
     const tmpPath = path + '.tmp'
-    writeFileSync(tmpPath, JSON.stringify(merged, null, 2), 'utf-8')
+    writeFileSync(tmpPath, JSON.stringify(diskConfig, null, 2), 'utf-8')
     renameSync(tmpPath, path)
     configCache = merged
     try { lastConfigMtime = statSync(path).mtimeMs } catch { /* ignore */ }

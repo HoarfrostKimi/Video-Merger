@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const cfg = require('./config');
-const blt = require('./blt');
+const engineClient = require('./engineClient');
 const { shortId, normPath, stripPart, Lru } = require('./util');
 
 const VIDEO_EXT = new Set(['.flv', '.mp4', '.ts', '.mkv', '.mov', '.m4v']);
@@ -397,7 +397,7 @@ function idleScanIntervalMs() {
 }
 
 // ---------------- 把同一场直播的碎片合成一场 ----------------
-// 断流重连时 biliLive-tools 会另起一个文件（名字里的时间戳变了），
+// 断流重连时录制引擎会另起一个文件（名字里的时间戳变了），
 // 于是一场直播会散成几十个「一分钟」的小片段。这里按「同一主播 + 时间挨着 + 标题一致」
 // 把它们重新收成一场，避免视频列表一长溜。
 const DEFAULT_SESSION_GAP_MS = 30 * 60 * 1000;
@@ -707,7 +707,7 @@ function applyHistoryRecord(targetMap, rec) {
 async function fetchRoomHistoryFull(r, targetMap) {
   let meta = null;
   for (let page = 1; page <= 3; page++) {
-    const res = await blt.recordHistory(r.channelId, r.providerId, { page, pageSize: 200 });
+    const res = await engineClient.recordHistory(r.channelId, r.providerId, { page, pageSize: 200 });
     const list = (res && res.list) || [];
     const pagination = res && res.pagination;
     if (res && typeof res.revision === 'number' && res.epoch) meta = { revision: res.revision, epoch: res.epoch };
@@ -720,7 +720,7 @@ async function fetchRoomHistoryFull(r, targetMap) {
 
 // 增量拉一个房间：只取 rev > sinceRev 的新增/更新记录；引擎不支持时返回 null 触发全量
 async function fetchRoomHistorySince(r, targetMap, sinceRev) {
-  const res = await blt.recordHistory(r.channelId, r.providerId, { page: 1, pageSize: 1000, sinceRev });
+  const res = await engineClient.recordHistory(r.channelId, r.providerId, { page: 1, pageSize: 1000, sinceRev });
   if (!res || typeof res.revision !== 'number' || !res.epoch) return null;
   for (const rec of res.list || []) applyHistoryRecord(targetMap, rec);
   return { revision: res.revision, epoch: res.epoch };

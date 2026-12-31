@@ -15,11 +15,12 @@ const DEFAULTS = {
   host: '0.0.0.0',
   // 访问口令：留空 = 局域网内免登录；填了则手机端需要输入一次
   auth: { token: '' },
-  blt: {
+  // 内置录制引擎（recorder-engine）的 HTTP 接口与访问 token（token 由主进程写入运行时配置）
+  engine: {
     base: 'http://127.0.0.1:18010',
     timeoutMs: 20000
   },
-  // 录制文件根目录（biliLive-tools 的 {platform}/{owner}/... 结构）
+  // 录制文件根目录（{platform}/{owner}/... 结构）
   recordRoots: ['D:\\抖音', 'D:\\Bilibili'],
   // 合并成品目录（视频合并 App 的输出目录）
   mergedDir: 'D:\\抖音\\合并完成视频',
@@ -111,10 +112,10 @@ function reload() {
   return get();
 }
 
-// 内置录制引擎的访问 token 由主进程写在运行时配置 blt.token 里；不再回退任何外部桌面端配置
+// 内置录制引擎的访问 token 由主进程写在运行时配置 engine.token 里
 function passKey() {
   const rt = get();
-  const tok = rt && rt.blt && typeof rt.blt.token === 'string' ? rt.blt.token : '';
+  const tok = rt && rt.engine && typeof rt.engine.token === 'string' ? rt.engine.token : '';
   return tok;
 }
 

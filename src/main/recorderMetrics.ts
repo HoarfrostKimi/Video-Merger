@@ -1,0 +1,243 @@
+// recorderMetrics.ts - 读取内置录制引擎的 /metrics 并格式化为故障报告小节（纯 Node，不依赖 Electron）
+// 引擎常驻进程在 <userData>/recorder/daemon.json 写 { port, token, ... }；
+// GET http://127.0.0.1:<port>/metrics 需要 Authorization: <token> 头。
+// 本模块只读白名单标量字段（对照 recorder-engine/src/engine.js getMetrics()），
+// 任何异常（文件缺失 / 非法 JSON / 网络 / 超时 / 非 200）都静默返回 null，绝不向调用方抛出。
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** 录制引擎 /metrics 白名单快照（字段名以 engine.js getMetrics() 为准，仅保留标量） */
+export interface RecorderMetricsSnapshot {
+  ok?: boolean
+  engine?: string
+  version?: string
+  pid?: number
+  uptimeMs?: number
+  rssMB?: number
+  heapUsedMB?: number
+  eventLoopDelayP99Ms?: number
+  rooms?: number
+  recording?: number
+  backoffRooms?: number
+  historyRevision?: number
+  historyEpoch?: number
+  [key: string]: unknown
+}
+
+export interface FetchRecorderMetricsOptions {
+  /** 请求超时（毫秒），默认 1200ms，避免拖慢「复制报告给 AI」 */
+  timeoutMs?: number
+}
+
+const DEFAULT_TIMEOUT_MS = 1200
+const MAX_STRING_CHARS = 80
+const METRICS_PATH = '/metrics'
+
+// 白名单：字段名对照 recorder-engine/src/engine.js getMetrics()
+const BOOLEAN_FIELDS = ['ok'] as const
+const NUMERIC_FIELDS = [
+  'pid',
+  'uptimeMs',
+  'rssMB',
+  'heapUsedMB',
+  'eventLoopDelayP99Ms',
+  'rooms',
+  'recording',
+  'backoffRooms',
+  'historyRevision',
+  'historyEpoch',
+] as const
+const STRING_FIELDS = ['engine', 'version'] as const
+
+interface RecorderDaemonEndpoint {
+  port: number
+  token: string
+}
+
+/** 去掉控制字符（连续空白折叠为单个空格）并限长；仅用于 engine / version 这类引擎自报的标识文本 */
+function sanitizeScalarString(value: string): string {
+  let out = ''
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0
+    const isControl = code < 0x20 || code === 0x7f
+    if (isControl) {
+      if (!out.endsWith(' ')) out += ' '
+    } else {
+      out += ch
+    }
+    if (out.length >= MAX_STRING_CHARS) break
+  }
+  return out.trim()
+}
+
+function toText(value: unknown): string {
+  return typeof value === 'string' ? sanitizeScalarString(value) : ''
+}
+
+function toNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** 只保留白名单标量字段，忽略其余内容（避免把 /metrics 的意外字段透传进报告）；一个都识别不到时返回 null */
+export function pickRecorderMetrics(raw: unknown): RecorderMetricsSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const src = raw as Record<string, unknown>
+  const out: RecorderMetricsSnapshot = {}
+  let picked = 0
+  for (const key of BOOLEAN_FIELDS) {
+    const v = src[key]
+    if (typeof v === 'boolean') {
+      out[key] = v
+      picked++
+    }
+  }
+  for (const key of NUMERIC_FIELDS) {
+    const v = src[key]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      out[key] = v
+      picked++
+    }
+  }
+  for (const key of STRING_FIELDS) {
+    const v = src[key]
+    if (typeof v === 'string' && v.trim()) {
+      out[key] = sanitizeScalarString(v)
+      picked++
+    }
+  }
+  return picked > 0 ? out : null
+}
+
+/** 读取 daemon.json 取 port / token；文件缺失、损坏、端口或 token 无效时返回 null */
+function readDaemonEndpoint(userDataDir: string): RecorderDaemonEndpoint | null {
+  try {
+    const file = join(userDataDir, 'recorder', 'daemon.json')
+    if (!existsSync(file)) return null
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const port = Number(raw.port)
+    if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null
+    const token = typeof raw.token === 'string' ? raw.token.trim() : ''
+    if (!token) return null
+    return { port, token }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 请求录制引擎 /metrics 并返回白名单快照。
+ * 引擎未运行 / 未授权 / 超时 / 返回异常一律返回 null，不抛异常。
+ */
+export async function fetchRecorderMetrics(
+  userDataDir: string,
+  opts: FetchRecorderMetricsOptions = {}
+): Promise<RecorderMetricsSnapshot | null> {
+  const endpoint = readDaemonEndpoint(userDataDir)
+  if (!endpoint) return null
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_TIMEOUT_MS
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  if (typeof timer.unref === 'function') timer.unref()
+  try {
+    const res = await fetch(`http://127.0.0.1:${endpoint.port}${METRICS_PATH}`, {
+      method: 'GET',
+      headers: { Authorization: endpoint.token, Accept: 'application/json' },
+      signal: ctrl.signal,
+    })
+    if (res.status !== 200) return null
+    const data: unknown = await res.json()
+    return pickRecorderMetrics(data)
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const RECORDER_METRICS_HEADING = '## 录制引擎指标'
+
+const RECORDER_METRICS_EMPTY_LINE = '- 录制引擎：未运行或暂时无法连接（生成报告时未能获取 /metrics 指标）'
+
+function formatMegabytes(value: number): string {
+  return `${value.toFixed(1)} MB`
+}
+
+function formatUptime(uptimeMs: number): string {
+  const safe = Math.max(0, uptimeMs)
+  const totalSec = Math.floor(safe / 1000)
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  const parts: string[] = []
+  if (h > 0) parts.push(`${h} 小时`)
+  if (h > 0 || m > 0) parts.push(`${m} 分`)
+  parts.push(`${s} 秒`)
+  const minutes = safe / 60000
+  const mins = minutes >= 100 ? minutes.toFixed(0) : minutes.toFixed(1)
+  return `${parts.join(' ')}（共 ${mins} 分钟）`
+}
+
+/**
+ * 把引擎指标格式化成 Markdown 行（含 `## 录制引擎指标` 标题，行尾带空行，便于直接拼进报告）。
+ * - metrics === undefined：调用方未提供指标（如写盘路径），返回空数组，报告保持原有段落不变；
+ * - metrics === null 或没有任何可识别字段：输出明确的状态行，便于排查「引擎没起」；
+ * - 只读取白名单字段，未知字段一律忽略。
+ */
+export function formatRecorderMetricsSection(metrics: Record<string, unknown> | null | undefined): string[] {
+  if (metrics === undefined) return []
+  const body: string[] = []
+  const snap = metrics && typeof metrics === 'object' && !Array.isArray(metrics) ? metrics : null
+  if (snap) {
+    if (snap.ok === false) body.push('- 状态：引擎自报异常（ok=false）')
+
+    const engine = toText(snap.engine)
+    const version = toText(snap.version)
+    const pid = toNumber(snap.pid)
+    if (engine || version || pid !== null) {
+      const idParts: string[] = []
+      if (engine) idParts.push(engine)
+      if (version) idParts.push(`v${version.replace(/^v/i, '')}`)
+      if (pid !== null) idParts.push(`pid ${Math.round(pid)}`)
+      body.push(`- 引擎：${idParts.join(' · ')}`)
+    }
+
+    const uptimeMs = toNumber(snap.uptimeMs)
+    if (uptimeMs !== null) body.push(`- 运行时长：${formatUptime(uptimeMs)}`)
+
+    const memParts: string[] = []
+    const rssMB = toNumber(snap.rssMB)
+    const heapUsedMB = toNumber(snap.heapUsedMB)
+    if (rssMB !== null) memParts.push(`RSS ${formatMegabytes(rssMB)}`)
+    if (heapUsedMB !== null) memParts.push(`Heap 已用 ${formatMegabytes(heapUsedMB)}`)
+    if (memParts.length > 0) body.push(`- 内存：${memParts.join(' / ')}`)
+
+    const p99 = toNumber(snap.eventLoopDelayP99Ms)
+    if (p99 !== null) body.push(`- 事件循环延迟 p99：${p99.toFixed(1)} ms`)
+
+    const rooms = toNumber(snap.rooms)
+    const recording = toNumber(snap.recording)
+    const backoffRooms = toNumber(snap.backoffRooms)
+    if (rooms !== null || recording !== null || backoffRooms !== null) {
+      const parts: string[] = []
+      if (rooms !== null) parts.push(`共 ${Math.round(rooms)} 个`)
+      if (recording !== null) parts.push(`录制中 ${Math.round(recording)} 个`)
+      if (backoffRooms !== null) parts.push(`退避中 ${Math.round(backoffRooms)} 个`)
+      body.push(`- 房间：${parts.join(' · ')}`)
+    }
+
+    const revision = toNumber(snap.historyRevision)
+    const epoch = toNumber(snap.historyEpoch)
+    if (revision !== null || epoch !== null) {
+      const parts: string[] = []
+      if (revision !== null) parts.push(`revision ${Math.round(revision)}`)
+      if (epoch !== null) parts.push(`epoch ${Math.round(epoch)}`)
+      body.push(`- 历史版本：${parts.join(' / ')}`)
+    }
+  }
+  if (body.length === 0) body.push(RECORDER_METRICS_EMPTY_LINE)
+  return [RECORDER_METRICS_HEADING, '', ...body, '']
+}

@@ -299,7 +299,7 @@ describe('录制引擎崩溃自动恢复', () => {
         const cur = JSON.parse(readFileSync(daemonPath, 'utf-8')) as { pid: number; port: number }
         if (cur.pid !== first.pid) {
           const status = await getRecordingConsoleStatus()
-          if (status.state === 'ready' && status.bltOnline) { second = cur; break }
+          if (status.state === 'ready' && status.engineOnline) { second = cur; break }
         }
       } catch { /* ignore */ }
       await new Promise((r) => setTimeout(r, 200))

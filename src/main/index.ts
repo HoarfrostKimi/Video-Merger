@@ -49,6 +49,7 @@ import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher, getConfigPath } from './config'
 import { migrateLegacyRecorderOnStartup } from './recorderMigration'
+import { getRecorderSecretsPath, migrateLegacySecretsOnStartup } from './recorderSecrets'
 import { sanitizeRecorderConfig } from '../shared/recorderConfig'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
@@ -1457,6 +1458,7 @@ function getRecordingRuntimePaths(): {
   packaged: boolean
   userDataDir: string
   appConfigPath: string
+  secretsPath: string
   ffmpegPath: string
   bililivePath: string
   mesioPath: string
@@ -1471,6 +1473,7 @@ function getRecordingRuntimePaths(): {
     packaged: app.isPackaged,
     userDataDir: app.getPath('userData'),
     appConfigPath: getConfigPath(),
+    secretsPath: getRecorderSecretsPath(app.getPath('userData')),
     ffmpegPath: FFMPEG_PATH,
     bililivePath: join(binDir, 'BililiveRecorder.Cli.exe'),
     mesioPath: join(binDir, 'mesio.exe'),
@@ -1631,6 +1634,16 @@ app.whenReady().then(() => {
   startHealthWatchdog()
 
   // 启动手机控制服务器
+  // 旧版本把录播 Cookie 明文放在 config.json / rooms.json：启动时搬到 userData/recorder/secrets.json 并清除原文件
+  try {
+    const sec = migrateLegacySecretsOnStartup(app.getPath('userData'))
+    if (sec.changedConfig) invalidateConfigCache()
+    if (sec.platformCookies || sec.roomCookies) {
+      appendAppLog('info', 'recorder-engine', `已把 ${sec.platformCookies} 个平台 Cookie 与 ${sec.roomCookies} 个房间 Cookie 移入独立密钥文件 secrets.json`)
+    }
+  } catch (e) {
+    console.warn('[App] 录播 Cookie 迁移失败:', e)
+  }
   const config = loadConfig()
   // 首次启动把旧 biliLive-tools 的录播设置/房间列表一次性导入本 App 配置（仅自用迁移，原文件保留备份）
   try {

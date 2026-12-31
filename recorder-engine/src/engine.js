@@ -24,7 +24,7 @@ import { provider as providerForDouYin } from '../vendor/biliLive-tools/packages
 import { provider as providerForXHS } from '../vendor/biliLive-tools/packages/XHSRecorder/src/index.ts';
 import { provider as providerForTikTok } from '../vendor/biliLive-tools/packages/TikTokRecorder/src/index.ts';
 
-import { readAppConfig, resolveRecorderConfigFromApp } from './config.js';
+import { readAppConfig, resolveRecorderConfigFromApp, readRecorderSecrets, applySecretCookies } from './config.js';
 import { resolveRoomConfig, pickRoomFields, isSupportedProvider } from './resolve.js';
 import { createRoomsStore, createStateWriter, ensureDir } from './store.js';
 import { createHistoryStore } from './history.js';
@@ -179,10 +179,12 @@ function normalizeRoom(raw) {
  * @param {string} [opts.ffprobePath] 可选 ffprobe
  * @param {string} [opts.bililivePath] BililiveRecorder.Cli.exe（recorderType=bililive 时使用）
  * @param {string} [opts.mesioPath] mesio.exe（recorderType=mesio 时使用）
+ * @param {string} [opts.secretsPath] 录播 Cookie 密钥文件（默认 dataDir/secrets.json）
  * @param {(level:string,msg:string)=>void} [opts.log]
  */
 export async function createEngine(opts) {
   const { appConfigPath, dataDir, ffmpegPath, ffprobePath, bililivePath, mesioPath, log = () => {} } = opts;
+  const secretsPath = opts.secretsPath || path.join(dataDir, 'secrets.json');
   const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
   ensureDir(dataDir);
   patchFfmpegDownloaderStop();
@@ -223,8 +225,30 @@ export async function createEngine(opts) {
     }
   }
 
+  // 录播 Cookie 密钥：平台级来自 secrets.json（叠加 config.json 中残留明文），房间级来自 secrets 或旧 rooms.json（内存保留并从磁盘剥离）
+  let secrets = readRecorderSecrets(secretsPath);
+  const legacyRoomCookies = new Map();
+  for (const room of roomsStore.list()) {
+    if (typeof room.cookie === 'string' && room.cookie.trim()) {
+      const key = `${String(room.providerId)}|${String(room.channelId).trim()}`;
+      if (!legacyRoomCookies.has(key)) legacyRoomCookies.set(key, room.cookie.trim());
+      roomsStore.update(room.id, { cookie: undefined });
+    } else if (Object.prototype.hasOwnProperty.call(room, 'cookie')) {
+      roomsStore.update(room.id, { cookie: undefined });
+    }
+  }
+  const roomCookieOf = (room) => {
+    if (!room) return '';
+    const key = `${String(room.providerId)}|${String(room.channelId).trim()}`;
+    return (secrets.roomCookies && secrets.roomCookies[key]) || legacyRoomCookies.get(key) || '';
+  };
+  const withRoomCookie = (room) => {
+    const cookie = roomCookieOf(room);
+    return cookie ? { ...room, cookie } : room;
+  };
+
   let appConfig = readAppConfig(appConfigPath);
-  let cfg = resolveRecorderConfigFromApp(appConfig);
+  let cfg = applySecretCookies(resolveRecorderConfigFromApp(appConfig), secrets);
   const stateMsg = new Map();
 
   const buildManagerOptions = (recorderCfg) => {
@@ -545,7 +569,7 @@ export async function createEngine(opts) {
 
   // 启动时按 rooms.json 建立录制器（不触发录制；自动监控由检查循环负责）
   for (const room of roomsStore.list()) {
-    const resolved = resolveRoomConfig(cfg, room);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(room));
     if (!resolved) continue;
     try {
       const recorder = manager.addRecorder(resolved);
@@ -566,6 +590,8 @@ export async function createEngine(opts) {
 
   async function addRecorder(args) {
     const picked = pickRoomFields(args);
+    // 房间级 Cookie 只从密钥文件读取，API 传入的明文 Cookie 不落 rooms.json
+    delete picked.cookie;
     const providerId = String(picked.providerId || '');
     const channelId = String(picked.channelId || '').trim();
     if (!isSupportedProvider(providerId)) throw new Error(`不支持的平台：${providerId || '空'}`);
@@ -582,7 +608,7 @@ export async function createEngine(opts) {
       extra: { ...(picked.extra || {}), createTimestamp: Date.now() }
     });
     roomsStore.add(room);
-    const resolved = resolveRoomConfig(cfg, room);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(room));
     const recorder = manager.addRecorder(resolved);
     attachRecorder(recorder);
     if (!resolved.disableAutoCheck) {
@@ -602,8 +628,9 @@ export async function createEngine(opts) {
     const existing = roomsStore.get(id);
     if (!existing) throw new Error('配置不存在');
     const patch = pickRoomFields(args, { allowIdentity: false });
+    delete patch.cookie;
     const updated = roomsStore.update(id, patch);
-    const resolved = resolveRoomConfig(cfg, updated);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(updated));
     const recorder = manager.getRecorder(id);
     if (recorder && resolved) {
       Object.assign(recorder, omitRuntime(clonePlain(resolved)));
@@ -721,8 +748,10 @@ export async function createEngine(opts) {
 
   async function reloadConfig() {
     try {
+      const nextSecrets = readRecorderSecrets(secretsPath);
       const nextApp = readAppConfig(appConfigPath);
-      const nextCfg = resolveRecorderConfigFromApp(nextApp);
+      const nextCfg = applySecretCookies(resolveRecorderConfigFromApp(nextApp), nextSecrets);
+      secrets = nextSecrets;
       appConfig = nextApp;
       cfg = nextCfg;
       manager.autoCheckInterval = cfg.checkInterval * 1000;
@@ -734,7 +763,7 @@ export async function createEngine(opts) {
       for (const recorder of manager.recorders) {
         const raw = roomsStore.get(recorder.id);
         if (!raw) continue;
-        const resolved = resolveRoomConfig(cfg, raw);
+        const resolved = resolveRoomConfig(cfg, withRoomCookie(raw));
         if (resolved) Object.assign(recorder, omitRuntime(clonePlain(resolved)));
       }
       if (cfg.autoRecord && !manager.isCheckLoopRunning) manager.startCheckLoop();
@@ -749,17 +778,31 @@ export async function createEngine(opts) {
   let configWatcher = null;
   let reloadTimer = null;
   function watchAppConfig() {
-    if (!appConfigPath) return;
+    if (!appConfigPath && !secretsPath) return;
+    const watched = [];
+    const onChange = () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
+        void reloadConfig();
+      }, 300);
+      if (typeof reloadTimer.unref === 'function') reloadTimer.unref();
+    };
     try {
-      fs.watchFile(appConfigPath, { interval: 1500 }, () => {
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          reloadTimer = null;
-          void reloadConfig();
-        }, 300);
-        if (typeof reloadTimer.unref === 'function') reloadTimer.unref();
-      });
-      configWatcher = () => fs.unwatchFile(appConfigPath);
+      if (appConfigPath) {
+        fs.watchFile(appConfigPath, { interval: 1500 }, onChange);
+        watched.push(appConfigPath);
+      }
+      // 密钥文件单独变动（手工编辑/迁移）也要触发重载
+      if (secretsPath) {
+        fs.watchFile(secretsPath, { interval: 1500 }, onChange);
+        watched.push(secretsPath);
+      }
+      configWatcher = () => {
+        for (const p of watched) {
+          try { fs.unwatchFile(p); } catch { /* ignore */ }
+        }
+      };
     } catch (e) {
       log('warn', `监听 App 配置失败：${e?.message || e}`);
     }

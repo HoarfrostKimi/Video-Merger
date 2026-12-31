@@ -33,6 +33,8 @@ function makeFakeProvider(streamUrl) {
       remarks: opts.remarks || '',
       disableAutoCheck: !!opts.disableAutoCheck,
       extra: opts.extra || {},
+      cookie: opts.cookie,
+      auth: opts.auth,
       quality: opts.quality,
       qualityRetry: opts.qualityRetry ?? 0,
       segment: opts.segment ?? 90,
@@ -342,6 +344,57 @@ test('录制护栏：并发上限与磁盘余量不足时拒绝开始录制', as
     }, null, 2));
     await engine.reloadConfig();
     await assert.rejects(() => engine.startRecord(b.id), /磁盘剩余空间不足/);
+  } finally {
+    await engine.shutdown();
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('Cookie 密钥文件：平台/房间 Cookie 由 secrets.json 提供，不落 rooms.json，热加载生效', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-engine-secrets-'));
+  const dataDir = path.join(tmp, 'data');
+  const recordsDir = path.join(tmp, 'records');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const appConfigPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(appConfigPath, JSON.stringify({
+    inputFolders: [recordsDir],
+    recorder: { autoRecord: false, recorderType: 'ffmpeg', maxConcurrentRecordings: 0, minFreeDiskGb: 0 }
+  }, null, 2));
+  const secretsPath = path.join(dataDir, 'secrets.json');
+  fs.writeFileSync(secretsPath, JSON.stringify({
+    version: 1,
+    platformCookies: { douyin: 'ttwid=platform' },
+    roomCookies: { 'DouYin|room-sec': 'room=secret' }
+  }));
+  const engine = await createEngine({
+    appConfigPath, dataDir, secretsPath, ffmpegPath: ffmpeg,
+    providers: [makeFakeProvider('http://127.0.0.1:1/unused')],
+    log: () => {}
+  });
+  try {
+    const added = await engine.addRecorder({ providerId: 'DouYin', channelId: 'room-sec', remarks: '有房间密钥', disableAutoCheck: true });
+    assert.equal(engine.manager.getRecorder(added.id).auth, 'room=secret');
+    assert.equal(engine.manager.getRecorder(added.id).cookie, 'room=secret');
+    let roomsRaw = fs.readFileSync(path.join(dataDir, 'rooms.json'), 'utf8');
+    assert.ok(!roomsRaw.includes('room=secret'), 'rooms.json 不应含房间 Cookie');
+    assert.ok(!roomsRaw.includes('"cookie"'), 'rooms.json 不应写 cookie 字段');
+
+    const added2 = await engine.addRecorder({ providerId: 'DouYin', channelId: 'room-plain', remarks: '平台密钥', disableAutoCheck: true, cookie: 'injected=1' });
+    assert.equal(engine.manager.getRecorder(added2.id).auth, 'ttwid=platform');
+    roomsRaw = fs.readFileSync(path.join(dataDir, 'rooms.json'), 'utf8');
+    assert.ok(!roomsRaw.includes('injected=1'), 'API 传入的 cookie 不得写入 rooms.json');
+
+    await engine.updateRecorder({ id: added.id, remarks: '改名', cookie: 'hack=1' });
+    roomsRaw = fs.readFileSync(path.join(dataDir, 'rooms.json'), 'utf8');
+    assert.ok(!roomsRaw.includes('hack=1'));
+    assert.equal(engine.manager.getRecorder(added.id).auth, 'room=secret');
+
+    // 更新密钥文件后热加载：房间密钥被移除 → 回落到新的平台 Cookie
+    fs.writeFileSync(secretsPath, JSON.stringify({ version: 1, platformCookies: { douyin: 'ttwid=new' }, roomCookies: {} }));
+    await engine.reloadConfig();
+    assert.equal(engine.manager.getRecorder(added.id).auth, 'ttwid=new');
+    assert.equal(engine.manager.getRecorder(added2.id).auth, 'ttwid=new');
   } finally {
     await engine.shutdown();
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }

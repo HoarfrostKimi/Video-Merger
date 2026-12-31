@@ -180565,6 +180565,44 @@ function normalizeRecorderConfig(raw) {
     tiktok: normalizePlatform(src.tiktok, DEFAULT_RECORDER_CONFIG.tiktok)
   };
 }
+function readRecorderSecrets(secretsPath2) {
+  const empty = { platformCookies: {}, roomCookies: {} };
+  if (!secretsPath2) return empty;
+  try {
+    const raw = JSON.parse(import_node_fs3.default.readFileSync(secretsPath2, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+    const clean = (value, allow) => {
+      const out = {};
+      if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+      for (const [k, v2] of Object.entries(value)) {
+        if (typeof v2 !== "string") continue;
+        const t2 = v2.trim();
+        if (!t2 || t2 === "***") continue;
+        if (allow && !allow(k)) continue;
+        out[k] = t2;
+      }
+      return out;
+    };
+    return {
+      platformCookies: clean(raw.platformCookies, (k) => SUPPORTED_PLATFORM_KEYS.includes(k)),
+      roomCookies: clean(raw.roomCookies, (k) => k.includes("|"))
+    };
+  } catch {
+    return empty;
+  }
+}
+function applySecretCookies(recorderCfg, secrets) {
+  if (!recorderCfg || !secrets) return recorderCfg;
+  for (const key of SUPPORTED_PLATFORM_KEYS) {
+    const secret = secrets.platformCookies && secrets.platformCookies[key];
+    if (!secret) continue;
+    const pconf = recorderCfg[key];
+    if (!pconf || typeof pconf !== "object") continue;
+    if (typeof pconf.cookie === "string" && pconf.cookie.trim()) continue;
+    pconf.cookie = secret;
+  }
+  return recorderCfg;
+}
 function readAppConfig(appConfigPath2) {
   try {
     const raw = JSON.parse(import_node_fs3.default.readFileSync(appConfigPath2, "utf8"));
@@ -181272,6 +181310,7 @@ function normalizeRoom(raw) {
 async function createEngine(opts) {
   const { appConfigPath: appConfigPath2, dataDir: dataDir2, ffmpegPath: ffmpegPath3, ffprobePath: ffprobePath2, bililivePath: bililivePath3, mesioPath: mesioPath3, log: log3 = () => {
   } } = opts;
+  const secretsPath2 = opts.secretsPath || import_node_path10.default.join(dataDir2, "secrets.json");
   const PROVIDERS = Array.isArray(opts.providers) && opts.providers.length ? opts.providers : DEFAULT_PROVIDERS;
   ensureDir(dataDir2);
   patchFfmpegDownloaderStop();
@@ -181307,8 +181346,28 @@ async function createEngine(opts) {
       if (!roomsStore.get(room.id)) roomsStore.add(room);
     }
   }
+  let secrets = readRecorderSecrets(secretsPath2);
+  const legacyRoomCookies = /* @__PURE__ */ new Map();
+  for (const room of roomsStore.list()) {
+    if (typeof room.cookie === "string" && room.cookie.trim()) {
+      const key = `${String(room.providerId)}|${String(room.channelId).trim()}`;
+      if (!legacyRoomCookies.has(key)) legacyRoomCookies.set(key, room.cookie.trim());
+      roomsStore.update(room.id, { cookie: void 0 });
+    } else if (Object.prototype.hasOwnProperty.call(room, "cookie")) {
+      roomsStore.update(room.id, { cookie: void 0 });
+    }
+  }
+  const roomCookieOf = (room) => {
+    if (!room) return "";
+    const key = `${String(room.providerId)}|${String(room.channelId).trim()}`;
+    return secrets.roomCookies && secrets.roomCookies[key] || legacyRoomCookies.get(key) || "";
+  };
+  const withRoomCookie = (room) => {
+    const cookie3 = roomCookieOf(room);
+    return cookie3 ? { ...room, cookie: cookie3 } : room;
+  };
   let appConfig = readAppConfig(appConfigPath2);
-  let cfg = resolveRecorderConfigFromApp(appConfig);
+  let cfg = applySecretCookies(resolveRecorderConfigFromApp(appConfig), secrets);
   const stateMsg = /* @__PURE__ */ new Map();
   const buildManagerOptions = (recorderCfg) => {
     const providerCheckConfig = {};
@@ -181601,7 +181660,7 @@ async function createEngine(opts) {
     }
   }
   for (const room of roomsStore.list()) {
-    const resolved = resolveRoomConfig(cfg, room);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(room));
     if (!resolved) continue;
     try {
       const recorder = manager.addRecorder(resolved);
@@ -181619,6 +181678,7 @@ async function createEngine(opts) {
   }
   async function addRecorder(args2) {
     const picked = pickRoomFields(args2);
+    delete picked.cookie;
     const providerId = String(picked.providerId || "");
     const channelId = String(picked.channelId || "").trim();
     if (!isSupportedProvider(providerId)) throw new Error(`\u4E0D\u652F\u6301\u7684\u5E73\u53F0\uFF1A${providerId || "\u7A7A"}`);
@@ -181635,7 +181695,7 @@ async function createEngine(opts) {
       extra: { ...picked.extra || {}, createTimestamp: Date.now() }
     });
     roomsStore.add(room);
-    const resolved = resolveRoomConfig(cfg, room);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(room));
     const recorder = manager.addRecorder(resolved);
     attachRecorder(recorder);
     if (!resolved.disableAutoCheck) {
@@ -181654,8 +181714,9 @@ async function createEngine(opts) {
     const existing = roomsStore.get(id);
     if (!existing) throw new Error("\u914D\u7F6E\u4E0D\u5B58\u5728");
     const patch = pickRoomFields(args2, { allowIdentity: false });
+    delete patch.cookie;
     const updated = roomsStore.update(id, patch);
-    const resolved = resolveRoomConfig(cfg, updated);
+    const resolved = resolveRoomConfig(cfg, withRoomCookie(updated));
     const recorder = manager.getRecorder(id);
     if (recorder && resolved) {
       Object.assign(recorder, omitRuntime(clonePlain(resolved)));
@@ -181763,8 +181824,10 @@ async function createEngine(opts) {
   }
   async function reloadConfig() {
     try {
+      const nextSecrets = readRecorderSecrets(secretsPath2);
       const nextApp = readAppConfig(appConfigPath2);
-      const nextCfg = resolveRecorderConfigFromApp(nextApp);
+      const nextCfg = applySecretCookies(resolveRecorderConfigFromApp(nextApp), nextSecrets);
+      secrets = nextSecrets;
       appConfig = nextApp;
       cfg = nextCfg;
       manager.autoCheckInterval = cfg.checkInterval * 1e3;
@@ -181776,7 +181839,7 @@ async function createEngine(opts) {
       for (const recorder of manager.recorders) {
         const raw = roomsStore.get(recorder.id);
         if (!raw) continue;
-        const resolved = resolveRoomConfig(cfg, raw);
+        const resolved = resolveRoomConfig(cfg, withRoomCookie(raw));
         if (resolved) Object.assign(recorder, omitRuntime(clonePlain(resolved)));
       }
       if (cfg.autoRecord && !manager.isCheckLoopRunning) manager.startCheckLoop();
@@ -181790,17 +181853,33 @@ async function createEngine(opts) {
   let configWatcher = null;
   let reloadTimer = null;
   function watchAppConfig() {
-    if (!appConfigPath2) return;
+    if (!appConfigPath2 && !secretsPath2) return;
+    const watched = [];
+    const onChange = () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
+        void reloadConfig();
+      }, 300);
+      if (typeof reloadTimer.unref === "function") reloadTimer.unref();
+    };
     try {
-      import_node_fs6.default.watchFile(appConfigPath2, { interval: 1500 }, () => {
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          reloadTimer = null;
-          void reloadConfig();
-        }, 300);
-        if (typeof reloadTimer.unref === "function") reloadTimer.unref();
-      });
-      configWatcher = () => import_node_fs6.default.unwatchFile(appConfigPath2);
+      if (appConfigPath2) {
+        import_node_fs6.default.watchFile(appConfigPath2, { interval: 1500 }, onChange);
+        watched.push(appConfigPath2);
+      }
+      if (secretsPath2) {
+        import_node_fs6.default.watchFile(secretsPath2, { interval: 1500 }, onChange);
+        watched.push(secretsPath2);
+      }
+      configWatcher = () => {
+        for (const p2 of watched) {
+          try {
+            import_node_fs6.default.unwatchFile(p2);
+          } catch {
+          }
+        }
+      };
     } catch (e) {
       log3("warn", `\u76D1\u542C App \u914D\u7F6E\u5931\u8D25\uFF1A${e?.message || e}`);
     }
@@ -182104,6 +182183,7 @@ var appConfigPath = import_node_path11.default.resolve(
   args["app-config"] || process.env.VM_APP_CONFIG_PATH || import_node_path11.default.join(import_node_path11.default.dirname(dataDir), "config.json")
 );
 var ffmpegPath2 = args.ffmpeg || process.env.VM_FFMPEG_PATH || "ffmpeg";
+var secretsPath = args.secrets || process.env.VM_RECORDER_SECRETS || import_node_path11.default.join(dataDir, "secrets.json");
 var ffprobePath = args.ffprobe || process.env.VM_FFPROBE_PATH || void 0;
 var bililivePath2 = args.bililive || process.env.VM_BILILIVE_PATH || void 0;
 var mesioPath2 = args.mesio || process.env.VM_MESIO_PATH || void 0;
@@ -182236,7 +182316,7 @@ process.on("unhandledRejection", (err) => log2("error", `unhandledRejection: ${e
 var daemonFile = import_node_path11.default.join(dataDir, "daemon.json");
 async function main() {
   log2("info", `\u542F\u52A8\u5F55\u5236\u5F15\u64CE v${VERSION4}\uFF08dataDir=${dataDir}, appConfig=${appConfigPath}\uFF09`);
-  const engine = await createEngine({ appConfigPath, dataDir, ffmpegPath: ffmpegPath2, ffprobePath, bililivePath: bililivePath2, mesioPath: mesioPath2, log: log2 });
+  const engine = await createEngine({ appConfigPath, dataDir, secretsPath, ffmpegPath: ffmpegPath2, ffprobePath, bililivePath: bililivePath2, mesioPath: mesioPath2, log: log2 });
   let triggerShutdown = null;
   const server = createEngineServer(engine, { token, log: log2, onShutdown: () => triggerShutdown?.("http-shutdown") });
   await new Promise((resolve, reject) => {

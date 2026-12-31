@@ -4,6 +4,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { randomUUID } from 'crypto'
 import { join } from 'path'
 import { sanitizeRecorderConfig, type RecorderConfig } from '../shared/recorderConfig'
+import {
+  SECRET_PLATFORM_KEYS,
+  getRecorderSecretsPath,
+  roomCookieKey,
+  updateRecorderSecrets
+} from './recorderSecrets'
 
 const SUPPORTED_PROVIDERS = new Set(['Bilibili', 'DouYin', 'HuYa', 'DouYu', 'XHS', 'TikTok'])
 
@@ -125,13 +131,40 @@ export function migrateLegacyRecorderOnStartup(opts: RecorderMigrationOptions): 
     mkdirSync(dataDir, { recursive: true })
     const backupPath = join(dataDir, `legacy-blt-appConfig-${Date.now()}.json`)
     copyFileSync(legacyPath, backupPath)
+
+    // Cookie 拆分：平台级与房间级明文 Cookie 写入 userData/recorder/secrets.json，config/rooms 只留空值
+    const platformCookies: Record<string, string> = {}
+    const cleanRecorder = JSON.parse(JSON.stringify(parsed.recorder)) as RecorderConfig
+    for (const key of SECRET_PLATFORM_KEYS) {
+      const platform = (cleanRecorder as unknown as Record<string, Record<string, unknown>>)[key]
+      if (!platform || typeof platform !== 'object') continue
+      const cookie = platform.cookie
+      if (typeof cookie === 'string' && cookie.trim()) platformCookies[key] = cookie.trim()
+      if (Object.prototype.hasOwnProperty.call(platform, 'cookie')) platform.cookie = ''
+    }
+    const roomCookies: Record<string, string> = {}
+    const cleanRooms = parsed.rooms.map((room) => {
+      const { cookie, ...rest } = room as Record<string, unknown>
+      if (typeof cookie === 'string' && cookie.trim()) {
+        roomCookies[roomCookieKey(room.providerId, room.channelId)] = cookie.trim()
+      }
+      return rest as unknown as LegacyRecorderRoom
+    })
+    if (Object.keys(platformCookies).length || Object.keys(roomCookies).length) {
+      updateRecorderSecrets(getRecorderSecretsPath(opts.userDataDir), (cur) => ({
+        version: 1,
+        platformCookies: { ...cur.platformCookies, ...platformCookies },
+        roomCookies: { ...cur.roomCookies, ...roomCookies }
+      }))
+    }
+
     if (!existsSync(roomsPath)) {
-      const payload = { version: 1, updatedAt: Date.now(), rooms: parsed.rooms }
+      const payload = { version: 1, updatedAt: Date.now(), rooms: cleanRooms }
       const tmp = `${roomsPath}.tmp-${process.pid}`
       writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
       renameSync(tmp, roomsPath)
     }
-    const ok = opts.saveRecorder(parsed.recorder)
+    const ok = opts.saveRecorder(cleanRecorder)
     if (!ok) return { migrated: false, reason: 'save-recorder-config-failed' }
     writeFileSync(markerPath, JSON.stringify({
       migratedAt: Date.now(),

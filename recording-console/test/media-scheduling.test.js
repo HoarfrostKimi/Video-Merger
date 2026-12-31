@@ -14,7 +14,7 @@ fs.writeFileSync(
   cfgPath,
   JSON.stringify({
     cacheDir: path.join(tmpRoot, 'cache'),
-    blt: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
+    engine: { base: 'http://127.0.0.1:1', timeoutMs: 1000 },
     merger: { base: 'http://127.0.0.1:1', configPaths: [path.join(tmpRoot, 'merger-config.json')] }
   }),
   'utf8'
