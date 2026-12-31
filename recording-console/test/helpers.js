@@ -54,7 +54,7 @@ async function waitFor(fn, timeoutMs = 15000, stepMs = 100) {
 // ---- 录制引擎上游 stub ----
 function startEngineStub() {
   const state = {
-    counts: { list: 0, history: 0, stream: 0, other: 0 },
+    counts: { list: 0, history: 0, stream: 0, other: 0, metrics: 0 },
     listDelayMs: 0,
     historyDelayMs: 0,
     streamUrl: null, // null = 指向 stub 自己的 404 地址
@@ -85,6 +85,25 @@ function startEngineStub() {
       return send({ payload: { url: state.streamUrl || `http://127.0.0.1:${srv.address().port}/dead.flv` } });
     }
     if (u.pathname === '/') return send({ ok: true });
+    // 真实引擎 /metrics 直接返回普通对象（不包 payload），stub 保持一致
+    if (u.pathname === '/metrics') {
+      state.counts.metrics++;
+      return send({
+        ok: true,
+        engine: 'video-merger-recorder',
+        version: '1.0.0',
+        pid: 4321,
+        uptimeMs: 123456,
+        rssMB: 88.8,
+        heapUsedMB: 40.5,
+        eventLoopDelayP99Ms: 12.3,
+        rooms: 3,
+        recording: 1,
+        backoffRooms: 0,
+        historyRevision: 7,
+        historyEpoch: 'test-epoch'
+      });
+    }
     state.counts.other++;
     send({ payload: {} });
   });
@@ -224,6 +243,7 @@ async function startDashboard(opts = {}) {
   const handle = {
     port, proxyPort, tmp, ownerDir, files, proc, api,
     engineState: engineStub.state,
+    engineStubSrv: engineStub.srv,
     getStdout: () => stdout, getStderr: () => stderr,
     async stop() {
       // 先记下 ffmpeg 子进程：proc.kill 在 Windows 上是强杀，不会触发被测服务的清理逻辑，

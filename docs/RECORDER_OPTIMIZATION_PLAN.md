@@ -443,3 +443,10 @@
 - `recorder-engine/vendor/biliLive-tools/` 改名为 `vendor/recorder-core/`（来源/许可/补丁台账保留在 `PATCHES.md`）；源码/文档不再出现旧工具路径。
 - 移除旧端口/旧命名：`recording-console` 默认 `engine.base` 置空（运行时由主进程写入，不再回落到 18010）、运行配置环境变量 `LAN_DASHBOARD_CONFIG` → `RECORDING_CONSOLE_CONFIG`、日志前缀 `[lan-dashboard]` → `[recording-console]`；测试夹具移除旧安装目录兜底；源码注释里的旧工具名改为「上游录制组件」。
 - 验证：`test:engine` 4 项、`test:recording` 102 项、相关 Vitest 59 项、双 strict tsc、ESLint、`check:docs` 全过（未运行全量 `check:all`/未打包）。
+
+### 2027-01-01 第 7 批（UI 设置补齐）
+
+- 录播设置页新增可编辑的录制引擎设置（基础/参数与护栏/平台画质与 Cookie）与引擎实时指标卡片；
+- 房间编辑弹窗支持画质/分段/录制引擎房间级覆写（null 清除跟随全局）；
+- `GET /api/engine/metrics` 代理引擎指标；主进程 `config:load` 对渲染层脱敏录播 Cookie；
+- 验证：`test:engine` 5 项、`test:recording` 104 项、SettingsPanel/房间面板/配置相关 Vitest 30 项、双 tsc、ESLint、边界检查、`check:docs` 通过（未运行全量 `check:all`/未打包）。

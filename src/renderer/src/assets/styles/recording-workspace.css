@@ -1548,3 +1548,183 @@
     width: 100%;
   }
 }
+
+/* ---------- 设置 · 录制引擎可编辑表单 ---------- */
+
+.vm-rec-set-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.vm-rec-set-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.vm-rec-set-row.is-wide {
+  grid-column: 1 / -1;
+}
+
+.vm-rec-set-row-label {
+  color: var(--vm-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vm-rec-set-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vm-rec-set-control > .ant-input,
+.vm-rec-set-control > .ant-input-affix-wrapper,
+.vm-rec-set-control > .ant-input-number,
+.vm-rec-set-control > .ant-select {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.vm-rec-set-control > .ant-btn {
+  flex: none;
+}
+
+.vm-rec-set-hint,
+.vm-rec-set-inline-hint {
+  color: var(--vm-text-3);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.vm-rec-set-inline-hint {
+  font-size: 11.5px;
+}
+
+.vm-rec-set-platforms {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vm-rec-set-platform {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--vm-hairline);
+  border-radius: 14px;
+  background: var(--vm-glass-soft);
+}
+
+.vm-rec-set-platform-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vm-rec-set-platform-head strong {
+  flex: none;
+  color: var(--vm-text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.vm-rec-set-platform-head span {
+  min-width: 0;
+  color: var(--vm-text-3);
+  font-size: 10.5px;
+}
+
+.vm-rec-set-platform-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 10px;
+}
+
+.vm-rec-set-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.vm-rec-set-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.vm-rec-set-field-label {
+  color: var(--vm-text-2);
+  font-size: 11px;
+}
+
+.vm-rec-set-field .ant-input,
+.vm-rec-set-field .ant-input-affix-wrapper,
+.vm-rec-set-field .ant-input-number,
+.vm-rec-set-field .ant-select {
+  width: 100%;
+}
+
+.vm-rec-set-switch-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.vm-rec-set-actions {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+}
+
+.vm-rec-set-actions.is-dirty {
+  border-color: rgba(10, 132, 255, 0.38);
+  box-shadow: 0 10px 26px -18px rgba(10, 132, 255, 0.6), inset 0 1px 0 var(--vm-glass-inner);
+}
+
+.vm-rec-set-actions-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vm-rec-set-actions-copy strong {
+  color: var(--vm-text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.vm-rec-set-actions.is-dirty .vm-rec-set-actions-copy strong {
+  color: var(--vm-accent);
+}
+
+.vm-rec-set-actions-copy span {
+  color: var(--vm-text-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.vm-rec-set-actions-btns {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 1040px) {
+  .vm-rec-set-grid {
+    grid-template-columns: 1fr;
+  }
+  .vm-rec-set-actions {
+    flex-wrap: wrap;
+  }
+}

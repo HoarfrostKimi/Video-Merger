@@ -1,12 +1,12 @@
-// scripts/build-recorder-engine.mjs - 把无头录制引擎（含仓库内 vendor 的 biliLive-tools 录制后端源码）打成单文件
+// scripts/build-recorder-engine.mjs - 把无头录制引擎（含仓库内 vendor/recorder-core 的录制后端源码）打成单文件
 // 产物 recorder-engine/build/recorder-engine.cjs 零运行时依赖，由 recordingService 以 Electron-as-Node 方式常驻启动。
-// 仅自用：vendor/biliLive-tools 源码遵循其原始 GPL-3.0/LGPL 许可，不对外分发。
+// 仅自用：vendor/recorder-core 源码遵循其原始 GPL-3.0/LGPL 许可，不对外分发。
 import { build } from 'esbuild'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const VENDOR = join(ROOT, 'recorder-engine/vendor/biliLive-tools/packages')
+const VENDOR = join(ROOT, 'recorder-engine/vendor/recorder-core/packages')
 
 // 把上游包名（workspace:* 依赖）映射到仓库内拷入的源码
 const aliases = {

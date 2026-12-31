@@ -50,6 +50,8 @@ export function resolveRoomConfig(globalConfig, room) {
         }
         return 'auto';
       case 'quality':
+        // 房间级显式画质覆写优先（rooms.json 中非空值）；空/未设则跟随平台/全局
+        if (room.quality !== undefined && room.quality !== null && room.quality !== '') return room.quality;
         if (pkey === 'bilibili' || pkey === 'douyin' || pkey === 'tiktok') return pconf.quality ?? globalConfig.quality;
         if (pkey === 'huya' || pkey === 'douyu') return pconf.quality ?? 0;
         return globalConfig.quality;
@@ -66,6 +68,10 @@ export function resolveRoomConfig(globalConfig, room) {
         return typeof pconf.cookie === 'string' ? pconf.cookie.trim() : '';
       case 'cookieMode':
         return pconf.cookieMode || 'all';
+      case 'recorderType':
+        // 房间级引擎覆写：合法值生效，空/非法/未设回落到全局引擎
+        if (room.recorderType && RECORDER_TYPES.has(room.recorderType)) return room.recorderType;
+        return RECORDER_TYPES.has(globalConfig.recorderType) ? globalConfig.recorderType : 'ffmpeg';
       case 'doubleScreen':
         return pkey === 'douyin' ? pconf.doubleScreen !== false : undefined;
       case 'proxy':
@@ -199,14 +205,23 @@ export function pickRoomFields(input, { allowIdentity = true } = {}) {
   if (out.channelId !== undefined) out.channelId = String(out.channelId);
   if (out.disableAutoCheck !== undefined) out.disableAutoCheck = !!out.disableAutoCheck;
   if (out.segment !== undefined) {
-    const n = Number(out.segment);
-    out.segment = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 90;
+    // null / 空字符串表示「跟随全局分段」，保留为 null 由 resolveRoomConfig 回落全局
+    if (out.segment === null || out.segment === '') {
+      out.segment = null;
+    } else {
+      const n = Number(out.segment);
+      out.segment = Number.isFinite(n) ? Math.max(0, Math.round(n)) : null;
+    }
   }
   if (out.qualityRetry !== undefined) {
     const n = Number(out.qualityRetry);
     out.qualityRetry = Number.isFinite(n) ? n : 0;
   }
-  if (out.recorderType !== undefined && !RECORDER_TYPES.has(out.recorderType)) delete out.recorderType;
+  if (out.recorderType !== undefined) {
+    // null / 空字符串表示「跟随全局引擎」；非法值忽略
+    if (out.recorderType === null || out.recorderType === '') out.recorderType = null;
+    else if (!RECORDER_TYPES.has(out.recorderType)) delete out.recorderType;
+  }
   if (out.extra !== undefined && (!out.extra || typeof out.extra !== 'object' || Array.isArray(out.extra))) {
     delete out.extra;
   }

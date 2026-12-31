@@ -1,6 +1,6 @@
 // RoomsPanel.tsx - 原生监控室：直播间概览、筛选、录制控制、备注/删除与页内直播预览
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Input, Modal, Spin, Tooltip, message } from 'antd'
+import { Button, Input, InputNumber, Modal, Select, Spin, Tooltip, message } from 'antd'
 import type { MenuProps } from 'antd'
 import {
   AppstoreOutlined,
@@ -56,6 +56,9 @@ function RoomsPanel({
   const [now, setNow] = useState(() => Date.now())
   const [editing, setEditing] = useState<RecordingRoom | null>(null)
   const [remarkDraft, setRemarkDraft] = useState('')
+  const [qualityDraft, setQualityDraft] = useState('')
+  const [segmentDraft, setSegmentDraft] = useState<number | null>(null)
+  const [recorderTypeDraft, setRecorderTypeDraft] = useState('')
   const [savingRemark, setSavingRemark] = useState(false)
 
   const {
@@ -153,24 +156,36 @@ function RoomsPanel({
     }
   }, [busyId, preview, closePreview, onRefresh])
 
-  const openRemarkEditor = (room: RecordingRoom): void => {
+  const openRoomEditor = (room: RecordingRoom): void => {
+    const ov = room.overrides || null
     setEditing(room)
     setRemarkDraft(room.remarks || room.name || '')
+    setQualityDraft(ov && ov.quality !== undefined && ov.quality !== null ? String(ov.quality) : '')
+    setSegmentDraft(ov && ov.segment !== undefined && ov.segment !== null && ov.segment !== '' ? Number(ov.segment) : null)
+    setRecorderTypeDraft(ov && typeof ov.recorderType === 'string' ? ov.recorderType : '')
   }
 
-  const saveRemark = async (): Promise<void> => {
+  const saveRoomSettings = async (): Promise<void> => {
     if (!editing) return
     setSavingRemark(true)
     try {
+      const qualityTrim = qualityDraft.trim()
+      // 空值统一传 null：清除房间级覆写，回落到全局设置
+      const quality = qualityTrim === '' ? null : /^\d+$/.test(qualityTrim) ? Number(qualityTrim) : qualityTrim
       await recRequest(`/api/rooms/${encodeURIComponent(editing.id)}`, {
         method: 'PUT',
-        body: { remarks: remarkDraft.trim() },
+        body: {
+          remarks: remarkDraft.trim(),
+          quality,
+          segment: segmentDraft === null || segmentDraft === undefined ? null : Number(segmentDraft),
+          recorderType: recorderTypeDraft === '' ? null : recorderTypeDraft,
+        },
       })
-      message.success('备注已保存')
+      message.success('房间设置已保存')
       setEditing(null)
       await onRefresh(true)
     } catch (e) {
-      message.error(formatApiError(e, '保存备注失败'))
+      message.error(formatApiError(e, '保存房间设置失败'))
     } finally {
       setSavingRemark(false)
     }
@@ -210,7 +225,7 @@ function RoomsPanel({
       items.push({ key: 'cut', icon: <ScissorOutlined />, label: '切割分段', disabled: !!busyId, onClick: () => { void runRoomAction(room, 'cut') } })
     }
     items.push({ key: 'toggle', icon: <WifiOutlined />, label: room.autoCheck ? '暂停自动监控' : '开启自动监控', disabled: !!busyId, onClick: () => { void runRoomAction(room, 'toggle') } })
-    items.push({ key: 'remark', icon: <EditOutlined />, label: '编辑备注名', onClick: () => openRemarkEditor(room) })
+    items.push({ key: 'remark', icon: <EditOutlined />, label: '编辑房间设置', onClick: () => openRoomEditor(room) })
     items.push({ type: 'divider' })
     items.push({
       key: 'remove',
@@ -362,21 +377,63 @@ function RoomsPanel({
 
       <Modal
         open={!!editing}
-        title={editing ? `编辑备注 · ${editing.name}` : '编辑备注'}
+        title={editing ? `编辑房间设置 · ${editing.name}` : '编辑房间设置'}
         okText="保存"
         cancelText="取消"
         confirmLoading={savingRemark}
-        onOk={() => { void saveRemark() }}
+        onOk={() => { void saveRoomSettings() }}
         onCancel={() => { if (!savingRemark) setEditing(null) }}
       >
-        <div className="vm-rec-modal-tip">备注名只影响这个 App 里的显示，不会修改直播平台上的主播名；留空恢复使用主播名。</div>
-        <Input
-          value={remarkDraft}
-          onChange={(e) => setRemarkDraft(e.target.value)}
-          maxLength={40}
-          placeholder={editing?.name || '备注名'}
-          onPressEnter={() => { void saveRemark() }}
-        />
+        <div className="vm-rec-modal-tip">备注名只影响本 App 的显示。画质 / 分段 / 录制引擎留空即跟随全局录播设置；这里只覆盖当前直播间。</div>
+        <div className="vm-rec-form-row">
+          <label>备注名</label>
+          <Input
+            value={remarkDraft}
+            onChange={(e) => setRemarkDraft(e.target.value)}
+            maxLength={40}
+            placeholder={editing?.name || '备注名'}
+            style={{ flex: 1 }}
+          />
+        </div>
+        <div className="vm-rec-form-row">
+          <label>画质</label>
+          <Input
+            value={qualityDraft}
+            onChange={(e) => setQualityDraft(e.target.value)}
+            allowClear
+            placeholder="跟随全局（如 origin / 20000）"
+            style={{ flex: 1 }}
+          />
+        </div>
+        <div className="vm-rec-form-row">
+          <label>分段时长</label>
+          <InputNumber
+            value={segmentDraft}
+            onChange={(v) => setSegmentDraft(v === null || v === undefined ? null : Number(v))}
+            min={0}
+            max={1440}
+            precision={0}
+            placeholder="跟随全局"
+            style={{ width: 150 }}
+          />
+          <span className="vm-rec-form-hint">分钟，0=不分段；留空跟随全局</span>
+        </div>
+        <div className="vm-rec-form-row">
+          <label>录制引擎</label>
+          <Select
+            value={recorderTypeDraft || undefined}
+            onChange={(v) => setRecorderTypeDraft(v || '')}
+            allowClear
+            placeholder="跟随全局引擎"
+            style={{ width: 190 }}
+            options={[
+              { value: 'auto', label: '自动（auto）' },
+              { value: 'bililive', label: 'BililiveRecorder' },
+              { value: 'ffmpeg', label: 'FFmpeg' },
+              { value: 'mesio', label: 'Mesio' },
+            ]}
+          />
+        </div>
       </Modal>
     </div>
   )

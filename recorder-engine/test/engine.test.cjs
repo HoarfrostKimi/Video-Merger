@@ -400,3 +400,41 @@ test('Cookie 密钥文件：平台/房间 Cookie 由 secrets.json 提供，不�
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('房间级覆写：quality/segment/recorderType 生效、暴露 overrides、传 null 清除回退全局', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-engine-overrides-'));
+  const dataDir = path.join(tmp, 'data');
+  const recordsDir = path.join(tmp, 'records');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const appConfigPath = path.join(tmp, 'config.json');
+  fs.writeFileSync(appConfigPath, JSON.stringify({
+    inputFolders: [recordsDir],
+    recorder: { autoRecord: false, recorderType: 'ffmpeg', segment: 90, quality: 'highest', douyin: { quality: 'origin', formatName: 'auto' } }
+  }, null, 2));
+  const engine = await createEngine({
+    appConfigPath, dataDir, ffmpegPath: ffmpeg,
+    providers: [makeFakeProvider('http://127.0.0.1:1/unused')],
+    log: () => {}
+  });
+  try {
+    const added = await engine.addRecorder({ providerId: 'DouYin', channelId: 'ov-1', remarks: '覆写', disableAutoCheck: true, quality: 'uhd', segment: 30, recorderType: 'bililive' });
+    let rec = engine.manager.getRecorder(added.id);
+    assert.equal(rec.quality, 'uhd');
+    assert.equal(rec.segment, 30);
+    assert.equal(rec.recorderType, 'bililive');
+    let item = engine.listRecorders({ pageSize: 100 }).data.find((r) => r.id === added.id);
+    assert.deepEqual(item.overrides, { quality: 'uhd', segment: 30, recorderType: 'bililive' });
+
+    await engine.updateRecorder({ id: added.id, quality: null, segment: null, recorderType: null });
+    rec = engine.manager.getRecorder(added.id);
+    assert.equal(rec.quality, 'origin');
+    assert.equal(rec.segment, 90);
+    assert.equal(rec.recorderType, 'ffmpeg');
+    item = engine.listRecorders({ pageSize: 100 }).data.find((r) => r.id === added.id);
+    assert.deepEqual(item.overrides, {});
+  } finally {
+    await engine.shutdown();
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

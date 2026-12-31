@@ -18,6 +18,7 @@
 - 监控室新增顶部独立飘弹幕（从右向左滚动、不遮挡监控画面、支持显示/隐藏），弹幕整合 biliLive-tools 的抖音直播弹幕方案（主进程取游客 Cookie + webmssdk 签名连接 `webcast/im/push/v2/`，PushFrame/Response/ChatMessage 解包并回发心跳与 ACK，隐藏弹幕即退订断开）；移除单格底部音量进度条及伸展占位，控件改为紧凑按钮组
 - 录播引擎改为内置无头常驻服务：整合 biliLive-tools 录制核心与配置迁移，去除外部软件与界面依赖
 - 录播后端补全：整包拷入 biliLive-tools 录制源码（全平台），启用 BililiveRecorder.Cli/mesio 专用引擎并随包携带，支持 recorderType 选择；开发默认 debug 启动
+- 录播设置页支持编辑录制设置/平台画质与Cookie并展示引擎实时指标；房间支持画质/分段/引擎覆写；config:load 脱敏录播Cookie
 
 ### 工程与维护
 

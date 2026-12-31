@@ -180681,6 +180681,7 @@ function resolveRoomConfig(globalConfig, room) {
         }
         return "auto";
       case "quality":
+        if (room.quality !== void 0 && room.quality !== null && room.quality !== "") return room.quality;
         if (pkey === "bilibili" || pkey === "douyin" || pkey === "tiktok") return pconf.quality ?? globalConfig.quality;
         if (pkey === "huya" || pkey === "douyu") return pconf.quality ?? 0;
         return globalConfig.quality;
@@ -180696,6 +180697,9 @@ function resolveRoomConfig(globalConfig, room) {
         return typeof pconf.cookie === "string" ? pconf.cookie.trim() : "";
       case "cookieMode":
         return pconf.cookieMode || "all";
+      case "recorderType":
+        if (room.recorderType && RECORDER_TYPES.has(room.recorderType)) return room.recorderType;
+        return RECORDER_TYPES.has(globalConfig.recorderType) ? globalConfig.recorderType : "ffmpeg";
       case "doubleScreen":
         return pkey === "douyin" ? pconf.doubleScreen !== false : void 0;
       case "proxy":
@@ -180820,14 +180824,21 @@ function pickRoomFields(input, { allowIdentity = true } = {}) {
   if (out.channelId !== void 0) out.channelId = String(out.channelId);
   if (out.disableAutoCheck !== void 0) out.disableAutoCheck = !!out.disableAutoCheck;
   if (out.segment !== void 0) {
-    const n2 = Number(out.segment);
-    out.segment = Number.isFinite(n2) ? Math.max(0, Math.round(n2)) : 90;
+    if (out.segment === null || out.segment === "") {
+      out.segment = null;
+    } else {
+      const n2 = Number(out.segment);
+      out.segment = Number.isFinite(n2) ? Math.max(0, Math.round(n2)) : null;
+    }
   }
   if (out.qualityRetry !== void 0) {
     const n2 = Number(out.qualityRetry);
     out.qualityRetry = Number.isFinite(n2) ? n2 : 0;
   }
-  if (out.recorderType !== void 0 && !RECORDER_TYPES.has(out.recorderType)) delete out.recorderType;
+  if (out.recorderType !== void 0) {
+    if (out.recorderType === null || out.recorderType === "") out.recorderType = null;
+    else if (!RECORDER_TYPES.has(out.recorderType)) delete out.recorderType;
+  }
   if (out.extra !== void 0 && (!out.extra || typeof out.extra !== "object" || Array.isArray(out.extra))) {
     delete out.extra;
   }
@@ -181418,6 +181429,12 @@ async function createEngine(opts) {
       };
     }
     const msg = stateMsg.get(r2.id);
+    const rawRoom = roomsStore.get(r2.id) || {};
+    const overrides = {};
+    for (const k of ["quality", "segment", "recorderType"]) {
+      const v2 = rawRoom[k];
+      if (v2 !== void 0 && v2 !== null && v2 !== "") overrides[k] = v2;
+    }
     return {
       id: r2.id,
       providerId: r2.providerId,
@@ -181434,7 +181451,8 @@ async function createEngine(opts) {
       tempStopIntervalCheck: !!r2.tempStopIntervalCheck,
       onlyAudio: !!r2.onlyAudio,
       stateMsg: msg?.msg || "",
-      stateMsgAt: msg?.at || null
+      stateMsgAt: msg?.at || null,
+      overrides
     };
   };
   function buildSnapshot() {

@@ -1,18 +1,34 @@
-// SettingsPanel.tsx - 原生录播设置：活动 HLS 会话、录制目录、转码工具与当前服务端口
-import { useCallback, useEffect, useState } from 'react'
-import { Button, Spin, message } from 'antd'
+// SettingsPanel.tsx - 原生录播设置：录制引擎可编辑设置、引擎实时指标、活动 HLS 会话、录制目录、转码工具与当前服务端口
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Button, Input, InputNumber, Select, Spin, Switch, message } from 'antd'
 import {
   CloseCircleOutlined,
+  DashboardOutlined,
   FolderOpenOutlined,
+  GlobalOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
+  SaveOutlined,
+  SettingOutlined,
   ToolOutlined,
+  UndoOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
 import {
+  RECORDER_DEFAULTS,
+  RECORDER_LIMITS,
+  sanitizeRecorderConfig,
+  type RecorderConfig,
+  type RecorderEngineType,
+  type RecorderPlatformConfig,
+} from '../../../../shared/recorderConfig'
+import {
   formatApiError,
   formatDateTime,
+  formatDuration,
   recRequest,
   type RecordingConfig,
+  type RecordingEngineMetrics,
   type RecordingHlsSession,
 } from './recordingApi'
 
@@ -21,22 +37,182 @@ interface SettingsPanelProps {
   port: number
 }
 
+type PlatformKey = 'bilibili' | 'douyin' | 'huya' | 'douyu' | 'xhs' | 'tiktok'
+
+/** Cookie 脱敏占位符：读回时非空一律显示为 ***；保存时 *** = 沿用已有、空串 = 删除、新值 = 覆盖 */
+const COOKIE_MASK = '***'
+
+const RECORDER_TYPE_OPTIONS: Array<{ value: RecorderEngineType; label: string }> = [
+  { value: 'auto', label: '自动（auto）' },
+  { value: 'bililive', label: 'BililiveRecorder（推荐，B站更稳）' },
+  { value: 'ffmpeg', label: 'FFmpeg' },
+  { value: 'mesio', label: 'Mesio' },
+]
+
+const VIDEO_FORMAT_OPTIONS: Array<{ value: RecorderConfig['videoFormat']; label: string }> = [
+  { value: 'auto', label: 'auto（自动）' },
+  { value: 'flv', label: 'flv' },
+  { value: 'ts', label: 'ts' },
+  { value: 'm4s', label: 'm4s' },
+  { value: 'mp4', label: 'mp4' },
+  { value: 'mkv', label: 'mkv' },
+]
+
+const DEBUG_LEVEL_OPTIONS: Array<{ value: RecorderConfig['debugLevel']; label: string }> = [
+  { value: 'none', label: 'none（关闭）' },
+  { value: 'basic', label: 'basic（基础）' },
+  { value: 'verbose', label: 'verbose（详细）' },
+]
+
+const BILI_CODEC_OPTIONS = [
+  { value: 'auto', label: 'auto' },
+  { value: 'avc', label: 'avc（H.264）' },
+  { value: 'hevc', label: 'hevc（H.265）' },
+]
+
+const DOUYU_CODEC_OPTIONS = [
+  { value: 'auto', label: 'auto' },
+  { value: 'h264', label: 'h264' },
+  { value: 'hevc', label: 'hevc' },
+]
+
+const TIKTOK_CODEC_OPTIONS = [
+  { value: 'auto', label: 'auto' },
+  { value: 'hevc', label: 'hevc' },
+  { value: 'h264', label: 'h264' },
+]
+
+function maskPlatform(platform: RecorderPlatformConfig): RecorderPlatformConfig {
+  // 没有 cookie 字段的平台（如虎牙）保持原样，避免凭空多出空键
+  if (platform.cookie === undefined) return { ...platform }
+  return { ...platform, cookie: platform.cookie ? COOKIE_MASK : '' }
+}
+
+/** 表单与基线的统一脱敏：任何非空 Cookie 只保留占位符，明文绝不进入渲染层状态 */
+function maskRecorderCookies(cfg: RecorderConfig): RecorderConfig {
+  return {
+    ...cfg,
+    bilibili: maskPlatform(cfg.bilibili),
+    douyin: maskPlatform(cfg.douyin),
+    huya: maskPlatform(cfg.huya),
+    douyu: maskPlatform(cfg.douyu),
+    xhs: maskPlatform(cfg.xhs),
+    tiktok: maskPlatform(cfg.tiktok),
+  }
+}
+
+/** 规范化并脱敏读回的 recorder 配置（缺字段用默认值补齐，数值钳制到安全范围） */
+function normalizeRecorder(raw: unknown): RecorderConfig {
+  return maskRecorderCookies(sanitizeRecorderConfig(raw))
+}
+
+async function readRecorderConfig(): Promise<RecorderConfig> {
+  if (!window.api || typeof window.api.loadConfig !== 'function') {
+    throw new Error('当前环境不支持读取配置')
+  }
+  const cfg = (await window.api.loadConfig()) as unknown as { recorder?: unknown }
+  return normalizeRecorder(cfg?.recorder)
+}
+
+function updatePlatform(prev: RecorderConfig, key: PlatformKey, patch: Partial<RecorderPlatformConfig>): RecorderConfig {
+  switch (key) {
+    case 'bilibili':
+      return { ...prev, bilibili: { ...prev.bilibili, ...patch } }
+    case 'douyin':
+      return { ...prev, douyin: { ...prev.douyin, ...patch } }
+    case 'huya':
+      return { ...prev, huya: { ...prev.huya, ...patch } }
+    case 'douyu':
+      return { ...prev, douyu: { ...prev.douyu, ...patch } }
+    case 'xhs':
+      return { ...prev, xhs: { ...prev.xhs, ...patch } }
+    case 'tiktok':
+      return { ...prev, tiktok: { ...prev.tiktok, ...patch } }
+    default:
+      return prev
+  }
+}
+
+function toNum(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '') return fallback
+  const n = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(n) ? n : fallback
+}
+
+function formatMB(value?: number): string {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)} MB` : '—'
+}
+
+function formatMs(value?: number): string {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)} ms` : '—'
+}
+
+function formatUptime(uptimeMs?: number): string {
+  if (typeof uptimeMs !== 'number' || !Number.isFinite(uptimeMs) || uptimeMs < 0) return '—'
+  return formatDuration(Math.floor(uptimeMs / 1000))
+}
+
+interface SetRowProps {
+  label: string
+  hint?: string
+  wide?: boolean
+  children: ReactNode
+}
+
+/** 设置表单行：标签在上、控件在下，提示小字跟在控件下面 */
+function SetRow({ label, hint, wide, children }: SetRowProps): JSX.Element {
+  return (
+    <div className={`vm-rec-set-row${wide ? ' is-wide' : ''}`}>
+      <span className="vm-rec-set-row-label">{label}</span>
+      <div className="vm-rec-set-control">{children}</div>
+      {hint ? <span className="vm-rec-set-hint">{hint}</span> : null}
+    </div>
+  )
+}
+
+interface SetFieldProps {
+  label: string
+  wide?: boolean
+  children: ReactNode
+}
+
+/** 平台卡片里的紧凑字段（标签在上、控件在下） */
+function SetField({ label, wide, children }: SetFieldProps): JSX.Element {
+  return (
+    <div className={`vm-rec-set-field${wide ? ' is-wide' : ''}`}>
+      <span className="vm-rec-set-field-label">{label}</span>
+      {children}
+    </div>
+  )
+}
+
 function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
   const [config, setConfig] = useState<RecordingConfig | null>(null)
   const [sessions, setSessions] = useState<RecordingHlsSession[]>([])
+  const [metrics, setMetrics] = useState<RecordingEngineMetrics | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [stoppingKey, setStoppingKey] = useState<string | null>(null)
 
+  // 录制引擎设置表单：只在首次加载 / 手动重新读取 / 保存成功后同步初值，
+  // 5 秒轮询只刷新只读信息（服务配置、HLS 会话、引擎指标），绝不覆盖用户正在编辑的表单。
+  const [form, setForm] = useState<RecorderConfig | null>(null)
+  const [baseline, setBaseline] = useState<RecorderConfig | null>(null)
+  const [recorderLoading, setRecorderLoading] = useState(true)
+  const [recorderError, setRecorderError] = useState('')
+  const [saving, setSaving] = useState(false)
+
   const load = useCallback(async (silent = false): Promise<void> => {
     if (!silent) setLoading(true)
     try {
-      const [cfg, hls] = await Promise.all([
+      const [cfg, hls, engine] = await Promise.all([
         recRequest<RecordingConfig>('/api/config'),
         recRequest<{ list: RecordingHlsSession[] }>('/api/hls').catch(() => ({ list: [] })),
+        recRequest<{ metrics: RecordingEngineMetrics | null }>('/api/engine/metrics').catch(() => ({ metrics: null })),
       ])
       setConfig(cfg)
       setSessions(hls.list || [])
+      setMetrics(engine && engine.metrics ? engine.metrics : null)
       setError('')
     } catch (e) {
       if (!silent) setError(formatApiError(e, '读取录播设置失败'))
@@ -45,11 +221,75 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
     }
   }, [])
 
+  const loadRecorder = useCallback(async (): Promise<void> => {
+    setRecorderLoading(true)
+    try {
+      const loaded = await readRecorderConfig()
+      setForm(loaded)
+      setBaseline(loaded)
+      setRecorderError('')
+    } catch (e) {
+      // 读取失败也给出默认值表单，至少不会卡在加载态；错误提示留在顶部
+      const fallback = normalizeRecorder(undefined)
+      setForm((prev) => prev ?? fallback)
+      setBaseline((prev) => prev ?? fallback)
+      setRecorderError(formatApiError(e, '读取录制引擎设置失败'))
+    } finally {
+      setRecorderLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     void load()
+    void loadRecorder()
     const timer = window.setInterval(() => { void load(true) }, 5000)
     return () => window.clearInterval(timer)
-  }, [load])
+  }, [load, loadRecorder])
+
+  const dirty = !!form && !!baseline && JSON.stringify(form) !== JSON.stringify(baseline)
+
+  const patchForm = useCallback((patch: Partial<RecorderConfig>): void => {
+    setForm((prev) => (prev ? { ...prev, ...patch } : prev))
+  }, [])
+
+  const patchPlatform = useCallback((key: PlatformKey, patch: Partial<RecorderPlatformConfig>): void => {
+    setForm((prev) => (prev ? updatePlatform(prev, key, patch) : prev))
+  }, [])
+
+  const saveRecorder = async (): Promise<void> => {
+    if (!form || saving) return
+    setSaving(true)
+    try {
+      // 按主进程同一套规则规范化：数值钳制、空模板回退默认；Cookie 的 *** / 空串 / 新值原样交给主进程拆分
+      const nextRecorder = sanitizeRecorderConfig(form)
+      await window.api.saveConfig({ recorder: nextRecorder })
+      // 保存成功后以脱敏副本作为新基线（新输入的 Cookie 立刻回到 *** 占位）
+      const saved = maskRecorderCookies(nextRecorder)
+      setForm(saved)
+      setBaseline(saved)
+      setRecorderError('')
+      message.success('录制设置已保存，已通知录制引擎热加载')
+    } catch (e) {
+      message.error(formatApiError(e, '保存录制设置失败'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const resetRecorderForm = (): void => {
+    if (baseline) setForm(baseline)
+  }
+
+  const chooseSaveFolder = async (): Promise<void> => {
+    if (!window.api || typeof window.api.selectFolder !== 'function') return
+    try {
+      // autoSave=false：只把选到的目录填进表单，点「保存设置」后才落盘
+      const folder = await window.api.selectFolder(false)
+      if (folder) patchForm({ savePath: folder })
+    } catch {
+      /* 取消选择目录：保持原值不变 */
+    }
+  }
 
   const stopSession = async (session: RecordingHlsSession): Promise<void> => {
     setStoppingKey(session.key)
@@ -64,20 +304,437 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
     }
   }
 
-  if (loading && !config) {
+  if ((loading && !config) || !form) {
     return <div className="vm-rec-loading"><Spin /><span>正在读取录播设置…</span></div>
   }
 
+  const topError = error || recorderError
+
   return (
     <div className="vm-rec-panel vm-rec-settings">
-      {error && (
+      {topError && (
         <div className="vm-rec-inline-alert is-error">
-          <span>{error}</span>
-          <Button size="small" onClick={() => { void load() }}>重试</Button>
+          <span>{topError}</span>
+          <Button size="small" onClick={() => { void load(); void loadRecorder() }}>重试</Button>
         </div>
       )}
 
       <div className="vm-rec-settings-grid">
+        <section className="vm-rec-settings-card is-wide">
+          <div className="vm-rec-settings-head">
+            <span className="vm-rec-settings-icon"><SettingOutlined /></span>
+            <div>
+              <h3>录制基础设置</h3>
+              <p>总开关、录制引擎、保存目录与文件名模板；保存后立即通知后台录制引擎热加载</p>
+            </div>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={recorderLoading}
+              disabled={dirty || recorderLoading}
+              title={dirty ? '有未保存的修改，先撤销修改再重新读取' : '重新读取已保存的录制设置'}
+              onClick={() => { void loadRecorder() }}
+            >
+              重新读取
+            </Button>
+          </div>
+          <div className="vm-rec-set-grid">
+            <SetRow label="自动录制" wide>
+              <Switch
+                aria-label="自动录制"
+                checked={form.autoRecord}
+                onChange={(checked) => patchForm({ autoRecord: checked })}
+              />
+              <span className="vm-rec-set-inline-hint">开播自动检查并录制</span>
+            </SetRow>
+            <SetRow label="录制引擎" hint="BililiveRecorder 对 B 站更稳；自动会按平台挑选合适的引擎">
+              <Select
+                aria-label="录制引擎"
+                value={form.recorderType}
+                options={RECORDER_TYPE_OPTIONS}
+                onChange={(value) => patchForm({ recorderType: value })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="录制保存目录" wide hint="留空则沿用第一个输入目录；点「选择」只填入表单，保存设置后才生效">
+              <Input
+                aria-label="录制保存目录"
+                value={form.savePath}
+                placeholder="留空则沿用第一个输入目录"
+                allowClear
+                onChange={(e) => patchForm({ savePath: e.target.value })}
+              />
+              <Button onClick={() => { void chooseSaveFolder() }}>选择</Button>
+            </SetRow>
+            <SetRow
+              label="文件名模板"
+              wide
+              hint="可用占位符：{platform} {owner} {title} {year}-{month}-{date} {hour}-{min}-{sec}-{ms}"
+            >
+              <Input
+                aria-label="文件名模板"
+                value={form.nameRule}
+                placeholder={RECORDER_DEFAULTS.nameRule}
+                onChange={(e) => patchForm({ nameRule: e.target.value })}
+              />
+            </SetRow>
+          </div>
+        </section>
+
+        <section className="vm-rec-settings-card is-wide">
+          <div className="vm-rec-settings-head">
+            <span className="vm-rec-settings-icon"><SafetyCertificateOutlined /></span>
+            <div>
+              <h3>录制参数与保护</h3>
+              <p>检查节奏、分段、并发与磁盘保护阈值；越界数值会在保存时自动钳制到安全范围</p>
+            </div>
+          </div>
+          <div className="vm-rec-set-grid">
+            <SetRow label="检查间隔（秒）" hint="多久检查一次开播状态">
+              <InputNumber
+                aria-label="检查间隔"
+                min={RECORDER_LIMITS.checkInterval.min}
+                max={RECORDER_LIMITS.checkInterval.max}
+                precision={0}
+                value={form.checkInterval}
+                onChange={(v) => patchForm({ checkInterval: toNum(v, RECORDER_DEFAULTS.checkInterval) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="同时检查线程" hint="并发检查开播状态的线程数">
+              <InputNumber
+                aria-label="同时检查线程"
+                min={RECORDER_LIMITS.maxThreadCount.min}
+                max={RECORDER_LIMITS.maxThreadCount.max}
+                precision={0}
+                value={form.maxThreadCount}
+                onChange={(v) => patchForm({ maxThreadCount: toNum(v, RECORDER_DEFAULTS.maxThreadCount) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="分段时长（分钟）" hint="0=不分段">
+              <InputNumber
+                aria-label="分段时长"
+                min={RECORDER_LIMITS.segment.min}
+                max={RECORDER_LIMITS.segment.max}
+                precision={0}
+                value={form.segment}
+                onChange={(v) => patchForm({ segment: toNum(v, RECORDER_DEFAULTS.segment) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="画质重试" hint="-1=始终严格画质">
+              <InputNumber
+                aria-label="画质重试"
+                min={RECORDER_LIMITS.qualityRetry.min}
+                max={RECORDER_LIMITS.qualityRetry.max}
+                precision={0}
+                value={form.qualityRetry}
+                onChange={(v) => patchForm({ qualityRetry: toNum(v, RECORDER_DEFAULTS.qualityRetry) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="最大同时录制数" hint="0=不限">
+              <InputNumber
+                aria-label="最大同时录制数"
+                min={RECORDER_LIMITS.maxConcurrentRecordings.min}
+                max={RECORDER_LIMITS.maxConcurrentRecordings.max}
+                precision={0}
+                value={form.maxConcurrentRecordings}
+                onChange={(v) => patchForm({ maxConcurrentRecordings: toNum(v, RECORDER_DEFAULTS.maxConcurrentRecordings) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="最小磁盘余量（GB）" hint="低于阈值拒绝开录并自动停录；0=关闭">
+              <InputNumber
+                aria-label="最小磁盘余量"
+                min={RECORDER_LIMITS.minFreeDiskGb.min}
+                max={RECORDER_LIMITS.minFreeDiskGb.max}
+                precision={0}
+                value={form.minFreeDiskGb}
+                onChange={(v) => patchForm({ minFreeDiskGb: toNum(v, RECORDER_DEFAULTS.minFreeDiskGb) })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="录制容器格式" hint="auto 会按平台自动挑选容器">
+              <Select
+                aria-label="录制容器格式"
+                value={form.videoFormat}
+                options={VIDEO_FORMAT_OPTIONS}
+                onChange={(value) => patchForm({ videoFormat: value })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+            <SetRow label="引擎日志级别" hint="排查录制问题时可临时切到 verbose">
+              <Select
+                aria-label="引擎日志级别"
+                value={form.debugLevel}
+                options={DEBUG_LEVEL_OPTIONS}
+                onChange={(value) => patchForm({ debugLevel: value })}
+                style={{ width: '100%' }}
+              />
+            </SetRow>
+          </div>
+        </section>
+
+        <section className="vm-rec-settings-card is-wide">
+          <div className="vm-rec-settings-head">
+            <span className="vm-rec-settings-icon"><GlobalOutlined /></span>
+            <div>
+              <h3>平台画质与登录</h3>
+              <p>按平台指定画质、格式、编码与登录 Cookie；不填则沿用平台默认策略</p>
+            </div>
+          </div>
+          <div className="vm-rec-set-platforms">
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>哔哩哔哩</strong>
+                <span>画质 / 格式 / 编码 / 登录 Cookie</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="画质（quality）">
+                  <InputNumber
+                    aria-label="哔哩哔哩画质"
+                    min={0}
+                    max={100000}
+                    precision={0}
+                    value={toNum(form.bilibili.quality, 20000)}
+                    onChange={(v) => patchPlatform('bilibili', { quality: toNum(v, 20000) })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="格式（formatName）">
+                  <Input
+                    aria-label="哔哩哔哩格式"
+                    value={String(form.bilibili.formatName ?? '')}
+                    placeholder="auto / flv_only / hls / hls_only"
+                    onChange={(e) => patchPlatform('bilibili', { formatName: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="编码（codecName）">
+                  <Select
+                    aria-label="哔哩哔哩编码"
+                    value={form.bilibili.codecName || 'auto'}
+                    options={BILI_CODEC_OPTIONS}
+                    onChange={(value: string) => patchPlatform('bilibili', { codecName: value })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="登录 Cookie" wide>
+                  <Input.Password
+                    aria-label="哔哩哔哩 Cookie"
+                    autoComplete="off"
+                    value={String(form.bilibili.cookie ?? '')}
+                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
+                    onChange={(e) => patchPlatform('bilibili', { cookie: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>抖音</strong>
+                <span>画质 / 格式 / 双屏 / 登录 Cookie</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="画质（quality）">
+                  <Input
+                    aria-label="抖音画质"
+                    value={String(form.douyin.quality ?? '')}
+                    placeholder="origin"
+                    onChange={(e) => patchPlatform('douyin', { quality: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="格式（formatName）">
+                  <Input
+                    aria-label="抖音格式"
+                    value={String(form.douyin.formatName ?? '')}
+                    placeholder="auto"
+                    onChange={(e) => patchPlatform('douyin', { formatName: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="双屏（doubleScreen）">
+                  <div className="vm-rec-set-switch-line">
+                    <Switch
+                      aria-label="抖音双屏"
+                      checked={form.douyin.doubleScreen !== false}
+                      onChange={(checked) => patchPlatform('douyin', { doubleScreen: checked })}
+                    />
+                    <span className="vm-rec-set-inline-hint">双屏直播时同时录两路画面</span>
+                  </div>
+                </SetField>
+                <SetField label="登录 Cookie" wide>
+                  <Input.Password
+                    aria-label="抖音 Cookie"
+                    autoComplete="off"
+                    value={String(form.douyin.cookie ?? '')}
+                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
+                    onChange={(e) => patchPlatform('douyin', { cookie: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>虎牙</strong>
+                <span>画质 / 格式 / 线路</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="画质（quality）">
+                  <InputNumber
+                    aria-label="虎牙画质"
+                    min={0}
+                    max={100000}
+                    precision={0}
+                    value={toNum(form.huya.quality, 0)}
+                    onChange={(v) => patchPlatform('huya', { quality: toNum(v, 0) })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="格式（formatName）">
+                  <Input
+                    aria-label="虎牙格式"
+                    value={String(form.huya.formatName ?? '')}
+                    placeholder="auto"
+                    onChange={(e) => patchPlatform('huya', { formatName: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="线路（source）">
+                  <Input
+                    aria-label="虎牙线路"
+                    value={String(form.huya.source ?? '')}
+                    placeholder="auto"
+                    onChange={(e) => patchPlatform('huya', { source: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>斗鱼</strong>
+                <span>画质 / 编码 / 登录 Cookie</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="画质（quality）">
+                  <InputNumber
+                    aria-label="斗鱼画质"
+                    min={0}
+                    max={100000}
+                    precision={0}
+                    value={toNum(form.douyu.quality, 0)}
+                    onChange={(v) => patchPlatform('douyu', { quality: toNum(v, 0) })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="编码（codecName）">
+                  <Select
+                    aria-label="斗鱼编码"
+                    value={form.douyu.codecName || 'auto'}
+                    options={DOUYU_CODEC_OPTIONS}
+                    onChange={(value: string) => patchPlatform('douyu', { codecName: value })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="登录 Cookie" wide>
+                  <Input.Password
+                    aria-label="斗鱼 Cookie"
+                    autoComplete="off"
+                    value={String(form.douyu.cookie ?? '')}
+                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
+                    onChange={(e) => patchPlatform('douyu', { cookie: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>小红书</strong>
+                <span>登录 Cookie</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="登录 Cookie" wide>
+                  <Input.Password
+                    aria-label="小红书 Cookie"
+                    autoComplete="off"
+                    value={String(form.xhs.cookie ?? '')}
+                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
+                    onChange={(e) => patchPlatform('xhs', { cookie: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+
+            <div className="vm-rec-set-platform">
+              <div className="vm-rec-set-platform-head">
+                <strong>TikTok</strong>
+                <span>画质 / 编码 / 代理 / 登录 Cookie</span>
+              </div>
+              <div className="vm-rec-set-platform-fields">
+                <SetField label="画质（quality）">
+                  <Input
+                    aria-label="TikTok 画质"
+                    value={String(form.tiktok.quality ?? '')}
+                    placeholder="origin"
+                    onChange={(e) => patchPlatform('tiktok', { quality: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="编码（codecName）">
+                  <Select
+                    aria-label="TikTok 编码"
+                    value={form.tiktok.codecName || 'auto'}
+                    options={TIKTOK_CODEC_OPTIONS}
+                    onChange={(value: string) => patchPlatform('tiktok', { codecName: value })}
+                    style={{ width: '100%' }}
+                  />
+                </SetField>
+                <SetField label="代理（proxy，可选）">
+                  <Input
+                    aria-label="TikTok 代理"
+                    value={String(form.tiktok.proxy ?? '')}
+                    placeholder="如 http://127.0.0.1:7890"
+                    onChange={(e) => patchPlatform('tiktok', { proxy: e.target.value })}
+                  />
+                </SetField>
+                <SetField label="登录 Cookie" wide>
+                  <Input.Password
+                    aria-label="TikTok Cookie"
+                    autoComplete="off"
+                    value={String(form.tiktok.cookie ?? '')}
+                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
+                    onChange={(e) => patchPlatform('tiktok', { cookie: e.target.value })}
+                  />
+                </SetField>
+              </div>
+            </div>
+          </div>
+          <div className="vm-rec-settings-note">
+            Cookie 说明：已配置显示为 ***，保持不变直接保存；清空后保存即删除；输入新内容保存即覆盖。
+          </div>
+        </section>
+
+        <section className={`vm-rec-settings-card is-wide vm-rec-set-actions${dirty ? ' is-dirty' : ''}`}>
+          <div className="vm-rec-set-actions-copy">
+            <strong>{dirty ? '有未保存的修改' : '设置已同步'}</strong>
+            <span>保存后会立即通知后台录制引擎热加载，已经开始的录制不会中断。</span>
+          </div>
+          <div className="vm-rec-set-actions-btns">
+            <Button icon={<UndoOutlined />} disabled={!dirty || saving} onClick={resetRecorderForm}>撤销修改</Button>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              disabled={!dirty}
+              onClick={() => { void saveRecorder() }}
+            >
+              保存设置
+            </Button>
+          </div>
+        </section>
+
         <section className="vm-rec-settings-card">
           <div className="vm-rec-settings-head">
             <span className="vm-rec-settings-icon"><VideoCameraOutlined /></span>
@@ -95,6 +752,32 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
           <div className="vm-rec-settings-note">
             关闭视频合并 App 只会停掉本页服务与临时预览流，后台录制引擎会继续运行，已经开始的录制不会中断。
           </div>
+        </section>
+
+        <section className="vm-rec-settings-card">
+          <div className="vm-rec-settings-head">
+            <span className="vm-rec-settings-icon"><DashboardOutlined /></span>
+            <div>
+              <h3>录制引擎状态</h3>
+              <p>后台录制引擎进程的实时资源占用与房间计数，每 5 秒自动刷新</p>
+            </div>
+            {metrics ? <span className="vm-rec-session-count">运行中</span> : null}
+          </div>
+          {metrics ? (
+            <div className="vm-rec-kv-list">
+              <div><span>内存占用（RSS）</span><code>{formatMB(metrics.rssMB)}</code></div>
+              <div><span>堆内存（Heap）</span><code>{formatMB(metrics.heapUsedMB)}</code></div>
+              <div><span>事件循环延迟 p99</span><code>{formatMs(metrics.eventLoopDelayP99Ms)}</code></div>
+              <div>
+                <span>房间 / 录制中 / 退避</span>
+                <code>{metrics.rooms ?? 0} / {metrics.recording ?? 0} / {metrics.backoffRooms ?? 0}</code>
+              </div>
+              <div><span>历史版本 revision</span><code>{metrics.historyRevision ?? '—'}</code></div>
+              <div><span>运行时长</span><code>{formatUptime(metrics.uptimeMs)}</code></div>
+            </div>
+          ) : (
+            <div className="vm-rec-settings-empty">引擎未运行或暂时不可用</div>
+          )}
         </section>
 
         <section className="vm-rec-settings-card">

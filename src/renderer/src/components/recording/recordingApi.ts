@@ -29,6 +29,12 @@ export interface RecordingRoom {
   recordOkLabel?: string
   recordFile?: string
   quality?: string
+  /** 房间级覆写（rooms.json 中显式配置的字段；未配置则跟随全局） */
+  overrides?: {
+    quality?: string | number
+    segment?: number | string
+    recorderType?: string
+  } | null
 }
 
 export interface RecordingOverview {
@@ -275,4 +281,21 @@ export function formatApiError(error: unknown, fallback: string): string {
     if (msg) return msg
   }
   return fallback
+}
+
+/** 录制引擎实时指标（字段对照 recorder-engine/src/engine.js getMetrics()） */
+export interface RecordingEngineMetrics {
+  ok?: boolean
+  engine?: string
+  version?: string
+  pid?: number
+  uptimeMs?: number
+  rssMB?: number
+  heapUsedMB?: number
+  eventLoopDelayP99Ms?: number
+  rooms?: number
+  recording?: number
+  backoffRooms?: number
+  historyRevision?: number
+  historyEpoch?: string
 }

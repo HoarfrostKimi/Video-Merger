@@ -138,7 +138,7 @@
 - `src/renderer/src/components/recording/roomsModel.ts` — 直播间列表筛选与分类计数的纯函数（从 RoomsPanel 抽出便于单测）
   导出: `filterRooms`、`countRooms`
 - `src/renderer/src/components/recording/RoomsPanel.tsx` — 原生监控室：直播间概览、筛选、录制控制、备注/删除与页内直播预览
-- `src/renderer/src/components/recording/SettingsPanel.tsx` — 原生录播设置：活动 HLS 会话、录制目录、转码工具与当前服务端口
+- `src/renderer/src/components/recording/SettingsPanel.tsx` — 原生录播设置：录制引擎可编辑设置、引擎实时指标、活动 HLS 会话、录制目录、转码工具与当前服务端口
 - `src/renderer/src/components/recording/useRoomPreview.ts` — 直播间页内预览：直播流（直连原始直播链接）/ 跟录切换、断流自动重试与临时 HLS 会话清理
   导出: `useRoomPreview`
 - `src/renderer/src/components/recording/useVideoPreview.ts` — 录像回放页内预览：点播转封装轮询 / 跟录 / 直播流（直连原始直播链接）切换、断流自动重试与临时 HLS 会话清理

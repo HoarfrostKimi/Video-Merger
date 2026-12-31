@@ -121,6 +121,11 @@ async function recordHistory(roomId, platform, { page = 1, pageSize = 100, start
   return { list: [], pagination: null };
 }
 
+/** 引擎运行指标（/metrics 直接返回普通对象，不走 { payload } 包装）。 */
+async function getMetrics() {
+  return call('/metrics');
+}
+
 async function ping() {
   const base = cfg.get().engine && cfg.get().engine.base;
   if (!base) return { ok: false, status: 0, error: '录制引擎地址未配置' };
@@ -154,5 +159,6 @@ module.exports = {
   getStreamUrl,
   liveInfo,
   recordHistory,
+  getMetrics,
   ping
 };

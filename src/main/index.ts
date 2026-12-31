@@ -48,6 +48,7 @@ import { sanitizeConfigPatch } from './configUtils'
 import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher, getConfigPath } from './config'
+import { maskRecorderSecrets } from '../shared/recorderConfig'
 import { getRecorderSecretsPath, migrateLegacySecretsOnStartup } from './recorderSecrets'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
@@ -468,7 +469,15 @@ function openMonitorWallWindow(): void {
 // 加载配置（应用启动时调用；控制密码只回传 *** 占位，不回传明文或哈希）
 ipcMain.handle('config:load', async () => {
   const cfg = loadConfig()
-  return { success: true, data: { ...cfg, controlPassword: cfg.controlPassword ? PASSWORD_MASK : '' } }
+  return {
+    success: true,
+    data: {
+      ...cfg,
+      controlPassword: cfg.controlPassword ? PASSWORD_MASK : '',
+      // 录播平台 Cookie 只对主进程/引擎可见：回显渲染层一律脱敏为 ***（保存时原样回写=沿用已有密钥）
+      ...(cfg.recorder ? { recorder: maskRecorderSecrets(cfg.recorder) } : {})
+    }
+  }
 })
 
 // 保存配置（键白名单 + 类型校验 + 数值钳制；写盘失败真实返回失败；密码在 saveConfig 内哈希）

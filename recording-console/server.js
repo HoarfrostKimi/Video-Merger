@@ -344,6 +344,7 @@ async function normalizeRoom(r) {
     recordOkLabel,
     lastRecordMs: r.extra ? r.extra.lastRecordTime || null : null,
     createdAtMs: r.extra ? r.extra.createTimestamp || null : null,
+    overrides: r.overrides || null,
     sendToWebhook: !!r.sendToWebhook
   };
 }
@@ -551,6 +552,15 @@ async function handleApi(req, res, url) {
     });
   }
 
+  // 录制引擎实时指标：引擎未运行/不可达时返回 null，由前端显示「引擎未运行或暂时不可用」
+  if (p === '/api/engine/metrics' && method === 'GET') {
+    let metrics = null;
+    try {
+      metrics = await engineClient.getMetrics();
+    } catch (e) { /* 引擎不可达按未运行处理 */ }
+    return sendJson(res, 200, { metrics });
+  }
+
   if (p === '/api/rescan' && method === 'POST') {
     const rooms = await getRooms(true);
     if (rooms.list.length) await library.refreshHistory(rooms.list, true).catch(() => {});
@@ -725,7 +735,10 @@ async function handleApi(req, res, url) {
     const patch = {};
     if (body.remarks !== undefined) patch.remarks = body.remarks;
     if (body.autoCheck !== undefined) patch.disableAutoCheck = !body.autoCheck;
+    // 房间级覆写：null 表示清除覆写、跟随全局（quality/segment/recorderType）
     if (body.quality !== undefined) patch.quality = body.quality;
+    if (body.segment !== undefined) patch.segment = body.segment;
+    if (body.recorderType !== undefined) patch.recorderType = body.recorderType;
     try {
       // 暂停监控前把当前卡片上的头像/名字落到本地，避免上游不再返回 liveInfo 后丢失
       if (body.autoCheck === false) {

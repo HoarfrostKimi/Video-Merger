@@ -292,6 +292,13 @@ export async function createEngine(opts) {
       };
     }
     const msg = stateMsg.get(r.id);
+    // 房间级覆写（仅列出 rooms.json 里确实配置过的字段，供 UI 展示/编辑）
+    const rawRoom = roomsStore.get(r.id) || {};
+    const overrides = {};
+    for (const k of ['quality', 'segment', 'recorderType']) {
+      const v = rawRoom[k];
+      if (v !== undefined && v !== null && v !== '') overrides[k] = v;
+    }
     return {
       id: r.id,
       providerId: r.providerId,
@@ -308,7 +315,8 @@ export async function createEngine(opts) {
       tempStopIntervalCheck: !!r.tempStopIntervalCheck,
       onlyAudio: !!r.onlyAudio,
       stateMsg: msg?.msg || '',
-      stateMsgAt: msg?.at || null
+      stateMsgAt: msg?.at || null,
+      overrides
     };
   };
 
