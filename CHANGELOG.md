@@ -41,6 +41,7 @@
 - 录播优化第4批：媒体动态并发与低优先级、场次元数据sidecar、移除旧biliLive-tools配置回退与死代码、配置双端一致性守护
 - 录播优化收尾：Cookie 拆分到 secrets.json、移除 blt 命名兼容层、诊断报告接入引擎 /metrics
 - 彻底脱离旧 biliLive-tools：移除旧配置导入迁移、旧端口/旧环境变量/旧目录兜底与 vendor 改名 recorder-core
+- FFmpeg 路径支持 VM_FFMPEG_PATH 或 resources/bin/ffmpeg.exe 覆盖（便于换新版静态构建）
 
 ### 修复
 

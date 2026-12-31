@@ -83,7 +83,7 @@ src/
 │   ├── configUtils.ts           # 配置脱敏（密码 ***）、HTTP 允许修改的 7 键白名单、数值范围清洗
 │   ├── authUtils.ts             # scrypt 密码哈希、timingSafeEqual、内存 SessionStore、Cookie 解析
 │   ├── scan.ts / scanUtils.ts   # 双目录扫描合并、文件名解析、分组/录制中过滤、完整合并判定
-│   ├── ffmpeg.ts                # FFmpeg 合并/转码、进度行缓冲、磁盘预留、原子替换回滚、任务取消
+│   ├── ffmpeg.ts                # FFmpeg 合并/转码、进度行缓冲、磁盘预留、原子替换回滚、任务取消；路径优先 VM_FFMPEG_PATH → resources/bin/ffmpeg.exe → @ffmpeg-installer
 │   ├── cleanup.ts               # 自动清理（仅显式开启才执行，移回收站，TOCTOU 复查）
 │   ├── appLogger.ts             # 主进程运行日志：console 镜像落盘到 userData/logs、脱敏、按天/大小轮转、保留 7 天
 │   ├── mergedFiles.ts           # 已合并文件扫描与缓存（支持递归）

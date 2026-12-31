@@ -478,3 +478,5 @@
 - 引擎新增 `autoMerge.js`（分组/命名/FFmpeg concat 合并）与 `runDaemonAutoMerge` 30s tick；通过 `userData/app-heartbeat.json` 判断 App 是否在运行，关闭后自动接管合并（延迟 90s、仅 24h 内、去重/重试/输出已存在跳过），结果日志 `recorder/daemon-merges.jsonl`。
 - 主进程维护心跳（20s，退出写 stopped）并每 20s 用 `daemonMergeSync.ts` 增量导入后台合并结果到 `mergedSessions` + 系统通知。
 - 验证：`test:engine` 9 项、`test:recording` 113 项、Vitest（daemonMergeSync/autoMergeCompleted/recordingService/recorderEngine 等）33+ 项、双 tsc/ESLint/check:docs 通过（未跑全量 `check:all`/未打包）。
+
+- 补充：FFmpeg 路径支持 `VM_FFMPEG_PATH` 环境变量或随包 `resources/bin/ffmpeg.exe` 覆盖（可放入新版静态 FFmpeg 取代 2018 旧构建，无需改代码；默认仍回退 `@ffmpeg-installer`）。

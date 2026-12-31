@@ -7,8 +7,29 @@ import { tmpdir } from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 import { getErrorMessage } from '../shared/errorMessage'
 
-// 打包后路径在 app.asar 内，spawn 无法从 asar 虚拟文件系统启动 exe，需重定向到 unpacked 目录
-export const FFMPEG_PATH = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
+// FFmpeg 路径解析：优先环境变量 VM_FFMPEG_PATH → 随包 resources/bin/ffmpeg.exe（可手动放新版 ffmpeg 覆盖旧构建）→ @ffmpeg-installer。
+// 打包后 @ffmpeg-installer 路径在 app.asar 内，spawn 无法从 asar 虚拟文件系统启动 exe，需重定向到 unpacked 目录。
+function resolveFfmpegPath(): string {
+  const bundled = ffmpegInstaller.path.replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked')
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  const candidates = [
+    process.env.VM_FFMPEG_PATH,
+    resourcesPath ? join(resourcesPath, 'app.asar.unpacked', 'resources', 'bin', 'ffmpeg.exe') : '',
+    process.env.NODE_ENV === 'development' || !resourcesPath ? join(process.cwd(), 'resources', 'bin', 'ffmpeg.exe') : '',
+    bundled
+  ]
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    try {
+      if (existsSync(candidate)) return candidate
+    } catch {
+      /* 忽略不可访问的候选路径 */
+    }
+  }
+  return bundled
+}
+
+export const FFMPEG_PATH = resolveFfmpegPath()
 ffmpeg.setFfmpegPath(FFMPEG_PATH)
 
 // 活跃的 ffmpeg 子进程（合并与转换共用，所有任务都登记，支持退出时统一清理）
