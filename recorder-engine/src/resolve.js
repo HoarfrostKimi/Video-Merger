@@ -1,5 +1,5 @@
 // resolve.js - 把全局录制配置 + 房间级覆写解析成各平台 recorder 实例需要的完整配置
-// 逻辑对齐 biliLive-tools packages/shared/src/recorder/config.ts（全平台版），按之前约定固定不录弹幕/不附加额外产物。
+// 逻辑对齐 上游 packages/shared/src/recorder/config.ts（全平台版），按之前约定固定不录弹幕/不附加额外产物。
 
 const PLATFORM_CONFIG_KEY = {
   Bilibili: 'bilibili',

@@ -17,7 +17,7 @@ describe('HLS 默认并发上限（config 层）', () => {
   before(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'landash-hls-max-'));
     // 指向不存在的配置文件：config 模块走 DEFAULTS（模块在 require 时固化 CONFIG_PATH）
-    process.env.LAN_DASHBOARD_CONFIG = path.join(tmp, 'missing-config.json');
+    process.env.RECORDING_CONSOLE_CONFIG = path.join(tmp, 'missing-config.json');
     cfg = require('../src/config');
   });
 
@@ -49,7 +49,7 @@ describe('HLS 并发上限（用户显式配置优先）', () => {
     fs.writeFileSync(cfgPath, JSON.stringify({ hls: hlsOverride }), 'utf8');
     const script = `const cfg = require(${JSON.stringify(CONFIG_JS)}); process.stdout.write(String(cfg.get().hls.maxSessions));`;
     const out = execFileSync(process.execPath, ['-e', script], {
-      env: { ...process.env, LAN_DASHBOARD_CONFIG: cfgPath },
+      env: { ...process.env, RECORDING_CONSOLE_CONFIG: cfgPath },
       windowsHide: true
     });
     return parseInt(out.toString().trim(), 10);

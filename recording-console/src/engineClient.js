@@ -13,7 +13,14 @@ class EngineClientError extends Error {
 
 async function call(pathname, { method = 'GET', query, body, timeoutMs } = {}) {
   const c = cfg.get();
-  const url = new URL(c.engine.base + pathname);
+  const base = c.engine && typeof c.engine.base === 'string' ? c.engine.base : '';
+  if (!base) throw new EngineClientError('录制引擎地址未配置', 0, null);
+  let url;
+  try {
+    url = new URL(base + pathname);
+  } catch {
+    throw new EngineClientError(`录制引擎地址不合法（${base}）`, 0, null);
+  }
   if (query) {
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined || v === null || v === '') continue;
@@ -115,10 +122,12 @@ async function recordHistory(roomId, platform, { page = 1, pageSize = 100, start
 }
 
 async function ping() {
+  const base = cfg.get().engine && cfg.get().engine.base;
+  if (!base) return { ok: false, status: 0, error: '录制引擎地址未配置' };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
-    const res = await fetch(cfg.get().engine.base + '/', { signal: ctrl.signal });
+    const res = await fetch(base + '/', { signal: ctrl.signal });
     // 不消费响应体会占住连接；这里读掉（通常很小）再返回状态。
     await res.arrayBuffer().catch(() => {});
     clearTimeout(timer);

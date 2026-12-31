@@ -9,7 +9,7 @@ export interface RecordingRoom {
   platform?: string
   providerId?: string
   channelId?: string
-  /** 抖音直播间内部 id（biliLive-tools liveInfo.liveId），用于订阅实时弹幕 */
+  /** 抖音直播间内部 id（录制引擎 liveInfo.liveId），用于订阅实时弹幕 */
   liveId?: string
   title?: string
   url?: string

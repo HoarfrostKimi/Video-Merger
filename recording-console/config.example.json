@@ -5,7 +5,7 @@
     "token": ""
   },
   "engine": {
-    "base": "http://127.0.0.1:18010",
+    "base": "",
     "timeoutMs": 20000
   },
   "recordRoots": [

@@ -1,4 +1,4 @@
-// liveStream.ts - 直播流取址：直连 biliLive-tools 返回的原始直播地址（FLV/HLS），服务端 ffmpeg 转 HLS 只作兜底
+// liveStream.ts - 直播流取址：直连 上游 返回的原始直播地址（FLV/HLS），服务端 ffmpeg 转 HLS 只作兜底
 import {
   RecordingRequestError,
   recRequest,
@@ -18,7 +18,7 @@ export function detectLiveProtocol(url: string): LiveProtocol {
   return pathname.endsWith('.m3u8') ? 'hls' : 'flv'
 }
 
-/** 向录播服务要直播间的原始直播地址（biliLive-tools 原链接，不经过本地 ffmpeg 转封装）。 */
+/** 向录播服务要直播间的原始直播地址（上游 原链接，不经过本地 ffmpeg 转封装）。 */
 export async function requestRoomLiveSource(roomId: string): Promise<LiveSource> {
   const res = await recRequest<{ url?: string; protocol?: string }>(
     `/api/rooms/${encodeURIComponent(roomId)}/stream`,

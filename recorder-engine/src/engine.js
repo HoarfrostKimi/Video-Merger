@@ -9,20 +9,20 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 const eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
 eventLoopHistogram.enable();
 
-// 录制后端源码整包拷自 biliLive-tools 4.3.0（GitHub fork Softmoonlit/biliLive-tools），位于 recorder-engine/vendor/biliLive-tools
+// 录制后端源码整包拷自上游开源录制组件（见 recorder-engine/vendor/recorder-core/PATCHES.md 来源与许可），位于 recorder-engine/vendor/recorder-core
 import {
   createRecorderManager,
   setFFMPEGPath,
   setMesioPath,
   setBililivePath,
   FFmpegDownloader
-} from '../vendor/biliLive-tools/packages/liveManager/src/index.ts';
-import { provider as providerForDouYu } from '../vendor/biliLive-tools/packages/DouYuRecorder/src/index.ts';
-import { provider as providerForHuYa } from '../vendor/biliLive-tools/packages/HuYaRecorder/src/index.ts';
-import { provider as providerForBiliBili } from '../vendor/biliLive-tools/packages/BilibiliRecorder/src/index.ts';
-import { provider as providerForDouYin } from '../vendor/biliLive-tools/packages/DouYinRecorder/src/index.ts';
-import { provider as providerForXHS } from '../vendor/biliLive-tools/packages/XHSRecorder/src/index.ts';
-import { provider as providerForTikTok } from '../vendor/biliLive-tools/packages/TikTokRecorder/src/index.ts';
+} from '../vendor/recorder-core/packages/liveManager/src/index.ts';
+import { provider as providerForDouYu } from '../vendor/recorder-core/packages/DouYuRecorder/src/index.ts';
+import { provider as providerForHuYa } from '../vendor/recorder-core/packages/HuYaRecorder/src/index.ts';
+import { provider as providerForBiliBili } from '../vendor/recorder-core/packages/BilibiliRecorder/src/index.ts';
+import { provider as providerForDouYin } from '../vendor/recorder-core/packages/DouYinRecorder/src/index.ts';
+import { provider as providerForXHS } from '../vendor/recorder-core/packages/XHSRecorder/src/index.ts';
+import { provider as providerForTikTok } from '../vendor/recorder-core/packages/TikTokRecorder/src/index.ts';
 
 import { readAppConfig, resolveRecorderConfigFromApp, readRecorderSecrets, applySecretCookies } from './config.js';
 import { resolveRoomConfig, pickRoomFields, isSupportedProvider } from './resolve.js';
@@ -52,7 +52,7 @@ function clonePlain(obj) {
 }
 
 /**
- * 修正 ffmpeg 停止方式：biliLive-tools 对 .ts 输出发 SIGINT，但老版 ffmpeg（App 内置 2018 构建）
+ * 修正 ffmpeg 停止方式：上游 对 .ts 输出发 SIGINT，但老版 ffmpeg（App 内置 2018 构建）
  * 在 Windows 上收到 SIGINT 会直接退出、不刷盘，留下 0 字节文件；统一改为写 q 并等到进程退出后再收尾改名。
  */
 function patchFfmpegDownloaderStop() {

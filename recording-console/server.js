@@ -1002,7 +1002,7 @@ const server = http.createServer(async (req, res) => {
 
 const c = cfg.get();
 server.on('error', (e) => {
-  console.error(`[lan-dashboard] 主服务启动失败（${c.host}:${c.port}）：${e.message}`);
+  console.error(`[recording-console] 主服务启动失败（${c.host}:${c.port}）：${e.message}`);
   shutdown('server error', 1);
 });
 server.listen(c.port, c.host, () => {
@@ -1023,7 +1023,7 @@ let shuttingDown = false;
 function shutdown(reason, code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`[lan-dashboard] 退出：${reason}`);
+  console.log(`[recording-console] 退出：${reason}`);
   if (loopTimer) clearTimeout(loopTimer);
   try {
     server.close();
@@ -1059,10 +1059,10 @@ process.on('exit', () => {
   } catch (e) { /* ignore */ }
 });
 process.on('uncaughtException', (e) => {
-  console.error('[lan-dashboard] uncaught:', (e && e.stack) || e);
+  console.error('[recording-console] uncaught:', (e && e.stack) || e);
   shutdown('uncaughtException', 1);
 });
 process.on('unhandledRejection', (e) => {
   // 后台扫描/网络请求偶发 reject 不应直接杀掉整个面板；记录完整堆栈到日志，服务继续运行
-  console.error('[lan-dashboard] unhandledRejection（仅记录不退出）:', (e && e.stack) || e);
+  console.error('[recording-console] unhandledRejection（仅记录不退出）:', (e && e.stack) || e);
 });

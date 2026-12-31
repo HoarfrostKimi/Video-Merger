@@ -278,7 +278,7 @@ function setActiveRecordingCount(n) {
   try {
     const baseRemux = cfg.get().remuxConcurrency || 2;
     const baseHls = (cfg.get().hls && cfg.get().hls.maxSessions) || 4;
-    console.log(`[lan-dashboard] 活跃录制 ${prev} -> ${next}：转封装并发上限 ${computeRemuxLimit(baseRemux, next)}，HLS 会话上限 ${computeHlsMaxSessions(baseHls, next)}`);
+    console.log(`[recording-console] 活跃录制 ${prev} -> ${next}：转封装并发上限 ${computeRemuxLimit(baseRemux, next)}，HLS 会话上限 ${computeHlsMaxSessions(baseHls, next)}`);
   } catch (e) {
     /* 日志失败不影响调度 */
   }
@@ -716,7 +716,7 @@ async function cleanupMp4Cache() {
         keptBytes -= e.size;
         removed.push(e.name);
       }
-      if (removed.length) console.log(`[lan-dashboard] mp4 缓存清理 ${removed.length} 个文件，释放约 ${Math.round((total - keptBytes) / 1024 / 1024)} MB`);
+      if (removed.length) console.log(`[recording-console] mp4 缓存清理 ${removed.length} 个文件，释放约 ${Math.round((total - keptBytes) / 1024 / 1024)} MB`);
     } catch (e) {
       /* ignore */
     }
@@ -763,7 +763,7 @@ function healStalePlaylists() {
       } catch (e) {
         /* 删不动就靠 startHls 清目录兜底 */
       }
-      console.log(`[lan-dashboard] ${s.key} 转流进程已退出（${s.exitCode ?? 'error'}），重新拉起这一路跟录`);
+      console.log(`[recording-console] ${s.key} 转流进程已退出（${s.exitCode ?? 'error'}），重新拉起这一路跟录`);
       const params = s.restart;
       stopHls(s.key);
       startHls(s.key, params).catch(() => {}).finally(() => {
@@ -783,7 +783,7 @@ function healStalePlaylists() {
       } catch (e) {
         /* 挪不动就靠重启时的清目录 */
       }
-      console.log(`[lan-dashboard] ${s.key} 播放列表停更 ${Math.round((now - st.mtimeMs) / 1000)} 秒，重启这一路转流`);
+      console.log(`[recording-console] ${s.key} 播放列表停更 ${Math.round((now - st.mtimeMs) / 1000)} 秒，重启这一路转流`);
       const params = s.restart;
       stopHls(s.key);
       startHls(s.key, params).catch(() => {}).finally(() => {

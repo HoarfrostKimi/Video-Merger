@@ -79,7 +79,7 @@
 | --- | --- | --- |
 | `port` / `host` | 主服务端口与监听地址 | `8080` / `0.0.0.0` |
 | `auth.token` | 访问口令，留空免登录 | `""` |
-| `engine.base` | 内置录制引擎接口 | `http://127.0.0.1:18010` |
+| `engine.base` | 内置录制引擎接口（运行时由主进程写入） | 空 |
 | `engine.token` | 引擎访问 token（由主进程写入运行时配置） | `""` |
 | `engine.timeoutMs` | 请求引擎接口超时（毫秒） | `20000` |
 | `recordRoots` | 录制文件根目录 | `D:\抖音`、`D:\Bilibili` |
@@ -127,7 +127,7 @@
 ## 五、目录结构
 
 ```
-lan-dashboard/
+recording-console/
 ├─ server.js            主服务（/api + /media + /go/merger；无前端页面）
 ├─ src/
 │  ├─ config.js         配置与合并 App 配置读取（ffmpeg/ffprobe 路径只认运行时配置）

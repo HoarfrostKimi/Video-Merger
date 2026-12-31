@@ -14,7 +14,7 @@ const path = require('path');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-index-test-'));
 const CONFIG_PATH = path.join(tmp, 'config.json');
-process.env.LAN_DASHBOARD_CONFIG = CONFIG_PATH;
+process.env.RECORDING_CONSOLE_CONFIG = CONFIG_PATH;
 
 const BASE_TIME = new Date(2026, 10, 1, 12, 0, 0, 0).getTime();
 

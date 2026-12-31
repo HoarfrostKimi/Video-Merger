@@ -87,7 +87,7 @@ type DanmakuRoomLike = Partial<
 
 /**
  * 从房间列表挑出需要订阅真实弹幕的直播间：
- * 只在直播中、平台为抖音、频道标识非空；携带 biliLive-tools 的 liveId 供主进程免二次解析；按 roomId 去重。
+ * 只在直播中、平台为抖音、频道标识非空；携带 上游的 liveId 供主进程免二次解析；按 roomId 去重。
  */
 export function collectDanmakuTargets(rooms: DanmakuRoomLike[]): DanmakuTarget[] {
   const out: DanmakuTarget[] = []

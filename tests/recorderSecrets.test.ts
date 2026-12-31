@@ -15,7 +15,6 @@ import {
   stripRecorderCookiesForDisk,
   syncRecorderCookiesToSecrets
 } from '../src/main/recorderSecrets'
-import { migrateLegacyRecorderOnStartup } from '../src/main/recorderMigration'
 
 function withTmp(fn: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'vm-secrets-'))
@@ -133,30 +132,6 @@ describe('启动搬迁旧明文 Cookie', () => {
       // 幂等：第二次不再写入
       const res2 = migrateLegacySecretsOnStartup(dir)
       expect(res2).toEqual({ changedConfig: false, changedRooms: false, platformCookies: 0, roomCookies: 0 })
-    })
-  })
-
-  it('旧 biliLive-tools 迁移：平台/房间 Cookie 进 secrets.json，保存的 recorder 与 rooms.json 不含明文', () => {
-    withTmp((dir) => {
-      const legacyPath = join(dir, 'legacy.json')
-      writeFileSync(legacyPath, JSON.stringify({
-        recorder: { savePath: 'D://', autoRecord: false, douyin: { cookie: 'ttwid=legacy' } },
-        recorders: [{ id: 'r1', providerId: 'DouYin', channelId: '9', remarks: '甲', cookie: 'room=legacy' }]
-      }))
-      let saved: ReturnType<typeof sanitizeRecorderConfig> | null = null
-      const res = migrateLegacyRecorderOnStartup({
-        legacyConfigPath: legacyPath,
-        userDataDir: dir,
-        hasRecorderConfig: false,
-        saveRecorder: (r) => { saved = r; return true }
-      })
-      expect(res.migrated).toBe(true)
-      expect(saved!.douyin.cookie).toBe('')
-      const rooms = JSON.parse(readFileSync(join(dir, 'recorder', 'rooms.json'), 'utf-8'))
-      expect(rooms.rooms[0]).not.toHaveProperty('cookie')
-      const secrets = loadRecorderSecrets(getRecorderSecretsPath(dir))
-      expect(secrets.platformCookies.douyin).toBe('ttwid=legacy')
-      expect(secrets.roomCookies['DouYin|9']).toBe('room=legacy')
     })
   })
 })

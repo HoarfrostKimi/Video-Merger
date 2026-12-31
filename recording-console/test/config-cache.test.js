@@ -17,7 +17,7 @@ before(() => {
     port: 18099, host: '127.0.0.1',
     merger: { base: 'http://127.0.0.1:1', configPaths: [mergerCfgPath] }
   }));
-  process.env.LAN_DASHBOARD_CONFIG = cfgPath;
+  process.env.RECORDING_CONSOLE_CONFIG = cfgPath;
   cfg = require('../src/config');
 });
 after(() => { fs.rmSync(tmp, { recursive: true, force: true }); });

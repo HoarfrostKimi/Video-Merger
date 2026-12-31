@@ -28,7 +28,7 @@ export interface RecordingRuntimePaths {
   /** 内置 FFmpeg 可执行文件（录制引擎与预览转封装共用） */
   ffmpegPath?: string
   ffprobePath?: string
-  /** biliLive-tools 专用录制引擎（BililiveRecorder.Cli.exe，recorderType=bililive） */
+  /** 专用录制引擎（BililiveRecorder.Cli.exe，recorderType=bililive） */
   bililivePath?: string
   /** mesio 下载器（recorderType=mesio） */
   mesioPath?: string
@@ -292,7 +292,7 @@ export function buildRecordingRuntimeConfig(
     auth: { token: '' },
     engine: {
       ...prevEngine,
-      base: engine?.base || (typeof prevEngine.base === 'string' && prevEngine.base ? prevEngine.base : 'http://127.0.0.1:18010'),
+      base: engine?.base || (typeof prevEngine.base === 'string' ? prevEngine.base : ''),
       token: engine?.token ?? (typeof prevEngine.token === 'string' ? prevEngine.token : ''),
       timeoutMs: typeof prevEngine.timeoutMs === 'number' ? prevEngine.timeoutMs : 20000,
     },
@@ -357,6 +357,7 @@ function setError(message: string): void {
 }
 
 export async function probeRecorderEngine(base: string, timeoutMs = 1200): Promise<boolean> {
+  if (!base) return false
   try {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), timeoutMs)
@@ -440,7 +441,7 @@ async function startInternal(paths: RecordingRuntimePaths, appConfig: AppConfig)
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: '1',
-          LAN_DASHBOARD_CONFIG: configPath,
+          RECORDING_CONSOLE_CONFIG: configPath,
         },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       })
@@ -629,8 +630,8 @@ export function stopRecordingConsole(): Promise<void> {
 
 /** 查询状态时顺带探测内置录制引擎：引擎掉线不影响控制台加载，但要给用户明确提示。 */
 export async function getRecordingConsoleStatus(): Promise<RecordingConsoleStatus> {
-  const engineBase = currentConfig?.engine.base || 'http://127.0.0.1:18010'
-  const engineOnline = await probeRecorderEngine(engineBase)
+  const engineBase = currentConfig?.engine.base || ''
+  const engineOnline = engineBase ? await probeRecorderEngine(engineBase) : false
   return statusSnapshot(engineOnline)
 }
 

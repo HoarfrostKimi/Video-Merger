@@ -1,8 +1,8 @@
 'use strict';
 // MP4 缓存容量上限（含当前版本）回归测试。
 // 本文件由 node --test 在独立子进程中执行：在 require config/media 之前先把
-// LAN_DASHBOARD_CONFIG 指向临时配置、cacheDir 指向系统临时目录，
-// 绝不读写真实的 lan-dashboard/cache 或 config.json。
+// RECORDING_CONSOLE_CONFIG 指向临时配置、cacheDir 指向系统临时目录，
+// 绝不读写真实的 recording-console/cache 或 config.json。
 const { test, describe, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -27,7 +27,7 @@ fs.writeFileSync(
   }),
   'utf8'
 );
-process.env.LAN_DASHBOARD_CONFIG = cfgPath;
+process.env.RECORDING_CONSOLE_CONFIG = cfgPath;
 
 const cfg = require('../src/config');
 const media = require('../src/media');

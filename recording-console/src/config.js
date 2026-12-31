@@ -6,7 +6,7 @@ const { readJson, writeJson } = require('./util');
 
 const ROOT = path.join(__dirname, '..');
 // 测试/多实例 seam：可用环境变量指向另一份配置；不设置时行为与原来完全一致
-const CONFIG_PATH = process.env.LAN_DASHBOARD_CONFIG || path.join(ROOT, 'config.json');
+const CONFIG_PATH = process.env.RECORDING_CONSOLE_CONFIG || path.join(ROOT, 'config.json');
 // 默认配置不绑定具体用户名；Windows 上优先用 APPDATA，其他系统退回用户目录。
 const APP_DATA = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
 
@@ -17,7 +17,8 @@ const DEFAULTS = {
   auth: { token: '' },
   // 内置录制引擎（recorder-engine）的 HTTP 接口与访问 token（token 由主进程写入运行时配置）
   engine: {
-    base: 'http://127.0.0.1:18010',
+    // 运行时由主进程写入实际引擎地址（userData/recording-console/config.json）；缺省为空，避免误连外部端口
+    base: '',
     timeoutMs: 20000
   },
   // 录制文件根目录（{platform}/{owner}/... 结构）
@@ -79,7 +80,7 @@ function get() {
   try {
     raw = fs.readFileSync(CONFIG_PATH, 'utf8');
   } catch (e) {
-    console.error(`[lan-dashboard] 读取配置文件失败（${CONFIG_PATH}）：${e.message}，本次使用默认配置`);
+    console.error(`[recording-console] 读取配置文件失败（${CONFIG_PATH}）：${e.message}，本次使用默认配置`);
     cfg = JSON.parse(JSON.stringify(DEFAULTS));
     return cfg;
   }
@@ -92,9 +93,9 @@ function get() {
     const backup = `${CONFIG_PATH}.corrupt-${Date.now()}.bak`;
     try {
       fs.writeFileSync(backup, raw, 'utf8');
-      console.error(`[lan-dashboard] 配置文件解析失败（${e.message}），已备份到 ${backup}，本次使用默认配置`);
+      console.error(`[recording-console] 配置文件解析失败（${e.message}），已备份到 ${backup}，本次使用默认配置`);
     } catch (e2) {
-      console.error(`[lan-dashboard] 配置文件解析失败（${e.message}），且备份失败：${e2.message}`);
+      console.error(`[recording-console] 配置文件解析失败（${e.message}），且备份失败：${e2.message}`);
     }
     cfg = JSON.parse(JSON.stringify(DEFAULTS));
     try {

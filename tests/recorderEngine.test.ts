@@ -10,11 +10,6 @@ import {
 } from '../src/shared/recorderConfig'
 import { sanitizeConfigPatch } from '../src/main/configUtils'
 import {
-  buildLegacyRecorderImport,
-  extractLegacyRooms,
-  migrateLegacyRecorderOnStartup
-} from '../src/main/recorderMigration'
-import {
   getRecorderDataDir,
   getRecordingConsoleStatus,
   startRecordingConsole,
@@ -72,78 +67,6 @@ describe('录播配置模型与校验', () => {
     const httpPatch = sanitizeConfigPatch({ recorder: RECORDER_DEFAULTS, autoOpenFolder: true }, { http: true })
     expect(httpPatch).not.toHaveProperty('recorder')
     expect(httpPatch.autoOpenFolder).toBe(true)
-  })
-})
-
-describe('旧 biliLive-tools 配置迁移', () => {
-  it('只保留支持的平台房间、过滤已移除功能字段与重复/无效记录', () => {
-    const { rooms, skippedRooms } = extractLegacyRooms([
-      { id: 'a', providerId: 'DouYin', channelId: 123, remarks: '甲', saveGiftDanma: true, sendToWebhook: true, recorderType: 'bililive', cookie: 'c1' },
-      { id: 'b', providerId: 'DouYin', channelId: '123', remarks: '重复' },
-      { id: 'c', providerId: 'Bilibili', channelId: '456', remarks: '乙', handleTime: [null, null], titleKeywords: 'x' },
-      { id: 'd', providerId: 'Kuaishou', channelId: '789' },
-      { providerId: undefined, channelId: undefined }
-    ])
-    expect(rooms).toHaveLength(2)
-    expect(skippedRooms).toBe(3)
-    expect(rooms[0].channelId).toBe('123')
-    expect(rooms[0].recorderType).toBe('bililive')
-    expect(rooms[0]).not.toHaveProperty('saveGiftDanma')
-    expect(rooms[0]).not.toHaveProperty('sendToWebhook')
-    expect(rooms[0].cookie).toBe('c1')
-    expect(rooms[1]).not.toHaveProperty('titleKeywords')
-    expect(rooms[1]).not.toHaveProperty('handleTime')
-  })
-
-  it('buildLegacyRecorderImport 映射旧 recorder 配置并忽略无 recorder 的旧配置', () => {
-    const parsed = buildLegacyRecorderImport({
-      recorder: { savePath: 'D:\\', autoRecord: true, checkInterval: 20, maxThreadCount: 6, waitTime: 500, segment: '90', recorderType: 'bililive', bilibili: { quality: 20000 } },
-      recorders: [{ id: 'r1', providerId: 'Bilibili', channelId: '25613716', remarks: 'x' }]
-    })
-    expect(parsed).not.toBeNull()
-    expect(parsed!.recorder.savePath).toBe('D:\\')
-    expect(parsed!.recorder.segment).toBe(90)
-    expect(parsed!.recorder.bilibili.quality).toBe(20000)
-    expect(parsed!.rooms).toHaveLength(1)
-    expect(buildLegacyRecorderImport({ tools: {} })).toBeNull()
-  })
-
-  it('一次性迁移写 rooms.json、保存 recorder 并留下标记，之后不重复导入', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'vm-rec-migrate-'))
-    try {
-      const legacyPath = join(tmp, 'legacy.json')
-      writeFileSync(legacyPath, JSON.stringify({
-        recorder: { savePath: 'D:\\', autoRecord: false },
-        recorders: [{ id: 'r1', providerId: 'DouYin', channelId: '1', remarks: '甲' }]
-      }))
-      let saved: unknown = null
-      const res = migrateLegacyRecorderOnStartup({
-        legacyConfigPath: legacyPath,
-        userDataDir: tmp,
-        hasRecorderConfig: false,
-        saveRecorder: (r) => { saved = r; return true }
-      })
-      expect(res.migrated).toBe(true)
-      expect(res.roomCount).toBe(1)
-      expect(saved).not.toBeNull()
-      const rooms = JSON.parse(readFileSync(join(getRecorderDataDir(tmp), 'rooms.json'), 'utf-8'))
-      expect(rooms.rooms).toHaveLength(1)
-      expect(existsSync(join(getRecorderDataDir(tmp), 'legacy-import.json'))).toBe(true)
-      expect(existsSync(res.backupPath!)).toBe(true)
-
-      let savedAgain = false
-      const second = migrateLegacyRecorderOnStartup({
-        legacyConfigPath: legacyPath,
-        userDataDir: tmp,
-        hasRecorderConfig: false,
-        saveRecorder: () => { savedAgain = true; return true }
-      })
-      expect(second.migrated).toBe(false)
-      expect(second.reason).toBe('already-imported')
-      expect(savedAgain).toBe(false)
-    } finally {
-      rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-    }
   })
 })
 

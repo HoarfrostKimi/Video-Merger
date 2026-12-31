@@ -291,7 +291,7 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
         isFlv = false
         key = res.key
       } else {
-        // 主线路：biliLive-tools 原始直播链接（FLV 直连 mpegts.js，延迟最低）
+        // 主线路：上游 原始直播链接（FLV 直连 mpegts.js，延迟最低）
         const source = await requestRoomLiveSource(roomId)
         url = source.url
         isFlv = source.protocol === 'flv'

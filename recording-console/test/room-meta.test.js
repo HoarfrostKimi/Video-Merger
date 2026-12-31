@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'landash-roommeta-'));
-process.env.LAN_DASHBOARD_CONFIG = path.join(tmp, 'config.json');
+process.env.RECORDING_CONSOLE_CONFIG = path.join(tmp, 'config.json');
 const roomMeta = require('../src/roomMeta');
 
 after(() => {

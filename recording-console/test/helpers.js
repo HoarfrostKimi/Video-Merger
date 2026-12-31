@@ -101,11 +101,6 @@ function sessionFileName(i, ext = '.mp4', title = '测试标题') {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-000 ${title}${i}${ext}`;
 }
 
-// 旧 biliLive-tools 安装目录：仅作为本机测试找二进制的最后兜底，产品代码不再读取它
-function legacyDesktopBinDir() {
-  return path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'biliLive-tools', 'resources', 'app.asar.unpacked', 'resources', 'bin');
-}
-
 function onPath(cmd) {
   try {
     const r = spawnSync(cmd, ['-version'], { timeout: 10000, windowsHide: true, stdio: 'ignore' });
@@ -115,30 +110,20 @@ function onPath(cmd) {
   }
 }
 
-// 测试用二进制发现：ffmpeg 优先取 App 自带的 @ffmpeg-installer/ffmpeg；
-// ffprobe 先探测 PATH，再试旧桌面端安装目录（没有则 null，调用方自行 skip）。
+// 测试用二进制发现：ffmpeg 优先取 App 自带的 @ffmpeg-installer/ffmpeg（可用 RECORDING_CONSOLE_TEST_FFMPEG 覆盖）；
+// ffprobe 探测 PATH（没有则 null，调用方自行 skip）。
 function findFfmpeg() {
   let ffmpeg = null;
-  // 本地诊断用：LANDASH_TEST_FFMPEG 指定别的 ffmpeg（例如系统 PATH 里更新的构建），默认不设置
-  if (process.env.LANDASH_TEST_FFMPEG && fs.existsSync(process.env.LANDASH_TEST_FFMPEG)) ffmpeg = process.env.LANDASH_TEST_FFMPEG;
+  // 本地诊断用：RECORDING_CONSOLE_TEST_FFMPEG 指定别的 ffmpeg（例如系统 PATH 里更新的构建），默认不设置
+  if (process.env.RECORDING_CONSOLE_TEST_FFMPEG && fs.existsSync(process.env.RECORDING_CONSOLE_TEST_FFMPEG)) ffmpeg = process.env.RECORDING_CONSOLE_TEST_FFMPEG;
   if (!ffmpeg) try {
     const p = require('@ffmpeg-installer/ffmpeg').path;
     if (p && fs.existsSync(p)) ffmpeg = p;
   } catch (e) {
     /* 没装 @ffmpeg-installer 就继续找本机 */
   }
-  if (!ffmpeg) {
-    const legacy = path.join(legacyDesktopBinDir(), 'ffmpeg.exe');
-    if (fs.existsSync(legacy)) ffmpeg = legacy;
-  }
   if (!ffmpeg) return null;
-  let ffprobe = null;
-  if (onPath('ffprobe')) {
-    ffprobe = 'ffprobe';
-  } else {
-    const legacy = path.join(legacyDesktopBinDir(), 'ffprobe.exe');
-    if (fs.existsSync(legacy)) ffprobe = legacy;
-  }
+  const ffprobe = onPath('ffprobe') ? 'ffprobe' : null;
   return { ffmpeg, ffprobe };
 }
 
@@ -219,7 +204,7 @@ async function startDashboard(opts = {}) {
   }));
 
   const proc = fork(SERVER, [], {
-    env: { ...process.env, LAN_DASHBOARD_CONFIG: cfgPath },
+    env: { ...process.env, RECORDING_CONSOLE_CONFIG: cfgPath },
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     windowsHide: true
   });

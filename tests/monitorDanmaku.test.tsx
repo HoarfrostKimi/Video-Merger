@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 监控室抖音实时弹幕：biliLive-tools 同款协议解包/签名/订阅筛选纯逻辑 + 页面显示隐藏、无底部进度条
+// 监控室抖音实时弹幕：上游 同款协议解包/签名/订阅筛选纯逻辑 + 页面显示隐藏、无底部进度条
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import React from 'react'
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
@@ -149,7 +149,7 @@ describe('monitorDanmaku 纯逻辑', () => {
   })
 })
 
-describe('douyinDanmaku 协议与签名（biliLive-tools 同款）', () => {
+describe('douyinDanmaku 协议与签名（上游 同款）', () => {
   it('解包 gzip PushFrame → Response → WebcastChatMessage 并生成 ACK', () => {
     const chat = makeChatPayload('  主播好厉害  ', '观众甲')
     const response = makeResponse(
@@ -181,7 +181,7 @@ describe('douyinDanmaku 协议与签名（biliLive-tools 同款）', () => {
     expect(decodeDouyinChatMessage(Buffer.from([0xff, 0xff]))).toBeNull()
   })
 
-  it('按 biliLive-tools 参数生成抖音 WSS 地址（含 room_id、signature 与 webmssdk 签名）', () => {
+  it('按 上游 参数生成抖音 WSS 地址（含 room_id、signature 与 webmssdk 签名）', () => {
     const url = buildDouyinWsUrl('7725405736699743010')
     const parsed = new URL(url)
     expect(parsed.protocol).toBe('wss:')

@@ -162,7 +162,7 @@ export function createHistoryStore(dataDir) {
       return update(id, patch);
     },
 
-    /** 兼容旧命名（biliLive-tools 里就是拼错的 upadteLive）；按文件与 live_id 定位 */
+    /** 兼容旧命名（上游 里就是拼错的 upadteLive）；按文件与 live_id 定位 */
     upadteLive(query, patch) {
       const rec = findRecord(query || {});
       if (!rec) return null;

@@ -1,4 +1,4 @@
-// douyinDanmaku.ts - 抖音直播弹幕：沿用 biliLive-tools 的 DouYinDanma 方式（网页 Cookie + webmssdk 签名 + webcast/im/push/v2）
+// douyinDanmaku.ts - 抖音直播弹幕：沿用 上游的 DouYinDanma 方式（网页 Cookie + webmssdk 签名 + webcast/im/push/v2）
 // 主进程维护长连接并按窗口订阅转发，仅做弹幕文本解析；不包含任何其它平台逻辑。
 import { createHash } from 'crypto'
 import { gunzipSync } from 'zlib'
@@ -27,7 +27,7 @@ const LIVE_ID_RE = /^\d{6,25}$/
 export interface DouyinDanmakuTarget {
   roomId: string
   channelId: string
-  /** 直播间内部 id（对应 biliLive-tools liveInfo.liveId）；缺省时由主进程从直播间页面解析 */
+  /** 直播间内部 id（对应 上游 liveInfo.liveId）；缺省时由主进程从直播间页面解析 */
   liveId?: string
 }
 
@@ -174,7 +174,7 @@ export function decodeDouyinChatMessage(payload: Buffer): ParsedDouyinDanmaku | 
   return { text, user }
 }
 
-/** 构造 ACK 帧：与 biliLive-tools 的 DouYinDanmaClient 一致，PushFrame{logId, payloadType: internalExt}。 */
+/** 构造 ACK 帧：与 上游的 DouYinDanmaClient 一致，PushFrame{logId, payloadType: internalExt}。 */
 function buildDouyinAck(logId: bigint, internalExt: string): Buffer {
   const parts: Buffer[] = []
   if (logId !== 0n) parts.push(encodeVarintField(2, logId))
@@ -233,13 +233,13 @@ export function decodeDouyinPushFrame(raw: Buffer): DecodedDouyinFrame {
   return { messages, ack: ack && ack.length > 0 ? ack : null }
 }
 
-/** 生成随机 user_unique_id（与 biliLive-tools 相同范围）。 */
+/** 生成随机 user_unique_id（与 上游 相同范围）。 */
 export function getDouyinUserUniqueId(): string {
   const value = BigInt(Math.floor(Math.random() * 0x9b6e64a8ec60000)) + 0x654ecf52ac5a0000n
   return value.toString()
 }
 
-/** 按 biliLive-tools 的 getXMsStub：把签名参数拼成 k=v 用逗号连接后取 md5。 */
+/** 按 上游的 getXMsStub：把签名参数拼成 k=v 用逗号连接后取 md5。 */
 export function buildDouyinXMsStub(params: Record<string, string | number>): string {
   const raw = Object.entries(params)
     .map(([key, value]) => `${key}=${value}`)
@@ -261,7 +261,7 @@ function loadDouyinGetSign(): GetSignFn {
   return cachedGetSign
 }
 
-/** 用抖音 webmssdk 计算 WebSocket signature（失败时返回全零占位，与 biliLive-tools 一致）。 */
+/** 用抖音 webmssdk 计算 WebSocket signature（失败时返回全零占位，与 上游 一致）。 */
 export function createDouyinSignature(xMsStub: string): string {
   try {
     const signature = loadDouyinGetSign()(xMsStub)
@@ -271,7 +271,7 @@ export function createDouyinSignature(xMsStub: string): string {
   }
 }
 
-/** 构造抖音弹幕 WebSocket 连接地址（沿用 biliLive-tools DouYinDanmaClient.getWsInfo 的参数）。 */
+/** 构造抖音弹幕 WebSocket 连接地址（沿用 上游 DouYinDanmaClient.getWsInfo 的参数）。 */
 export function buildDouyinWsUrl(liveId: string, host: string = DOUYIN_WS_HOST): string {
   const userUniqueId = getDouyinUserUniqueId()
   const versionCode = 180800
@@ -327,7 +327,7 @@ export function buildDouyinWsUrl(liveId: string, host: string = DOUYIN_WS_HOST):
 
 let cookieCache: { cookies: string; at: number } | null = null
 
-/** 取抖音游客 Cookie（ttwid 等），沿用 biliLive-tools 的 live.douyin.com 首页 Set-Cookie 方式并缓存 1 小时。 */
+/** 取抖音游客 Cookie（ttwid 等），沿用 上游的 live.douyin.com 首页 Set-Cookie 方式并缓存 1 小时。 */
 export async function getDouyinCookie(): Promise<string> {
   const now = Date.now()
   if (cookieCache && now - cookieCache.at < COOKIE_TTL_MS) return cookieCache.cookies
@@ -403,7 +403,7 @@ export async function resolveDouyinLiveId(channelId: string, cookie?: string): P
   }
 }
 
-/** 单个抖音直播间的弹幕长连接：沿用 biliLive-tools 的 Cookie + 签名 WSS + 心跳/ACK/重连策略。 */
+/** 单个抖音直播间的弹幕长连接：沿用 上游的 Cookie + 签名 WSS + 心跳/ACK/重连策略。 */
 class DouyinDanmakuConnection {
   private readonly target: DouyinDanmakuTarget
   private readonly onChat: (msg: ParsedDouyinDanmaku & { channelId: string }) => void

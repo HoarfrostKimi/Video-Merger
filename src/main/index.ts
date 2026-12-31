@@ -48,9 +48,7 @@ import { sanitizeConfigPatch } from './configUtils'
 import { getInputFolders } from '../shared/inputFolders'
 import { getIsMerging, setIsMerging } from './mergeState'
 import { type AppConfig, loadConfig, saveConfig, invalidateConfigCache, startConfigWatcher, stopConfigWatcher, getConfigPath } from './config'
-import { migrateLegacyRecorderOnStartup } from './recorderMigration'
 import { getRecorderSecretsPath, migrateLegacySecretsOnStartup } from './recorderSecrets'
-import { sanitizeRecorderConfig } from '../shared/recorderConfig'
 import { registerSystemInfoIpc } from './ipc/systemInfoIpc'
 import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsStore'
 import { installMainLogger, installConsoleBridge, flushAppLogs, appendAppLog } from './appLogger'
@@ -1645,21 +1643,6 @@ app.whenReady().then(() => {
     console.warn('[App] 录播 Cookie 迁移失败:', e)
   }
   const config = loadConfig()
-  // 首次启动把旧 biliLive-tools 的录播设置/房间列表一次性导入本 App 配置（仅自用迁移，原文件保留备份）
-  try {
-    const migration = migrateLegacyRecorderOnStartup({
-      userDataDir: app.getPath('userData'),
-      hasRecorderConfig: !!config.recorder,
-      saveRecorder: (recorder) => saveConfig({ recorder: sanitizeRecorderConfig(recorder) }),
-    })
-    if (migration.migrated) {
-      appendAppLog('info', 'recorder-engine', `已从旧 biliLive-tools 导入录制配置与 ${migration.roomCount} 个直播间`)
-    } else if (migration.reason && !['app-config-has-recorder', 'already-imported', 'no-legacy-config'].includes(migration.reason)) {
-      appendAppLog('warn', 'recorder-engine', `旧 biliLive-tools 录播配置未导入：${migration.reason}`)
-    }
-  } catch (e) {
-    console.error('[App] 旧录播配置迁移失败:', e)
-  }
   // 托管内置录播控制台与无头录制引擎（引擎独立常驻后台，关闭 App 录制继续）
   void startRecordingConsole(getRecordingRuntimePaths(), loadConfig()).catch((e) => {
     console.error('[App] 录播监控启动失败:', e)

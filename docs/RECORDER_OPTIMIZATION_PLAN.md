@@ -2,7 +2,7 @@
 
 > 文档版本：v1.0（2026-12-31）
 > 适用仓库：`D:\qoder\视频合并app`（Electron 33 + React 18 + TS + 内置无头录制引擎 `recorder-engine/`）
-> 前提：当前已完成后端整合——录制核心整包拷入 `recorder-engine/vendor/biliLive-tools/`，支持 `ffmpeg / bililive(BililiveRecorder.Cli) / mesio` 三种下载器与 B站/抖音/虎牙/斗鱼/小红书/TikTok 六个平台；`recording-console` 仍是 UI 与媒体服务，`recorder-engine` 是常驻录制 daemon；旧 biliLive-tools 仅作为一次性迁移来源。
+> 前提：当前已完成后端整合——录制核心整包拷入 `recorder-engine/vendor/recorder-core/`，支持 `ffmpeg / bililive(BililiveRecorder.Cli) / mesio` 三种下载器与 B站/抖音/虎牙/斗鱼/小红书/TikTok 六个平台；`recording-console` 仍是 UI 与媒体服务，`recorder-engine` 是常驻录制 daemon；旧 biliLive-tools 已完全脱离（不再读取其配置，无外部依赖）。
 > 约束（必须遵守）：个人自用、纯本地优先、**调试优先**（默认 `npm run dev` 出 debug，不主动打包/升级安装版）；GPL/LGPL vendor 源码与专用引擎二进制不得对外分发；改动需同步 `CHANGELOG.md`、`CODEMAP.md`、`AGENTS.md` 并过 `npm run check:all`（不跑 `--pack`）。
 
 ---
@@ -61,7 +61,7 @@
 | 渲染层 | `RecordingConsoleView.tsx`、`recording/RoomsPanel/RoomCard/QuickAddModal/VideosPanel/VideoCard/VideoPreviewPlayer/SettingsPanel/OwnerDirectory/liveStream/livePlayer/useRoomPreview/useVideoPreview/recordingApi/roomsModel/videoLibraryModel` | 录播页全部交互与轮询 | 5s/8s 轮询；多视图重复请求；隐藏时部分仍轮询 |
 | 渲染层 | `MonitorWallWindow.tsx`、`MonitorWall/MonitorWallCell/MonitorDanmakuStrip/monitorWallLayout` | 独立监控室窗口与弹幕 | 与主窗口重复轮询；多窗口重复拉同一份数据 |
 | 引擎 | `recorder-engine/src/{index,engine,config,resolve,store,history,server}.js` | daemon 入口/管理/配置/存储/历史/HTTP | 同步 I/O、全量状态写、日志风暴、单进程无隔离、无指标 |
-| 引擎 | `recorder-engine/vendor/biliLive-tools/**`、`resources/bin/*.exe` | 上游录制后端与专用引擎 | GPL/LGPL（仅自用）；Node 20 兼容补丁（undici 6 别名）；CLI 自身日志写资源目录 |
+| 引擎 | `recorder-engine/vendor/recorder-core/**`、`resources/bin/*.exe` | 上游录制后端与专用引擎 | GPL/LGPL（仅自用）；Node 20 兼容补丁（undici 6 别名）；CLI 自身日志写资源目录 |
 | 外部残留 | `D:\qoder\biliLive-tools\lan-dashboard`、`blt-watchdog`、已安装旧 biliLive-tools、Windows 自启项 | 旧 8080 面板/看门狗/旧 18010 录制 | 与内置引擎并发导致双录/抢目录；需退役清单 |
 
 ### 1.4 当前可量化基线（已确认）
@@ -342,7 +342,7 @@
 | `recorder-engine/src/history.js` | JSONL 历史/查询 | 全量回放/全表遍历/归档索引 |
 | `recorder-engine/src/server.js` | 兼容 HTTP 路由/鉴权 | Host 校验、分页查询、契约版本 |
 | `recorder-engine/src/config.js` `resolve.js` | 配置默认值/平台解析 | 与 TS 配置重复、引擎类型/平台字段 |
-| `recorder-engine/vendor/biliLive-tools/**` | 上游录制后端源码 | 补丁台账、Node 20 兼容、许可 |
+| `recorder-engine/vendor/recorder-core/**` | 上游录制后端源码 | 补丁台账、Node 20 兼容、许可 |
 | `resources/bin/BililiveRecorder.Cli.exe` `mesio.exe` | 专用录制引擎 | 日志目录/体积/权限/许可 |
 | `src/main/recordingService.ts` | daemon/console 托管与 IPC 代理 | 监督/升级/孤儿清理/token 传递 |
 | `src/main/index.ts` | 启动/迁移/退出/IPC | 启动顺序、退役提示、诊断集成 |
@@ -407,7 +407,7 @@
 | O-13 升级重启会中断录制 | 已完成核心 | 引擎包 mtime 变化时先查 `/metrics.recording`，有活跃录制则暂缓切换并保留旧引擎，下次空闲启动生效；空闲才优雅重启 | `tests/recorderEngine.test.ts` 通过 |
 | O-17 可观测性 | 部分完成 | 引擎新增 `/metrics`（RSS/heap/事件循环 p99/活跃录制/退避数/历史版本）；诊断报告暂未接入 `/metrics` | `recorderEngine.test.ts` 断言 metrics 字段与鉴权 |
 | O-19 安全边界 | 部分完成 | 引擎校验回环 Host（403）；`/` 最小健康信息；现有 token 鉴权、日志脱敏保留；Cookie/secrets 拆分与更全面脱敏待后续 | 集成测试通过 |
-| O-20 vendor 维护 | 已完成文档 | 新增 `recorder-engine/vendor/biliLive-tools/PATCHES.md`（来源、许可、全部本地补丁、升级步骤） | — |
+| O-20 vendor 维护 | 已完成文档 | 新增 `recorder-engine/vendor/recorder-core/PATCHES.md`（来源、许可、全部本地补丁、升级步骤） | — |
 | O-09/O-14/O-15/O-16/O-18 | 待后续 | 单一 schema 生成、去 blt 兼容层/死代码、媒体并发降优先级、场次元数据 sidecar、旧组件正式退役清理 | 需较大改动/独立验证，保留在后续 Phase 3 |
 
 **说明**：按用户要求本轮未运行全量 `check:all`（留到最终打包时统一跑）；已运行 `test:recording` 83 项、`test:engine` 3 项、`recordingService/recorderEngine` 14 项、双 strict tsc 通过。debug 验证仍用 `npm run dev`。
@@ -436,3 +436,10 @@
 | 剩余 | — | 仅保留可选增强（如自动更新/更多平台测试），核心优化计划已全部完成 | — |
 
 **说明**：按用户要求本轮未运行全量 `check:all`（留到最终打包）；定向验证：`npm run test:recording` 102 项（首轮 1 项偶发失败、连续复跑 102/102 通过）、`npm run test:engine` 4 项、相关 Vitest 60 项、双 strict tsc 与改动文件 ESLint 通过。
+
+### 2027-01-01 第 6 批（彻底脱离外部 biliLive-tools 工具）
+
+- 删除 `src/main/recorderMigration.ts` 及启动导入逻辑/对应测试：App 不再读取 `%APPDATA%/biliLive-tools/appConfig.json`，安装版/开发版数据已提前一次性导入完成（34 间房 + 3 个房间 Cookie 已拆入 `secrets.json`）。
+- `recorder-engine/vendor/biliLive-tools/` 改名为 `vendor/recorder-core/`（来源/许可/补丁台账保留在 `PATCHES.md`）；源码/文档不再出现旧工具路径。
+- 移除旧端口/旧命名：`recording-console` 默认 `engine.base` 置空（运行时由主进程写入，不再回落到 18010）、运行配置环境变量 `LAN_DASHBOARD_CONFIG` → `RECORDING_CONSOLE_CONFIG`、日志前缀 `[lan-dashboard]` → `[recording-console]`；测试夹具移除旧安装目录兜底；源码注释里的旧工具名改为「上游录制组件」。
+- 验证：`test:engine` 4 项、`test:recording` 102 项、相关 Vitest 59 项、双 strict tsc、ESLint、`check:docs` 全过（未运行全量 `check:all`/未打包）。

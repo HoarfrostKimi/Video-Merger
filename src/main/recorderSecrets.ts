@@ -1,5 +1,5 @@
 // recorderSecrets.ts - 录播 Cookie 密钥文件（userData/recorder/secrets.json）读写、迁移与 config.json/rooms.json 剥离
-// 纯 Node（不依赖 electron）：主进程配置读写、旧 biliLive-tools 迁移与启动搬迁共用；引擎通过 --secrets 读取本文件。
+// 纯 Node（不依赖 electron）：主进程配置读写与启动搬迁共用；引擎通过 --secrets 读取本文件。
 // 规则：config.json 的 recorder.<platform>.cookie 与 rooms.json 的 rooms[].cookie 只保存空值，明文 Cookie 仅落 secrets.json。
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

@@ -61960,7 +61960,7 @@ var import_node_crypto8 = __toESM(require("node:crypto"));
 var import_node_child_process3 = require("node:child_process");
 var import_node_perf_hooks = require("node:perf_hooks");
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/index.ts
 var import_fluent_ffmpeg = __toESM(require_fluent_ffmpeg2());
 
 // node_modules/lodash-es/_freeGlobal.js
@@ -64401,7 +64401,7 @@ function throttle(func, wait, options) {
 }
 var throttle_default = throttle;
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/utils.ts
 var import_node_crypto = __toESM(require("node:crypto"), 1);
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
@@ -64506,7 +64506,7 @@ function truncateByGraphemeBudget(input, budget) {
   return output;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/utils.ts
 function asyncThrottle(fn, time, opts = {}) {
   let savingPromise = null;
   let hasDeferred = false;
@@ -64909,7 +64909,7 @@ var utils_default = {
   checkTitleKeywordsBeforeRecord
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/common.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/common.ts
 var DouyuQualities = [0, 2, 3, 4, 8];
 var HuYaQualities = [
   0,
@@ -64925,7 +64925,7 @@ var HuYaQualities = [
   -1
 ];
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/manager.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/manager.ts
 var import_node_path2 = __toESM(require("node:path"), 1);
 
 // node_modules/mitt/dist/mitt.mjs
@@ -64946,7 +64946,7 @@ function mitt_default(n2) {
   } };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/manager.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/manager.ts
 var import_ejs = __toESM(require_ejs(), 1);
 
 // node_modules/string-argv/index.js
@@ -64982,7 +64982,7 @@ function firstString() {
   }
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/cache.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/cache.ts
 var MemoryCacheStore = class {
   store = /* @__PURE__ */ new Map();
   async get(key) {
@@ -71726,7 +71726,7 @@ var {
   create
 } = axios_default;
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/api.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/api.ts
 var requester = axios_default.create({
   timeout: 1e4,
   // axios 会自动读取环境变量中的 http_proxy 和 https_proxy 并应用，
@@ -71751,12 +71751,12 @@ async function getBiliStatusInfoByRoomIds(RoomIds) {
   return obj;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/streamManager.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/streamManager.ts
 var import_node_events = __toESM(require("node:events"), 1);
 var import_promises2 = __toESM(require("fs/promises"), 1);
 var import_fs = __toESM(require("fs"), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/xml_stream_controller.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/xml_stream_controller.ts
 var import_node_fs2 = __toESM(require("node:fs"), 1);
 
 // node_modules/xml-naming/src/index.js
@@ -73239,7 +73239,7 @@ function isAttribute(name) {
 // node_modules/fast-xml-parser/src/xmlbuilder/json2xml.js
 var json2xml_default = Builder;
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/xml_stream_controller.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/xml_stream_controller.ts
 var METADATA_PLACEHOLDER = "<!--METADATA_PLACEHOLDER-->";
 var XML_FILE_HEADER = `<?xml version="1.0" encoding="utf-8"?>
 <?xml-stylesheet type="text/xsl" href="#s"?>
@@ -73485,7 +73485,7 @@ function generateMetadataXml(metadata) {
   });
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/streamManager.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/streamManager.ts
 var Segment = class extends import_node_events.default {
   extraDataController = null;
   init = true;
@@ -73709,7 +73709,7 @@ var StreamManager = class extends import_node_events.default {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/manager.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/manager.ts
 var RECORDER_TIMELINE_LIMIT = 40;
 var SHORT_RECORDING_THRESHOLD = 12 * 1e3;
 var SHORT_RECORDING_RETRY_COUNT = 4;
@@ -74193,10 +74193,10 @@ function genSavePathFromRule(manager, recorder, extData) {
   return formatTemplate(savePathRule, params);
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/FFmpegDownloader.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/FFmpegDownloader.ts
 var import_node_events4 = __toESM(require("node:events"), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/mesioDownloader.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/mesioDownloader.ts
 var import_node_path3 = __toESM(require("node:path"), 1);
 var import_node_events2 = __toESM(require("node:events"), 1);
 var import_node_child_process = require("node:child_process");
@@ -74430,7 +74430,7 @@ var mesioDownloader = class extends import_node_events2.default {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/BililiveDownloader.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/BililiveDownloader.ts
 var import_node_events3 = __toESM(require("node:events"), 1);
 var import_node_child_process2 = require("node:child_process");
 var BililiveRecorderCommand = class extends import_node_events3.default {
@@ -74653,7 +74653,7 @@ var BililiveDownloader = class extends import_node_events3.default {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/index.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/index.ts
 var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/73.0.3683.86 Safari/537.36";
 function createBaseDownloader(type, opts, onEnd, onUpdateLiveInfo) {
   const segment = parseSizeToBytes(String(opts.segment));
@@ -74727,7 +74727,7 @@ function createDownloader(type, opts, onEnd, onUpdateLiveInfo) {
   );
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/downloader/FFmpegDownloader.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/downloader/FFmpegDownloader.ts
 var FFmpegDownloader = class extends import_node_events4.default {
   constructor(opts, onEnd, onUpdateLiveInfo) {
     super();
@@ -74927,7 +74927,7 @@ var FFmpegDownloader = class extends import_node_events4.default {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/liveManager/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/liveManager/src/index.ts
 function defaultFromJSON(provider7, json) {
   return provider7.createRecorder(omit_default(json, ["providerId"]));
 }
@@ -74986,7 +74986,7 @@ function getBililivePath() {
   return bililivePath;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/registry.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/registry.ts
 var PlatformRegistry = class {
   parsers = /* @__PURE__ */ new Map();
   register(platform, factory2) {
@@ -75011,15 +75011,15 @@ var PlatformRegistry = class {
 };
 var registry = new PlatformRegistry();
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/bilibili/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/bilibili/parser.ts
 var import_node_path4 = __toESM(require("node:path"), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/http.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/http.ts
 var import_undici = __toESM(require_undici_node20(), 1);
 var import_node_util = require("node:util");
 var import_node_zlib = require("node:zlib");
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/errors.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/errors.ts
 var StreamGetError = class extends Error {
   constructor(message, platform, code) {
     super(message);
@@ -75042,7 +75042,7 @@ var ParseError = class extends StreamGetError {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/http.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/http.ts
 var decompressors = {
   br: (0, import_node_util.promisify)(import_node_zlib.brotliDecompress),
   deflate: (0, import_node_util.promisify)(import_node_zlib.inflate),
@@ -75185,7 +75185,7 @@ var HttpClient = class {
 };
 var http3 = new HttpClient();
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/types.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/types.ts
 var PlatformParser = class {
   options;
   httpClient;
@@ -75210,7 +75210,7 @@ var PlatformParser = class {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/bilibili/api.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/bilibili/api.ts
 function assert2(condition, message) {
   if (!condition) {
     throw new ParseError(message, "bilibili");
@@ -75256,7 +75256,7 @@ async function getRoomPlayInfo(http7, roomIdOrShortId, opts = {}) {
   return response.data;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/bilibili/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/bilibili/parser.ts
 var BilibiliParser = class extends PlatformParser {
   platform = "bilibili";
   siteURL = "https://live.bilibili.com/";
@@ -75376,10 +75376,10 @@ var BilibiliParser = class extends PlatformParser {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/douyu/h5-play.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/douyu/h5-play.ts
 var import_safe_eval = __toESM(require_safe_eval(), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/utils.ts
 var import_node_crypto2 = __toESM(require("node:crypto"), 1);
 function uuid2() {
   return import_node_crypto2.default.randomUUID();
@@ -75388,7 +75388,7 @@ function md52(str) {
   return import_node_crypto2.default.createHash("md5").update(str).digest("hex");
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/douyu/h5-play.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/douyu/h5-play.ts
 var signCaches = {};
 var disguisedNativeMethods = new Proxy(
   {},
@@ -75484,7 +75484,7 @@ async function getH5Play(http7, opts) {
   }
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/douyu/h5-play-v1.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/douyu/h5-play-v1.ts
 var import_cookie = __toESM(require_dist2(), 1);
 var DEFAULT_DID = "10000000000000000000000000001501";
 var ENCRYPTION_CACHE_TTL = 5 * 60 * 1e3;
@@ -75568,7 +75568,7 @@ async function getH5PlayV1(http7, opts) {
   }
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/douyu/api.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/douyu/api.ts
 async function getLiveInfo(http7, opts) {
   try {
     const func = opts.oldApi ? getH5Play : getH5PlayV1;
@@ -75642,7 +75642,7 @@ async function getRoomInfo2(http7, roomId) {
   }
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/douyu/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/douyu/parser.ts
 var DouyuParser = class extends PlatformParser {
   platform = "douyu";
   siteURL = "https://www.douyu.com/";
@@ -75762,7 +75762,7 @@ var DouyuParser = class extends PlatformParser {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/huya/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/huya/parser.ts
 var HuyaParser = class extends PlatformParser {
   platform = "huya";
   siteURL = "https://www.huya.com/";
@@ -76594,7 +76594,7 @@ var Client = class {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/xhs/api.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/xhs/api.ts
 var import_cookie2 = __toESM(require_dist2(), 1);
 function signXS(client, cookieStr, method, uri, payload) {
   const a1Value = import_cookie2.default.parse(cookieStr).a1;
@@ -76722,7 +76722,7 @@ async function getXhsStreamUrl(http7, roomId, opts) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/xhs/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/xhs/parser.ts
 var XhsParser = class _XhsParser extends PlatformParser {
   platform = "xhs";
   siteURL = "https://www.xiaohongshu.com/";
@@ -76849,7 +76849,7 @@ var XhsParser = class _XhsParser extends PlatformParser {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/tiktok/api.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/tiktok/api.ts
 var PC_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0";
 var MOBILE_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36 Edg/145.0.0.0";
 function getHeaders(options, mobile) {
@@ -76934,7 +76934,7 @@ async function fetchTikTokData(http7, uniqueId, options = {}) {
   return Math.random() < 0.5 ? fetchTikTokWebData(http7, uniqueId, options) : fetchTikTokLiveHtmlData(http7, uniqueId, options);
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/tiktok/parser.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/tiktok/parser.ts
 function parseStartTime(value) {
   if (value === void 0 || value === "") return void 0;
   const timestamp = Number(value);
@@ -77107,7 +77107,7 @@ var TikTokParser = class extends PlatformParser {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/StreamGet/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/StreamGet/src/index.ts
 registry.register("bilibili", (opts) => new BilibiliParser(opts));
 registry.register("douyu", (opts) => new DouyuParser(opts));
 registry.register("huya", (opts) => new HuyaParser(opts));
@@ -77115,7 +77115,7 @@ registry.register("xhs", (opts) => new XhsParser(opts));
 registry.register("xiaohongshu", (opts) => new XhsParser(opts));
 registry.register("tiktok", (opts) => new TikTokParser(opts));
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/stream.ts
 async function getInfo(channelId, auth) {
   const parser20 = new DouyuParser({ cookie: auth });
   const data = await parser20.getRoomInfo(channelId);
@@ -77183,7 +77183,7 @@ var import_websocket = __toESM(require_websocket2(), 1);
 var import_websocket_server = __toESM(require_websocket_server(), 1);
 var wrapper_default = import_websocket.default;
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/dy_client/buffer_coder.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/dy_client/buffer_coder.ts
 var BufferCoder = class {
   buffer = new ArrayBuffer(0);
   decoder = new TextDecoder();
@@ -77240,7 +77240,7 @@ var BufferCoder = class {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/dy_client/stt.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/dy_client/stt.ts
 var STT;
 ((STT2) => {
   function escape2(v2) {
@@ -77281,7 +77281,7 @@ var STT;
   STT2.deserialize = deserialize;
 })(STT || (STT = {}));
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/dy_client/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/dy_client/index.ts
 var MAX_RETRY = 10;
 function createDYClient(channelId, opts = {}) {
   let ws = null;
@@ -77437,7 +77437,7 @@ function getRandomPortWSURL() {
   return `wss://danmuproxy.douyu.com:${port}/`;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/danma.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/danma.ts
 var colorTab = {
   "2": "#00ccff",
   // '1e87f0' to '00ccff' light blue (lv.6)
@@ -79088,7 +79088,7 @@ var giftMap = {
   "24109": { name: "\u94BB\u7C89666", pc: 100 }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/normalizeDanma.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/normalizeDanma.ts
 function normalizeDanma(msg, options = {}) {
   switch (msg.type) {
     case "chatmsg": {
@@ -79159,7 +79159,7 @@ function normalizeDanma(msg, options = {}) {
   return null;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYuRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYuRecorder/src/index.ts
 function createRecorder(opts) {
   const recorder = {
     id: opts.id ?? genRecorderUUID(),
@@ -79485,10 +79485,10 @@ var provider = {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/index.ts
 var import_node_path5 = __toESM(require("node:path"), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/requester.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/requester.ts
 var requester2 = axios_default.create({
   timeout: 1e4,
   // axios 会自动读取环境变量中的 http_proxy 和 https_proxy 并应用，
@@ -79496,7 +79496,7 @@ var requester2 = axios_default.create({
   proxy: false
 });
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/utils.ts
 function assert3(assertion, msg) {
   if (!assertion) {
     throw new Error(msg);
@@ -79514,7 +79514,7 @@ function getFormatSources(sources, formatPriorities = ["flv", "hls"]) {
   return null;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/anticode.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/anticode.ts
 var PLATFORM_TYPE = {
   adr: 2,
   huya_liveshareh5: 104,
@@ -79675,7 +79675,7 @@ function initInfo(info, t2) {
   return info.url;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/huya_api.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/huya_api.ts
 async function getRoomInfo3(roomIdOrShortId, opts = {}) {
   const res = await requester2.get(`https://www.huya.com/${roomIdOrShortId}`);
   const html = res.data;
@@ -79761,7 +79761,7 @@ async function getRoomInfo3(roomIdOrShortId, opts = {}) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/huya_mobile_api.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/huya_mobile_api.ts
 async function getRoomInfo4(roomIdOrShortId, formatPriorities = ["flv", "hls"]) {
   const res = await requester2.get(
     `https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=${roomIdOrShortId}`,
@@ -79838,7 +79838,7 @@ async function getRoomInfo4(roomIdOrShortId, formatPriorities = ["flv", "hls"]) 
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/huya_wup_api.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/huya_wup_api.ts
 var import_stream7 = __toESM(require_tars(), 1);
 var Tup = import_stream7.default.Tup;
 var WUP_URL = "https://wup.huya.com";
@@ -80000,7 +80000,7 @@ async function getCdnTokenInfoEx(streamName) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/stream.ts
 async function getInfo2(channelId) {
   const info = await getRoomInfo3(channelId);
   const recordStartTime = /* @__PURE__ */ new Date();
@@ -80130,12 +80130,12 @@ function sortAndFilterSourcesByPriority(sources, sourcePriorities) {
   );
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/huya-danmu/index.js
+// recorder-engine/vendor/recorder-core/packages/huya-danmu/index.js
 var import_events2 = __toESM(require("events"));
 var import_to_arraybuffer = __toESM(require_to_arraybuffer());
 var import_socks_proxy_agent = __toESM(require_dist4());
 
-// recorder-engine/vendor/biliLive-tools/packages/huya-danmu/lib.js
+// recorder-engine/vendor/recorder-core/packages/huya-danmu/lib.js
 var Taf = Taf || {};
 Taf.INT8 = function() {
   this._clone = function() {
@@ -82507,7 +82507,7 @@ var List = class {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/huya-danmu/utils.js
+// recorder-engine/vendor/recorder-core/packages/huya-danmu/utils.js
 var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var md53 = (str) => {
   return import_node_crypto3.default.createHash("md5").update(str).digest("hex");
@@ -82517,7 +82517,7 @@ function intToHexColor(int) {
   return `#${hex}`;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/huya-danmu/index.js
+// recorder-engine/vendor/recorder-core/packages/huya-danmu/index.js
 var heartbeat_interval = 6e4;
 var fresh_gift_interval = 60 * 60 * 1e3;
 var retry_interval = 2e3;
@@ -82831,7 +82831,7 @@ var huya_danmu = class extends import_events2.default {
 };
 var huya_danmu_default = huya_danmu;
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/normalizeDanma.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/normalizeDanma.ts
 function normalizeDanma2(msg, saveGiftDanma = true) {
   switch (msg.type) {
     case "chat": {
@@ -82866,7 +82866,7 @@ function normalizeDanma2(msg, saveGiftDanma = true) {
   return null;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/HuYaRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/HuYaRecorder/src/index.ts
 function createRecorder2(opts) {
   const recorder = {
     id: opts.id ?? genRecorderUUID(),
@@ -83188,14 +83188,14 @@ var provider2 = {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/utils.ts
 function assert4(assertion, msg) {
   if (!assertion) {
     throw new Error(msg);
   }
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/bilibili_api.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/bilibili_api.ts
 var requester3 = axios_default.create({
   timeout: 1e4,
   // axios 会自动读取环境变量中的 http_proxy 和 https_proxy 并应用，
@@ -83266,7 +83266,7 @@ async function getBuvidConf() {
   return data;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/stream.ts
 var BiliQualities = [3e4, 2e4, 25e3, 15e3, 1e4, 400, 250, 150, 80];
 async function getStrictStream(roomId, options) {
   const res = await getRoomPlayInfo2(roomId, options);
@@ -83580,7 +83580,7 @@ async function getStream3(opts) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/url.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/url.ts
 var shortURL = /(?:^|[\s【】（）！：，。])(?:https?:\/\/)?(b23\.tv|bili2233\.cn)\/([a-z0-9_-]+)/i;
 function isShortURL(input) {
   return shortURL.test(input);
@@ -83609,7 +83609,7 @@ async function resolveShortURL(input) {
   return target.origin + target.pathname;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/danma.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/danma.ts
 var import_node_events5 = require("node:events");
 
 // node_modules/blive-message-listener/dist/chunk-SXRFCIDH.js
@@ -85296,7 +85296,7 @@ var startListen = (roomId, handler, options) => {
   return listenerInstance;
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/danma.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/danma.ts
 var CACHE_DURATION = 24 * 60 * 60 * 1e3;
 var buvidCache = null;
 async function getCachedBuvidConf() {
@@ -85541,7 +85541,7 @@ var DanmaClient = class extends import_node_events5.EventEmitter {
 };
 var danma_default = DanmaClient;
 
-// recorder-engine/vendor/biliLive-tools/packages/BilibiliRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/BilibiliRecorder/src/index.ts
 function createRecorder3(opts) {
   const recorder = {
     id: opts.id ?? genRecorderUUID(),
@@ -85981,13 +85981,13 @@ var provider3 = {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/index.ts
 var import_node_path6 = __toESM(require("node:path"), 1);
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/douyin_api.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/douyin_api.ts
 var import_url4 = require("url");
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/utils.ts
 function singleton2(fn) {
   let latestPromise = null;
   return function(...args) {
@@ -86064,7 +86064,7 @@ function get__ac_signature(one_time_stamp, one_site, one_nonce, ua_n) {
   return signature;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/sign.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/sign.ts
 var import_sm_crypto = __toESM(require_src4(), 1);
 var StringProcessor = class {
   static toCharStr(bytes) {
@@ -86666,7 +86666,7 @@ var ABogus = class {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/douyin_api.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/douyin_api.ts
 var requester4 = axios_default.create({
   timeout: 1e4,
   // axios 会自动读取环境变量中的 http_proxy 和 https_proxy 并应用，这会让请求发往代理的 host。
@@ -87188,7 +87188,7 @@ async function parseUser(url2) {
   return null;
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/loadBalancer/loadBalancer.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/loadBalancer/loadBalancer.ts
 var APILoadBalancer = class {
   endpoints = [];
   config;
@@ -87374,7 +87374,7 @@ var APILoadBalancer = class {
 };
 var globalLoadBalancer = new APILoadBalancer();
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/stream.ts
 async function getInfo4(channelId, opts) {
   let info;
   if (opts?.api === "balance") {
@@ -87477,14 +87477,14 @@ function getFormatPriorities(formatPriorities, preferAlternativeStream = false) 
   return [formatPriorities[1], formatPriorities[0]];
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/index.ts
 var import_tiny_typed_emitter = __toESM(require_lib());
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/utils.ts
 var import_node_crypto5 = __toESM(require("node:crypto"), 1);
 var import_node_zlib3 = require("node:zlib");
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/webmssdk.js
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/webmssdk.js
 var import_crypto3 = require("crypto");
 var import_buffer = require("buffer");
 var crawler;
@@ -94322,7 +94322,7 @@ function get_sign(md54) {
   return crawler(data)["X-Bogus"];
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/utils.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/utils.ts
 function getUserUniqueId() {
   return (Math.floor(Math.random() * (8e18 - 73e17)) + 73e17).toString();
 }
@@ -94350,7 +94350,7 @@ function decompressGzip(buffer) {
   });
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/proto.js
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/proto.js
 var $protobuf = __toESM(require_minimal3(), 1);
 var $Reader = $protobuf.Reader;
 var $Writer = $protobuf.Writer;
@@ -108450,7 +108450,7 @@ var douyin = $root.douyin = (() => {
   return douyin2;
 })();
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/api.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/api.ts
 var cookieCache2;
 var getCookie2 = async () => {
   const now2 = (/* @__PURE__ */ new Date()).getTime();
@@ -108479,7 +108479,7 @@ var getCookie2 = async () => {
   return cookies;
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinDanma/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinDanma/src/index.ts
 var DouYinDanmaClient = class extends import_tiny_typed_emitter.TypedEmitter {
   ws;
   roomId;
@@ -108852,7 +108852,7 @@ var DouYinDanmaClient = class extends import_tiny_typed_emitter.TypedEmitter {
 };
 var src_default = DouYinDanmaClient;
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/danmaMessages.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/danmaMessages.ts
 function listenDanmaMessages(client, options, onMessage) {
   const giftMessageCache = /* @__PURE__ */ new Map();
   const canReceive = () => options.canReceive?.() ?? true;
@@ -108944,7 +108944,7 @@ function listenDanmaMessages(client, options, onMessage) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/DouYinRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/DouYinRecorder/src/index.ts
 function createRecorder4(opts) {
   const recorder = {
     id: opts.id ?? genRecorderUUID(),
@@ -109349,7 +109349,7 @@ var provider4 = {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/XHSRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/XHSRecorder/src/stream.ts
 async function check(redId, cookie3) {
   const parser20 = new XhsParser();
   const response = await parser20.check(redId, cookie3);
@@ -109413,7 +109413,7 @@ async function getStream5(opts) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/XHSRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/XHSRecorder/src/index.ts
 function getRoomId({ uid }) {
   const roomId = String(uid ?? "").split("-")[0];
   if (!/^\d+$/.test(roomId)) {
@@ -109706,10 +109706,10 @@ var provider5 = {
   }
 };
 
-// recorder-engine/vendor/biliLive-tools/packages/TikTokRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/TikTokRecorder/src/index.ts
 var import_node_util5 = require("node:util");
 
-// recorder-engine/vendor/biliLive-tools/packages/TikTokRecorder/src/stream.ts
+// recorder-engine/vendor/recorder-core/packages/TikTokRecorder/src/stream.ts
 async function getInfo6(channelId, opts = {}) {
   const parser20 = new TikTokParser({
     cookie: opts.auth,
@@ -109841,7 +109841,7 @@ async function getStream6(opts) {
   };
 }
 
-// recorder-engine/vendor/biliLive-tools/packages/TikTokRecorder/src/danma.ts
+// recorder-engine/vendor/recorder-core/packages/TikTokRecorder/src/danma.ts
 var import_node_events12 = require("node:events");
 
 // node_modules/hpagent/index.mjs
@@ -179943,7 +179943,7 @@ __decorate([HandleError("Failed to fetch room info.")], TikTokLiveConnection.pro
 __decorate([HandleError("Failed to fetch room gifts.")], TikTokLiveConnection.prototype, "fetchAvailableGifts", null);
 __decorate([HandleError("Failed to send message.")], TikTokLiveConnection.prototype, "sendMessage", null);
 
-// recorder-engine/vendor/biliLive-tools/packages/TikTokRecorder/src/danma.ts
+// recorder-engine/vendor/recorder-core/packages/TikTokRecorder/src/danma.ts
 var createConnection = (uniqueId, auth, proxy) => {
   const cookies = new Map(
     auth?.split(";").map((item) => item.trim().split(/=(.*)/s, 2)).filter(([key, value]) => key && value).map(([key, value]) => [key, value])
@@ -180102,7 +180102,7 @@ var TikTokDanmaClient = class extends import_node_events12.EventEmitter {
 };
 var danma_default2 = TikTokDanmaClient;
 
-// recorder-engine/vendor/biliLive-tools/packages/TikTokRecorder/src/index.ts
+// recorder-engine/vendor/recorder-core/packages/TikTokRecorder/src/index.ts
 var TIKTOK_REFERER = "https://www.tiktok.com/";
 function formatError(error) {
   if (error instanceof Error) {
@@ -181078,7 +181078,7 @@ function createHistoryStore(dataDir) {
     update(id, patch) {
       return update(id, patch);
     },
-    /** 兼容旧命名（biliLive-tools 里就是拼错的 upadteLive）；按文件与 live_id 定位 */
+    /** 兼容旧命名（上游 里就是拼错的 upadteLive）；按文件与 live_id 定位 */
     upadteLive(query, patch) {
       const rec = findRecord(query || {});
       if (!rec) return null;

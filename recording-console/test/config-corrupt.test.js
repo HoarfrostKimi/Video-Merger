@@ -10,7 +10,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'landash-corrupt-'));
 const cfgPath = path.join(tmp, 'config.json');
 const broken = '{ "port": 9090, broken json';
 fs.writeFileSync(cfgPath, broken, 'utf8');
-process.env.LAN_DASHBOARD_CONFIG = cfgPath;
+process.env.RECORDING_CONSOLE_CONFIG = cfgPath;
 const config = require('../src/config');
 
 after(() => {

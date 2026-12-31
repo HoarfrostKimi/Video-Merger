@@ -19,7 +19,7 @@ fs.writeFileSync(
   }),
   'utf8'
 );
-process.env.LAN_DASHBOARD_CONFIG = cfgPath;
+process.env.RECORDING_CONSOLE_CONFIG = cfgPath;
 
 let media;
 before(() => {
