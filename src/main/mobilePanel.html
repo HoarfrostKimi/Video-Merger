@@ -248,6 +248,51 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
 .rec-player video.ready{display:block}
 .rec-player-status{font-size:13px;color:rgba(255,255,255,.78);text-align:center;line-height:1.6;padding:0 10px;word-break:break-word;max-width:420px}
 .rec-player-status .btn{margin-top:10px;box-shadow:none}
+/* ===== 移动端结构升级：顶栏 + 底部主导航（对齐桌面端侧边导航）+ 录播子页签 ===== */
+body{padding:0 14px calc(96px + env(safe-area-inset-bottom,0))}
+body.has-actions{padding-bottom:calc(176px + env(safe-area-inset-bottom,0))}
+.app-header{position:sticky;top:0;z-index:55;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:calc(12px + env(safe-area-inset-top,0)) 4px 12px;margin-bottom:2px;background:linear-gradient(180deg,rgba(238,242,251,.94) 60%,rgba(238,242,251,0));backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.app-title{font-size:22px;font-weight:800;letter-spacing:-.03em;line-height:1.2}
+.app-sub{font-size:11.5px;color:var(--text-secondary);margin-top:2px;font-weight:500}
+.app-online{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#1a9e45;background:rgba(48,199,89,.12);border:1px solid rgba(48,199,89,.25);border-radius:999px;padding:4px 9px;flex-shrink:0}
+.app-online .online-dot{width:6px;height:6px;border-radius:50%;background:var(--success)}
+.app-online.offline{color:#c9180c;background:var(--danger-light);border-color:rgba(255,69,58,.3)}
+.app-online.offline .online-dot{background:var(--danger)}
+.page{animation:pageIn .18s ease}
+@keyframes pageIn{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:none}}
+.tab-bar{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom,0));z-index:60;display:flex;gap:4px;padding:6px;margin:0;border-radius:26px;background:rgba(255,255,255,.86);border:1px solid rgba(255,255,255,.8);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);box-shadow:0 18px 40px -16px rgba(30,52,110,.4),inset 0 1px 0 #fff}
+.tab{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:7px 2px 6px;border-radius:20px;font-size:10.5px;font-weight:600;letter-spacing:0;color:var(--text-secondary);cursor:pointer;position:relative;transition:background .2s ease,color .2s ease;-webkit-user-select:none;user-select:none}
+.tab:active{background:rgba(10,132,255,.08)}
+.tab.active{background:linear-gradient(135deg,#0A84FF,#0071E3);color:#fff;box-shadow:0 8px 18px -8px rgba(10,132,255,.65)}
+.tab-ic{display:flex;align-items:center;justify-content:center;width:22px;height:22px}
+.tab-ic svg{width:20px;height:20px;display:block}
+.nav-badge{position:absolute;top:4px;right:calc(50% - 22px);min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--danger);color:#fff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1}
+.bottom-bar{bottom:calc(76px + env(safe-area-inset-bottom,0));z-index:50}
+.seg-tabs{display:flex;gap:4px;padding:4px;margin-bottom:12px;border-radius:999px;background:rgba(255,255,255,.62);border:1px solid rgba(255,255,255,.78);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:var(--shadow)}
+.seg-tab{flex:1;text-align:center;padding:9px 6px;border-radius:999px;font-size:13px;font-weight:600;color:var(--text-secondary);cursor:pointer;-webkit-user-select:none;user-select:none;transition:all .2s ease}
+.seg-tab.active{background:rgba(10,132,255,.12);color:var(--primary);font-weight:700}
+/* 工作台分组：可展开查看分段 + 单组合并按钮（对齐桌面端待合并列表） */
+.group-wrap{border-bottom:1px solid var(--border)}
+.group-wrap:last-child{border-bottom:none}
+.group-wrap .group-item{border-bottom:none}
+.group-arrow{flex-shrink:0;width:28px;height:28px;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);font-size:13px;border-radius:50%;background:rgba(15,23,42,.05);margin-left:6px}
+.group-detail{padding:2px 4px 12px 38px}
+.group-file{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--text-secondary);line-height:1.9}
+.group-file .gf-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-file .gf-size{flex-shrink:0}
+.group-actions{display:flex;justify-content:flex-end;margin-top:8px}
+.group-actions .btn{min-height:36px;padding:7px 16px;font-size:12.5px}
+/* 已合并：上传进度区 */
+#uploadStatusArea .upload-status{margin-top:0;margin-bottom:12px;border-radius:18px;padding:12px 14px}
+/* 视频预览浮层：加载/错误提示 */
+.video-overlay video{width:100%}
+.video-msg{color:rgba(255,255,255,.86);font-size:13px;line-height:1.6;padding:6px 18px 12px;text-align:center;max-width:420px;display:none}
+/* 录像回放：分段控制条（倍速 / 上下段 / ±10s） */
+.rec-player-bar{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;padding-top:10px;flex-shrink:0}
+.vp-btn{min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.12);color:#fff;font-size:12px;font-weight:600;cursor:pointer;-webkit-user-select:none;user-select:none;font-family:inherit}
+.vp-btn:active{background:rgba(255,255,255,.24)}
+.vp-info{font-size:11.5px;color:rgba(255,255,255,.78);min-width:96px;text-align:center;font-weight:600}
+.vp-rate{color:#fff;border-color:rgba(255,255,255,.3)}
 </style>
 </head>
 <body>
@@ -265,59 +310,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
 
 <!-- 主页面 -->
 <div id="mainPage" class="hidden">
-  <div class="tab-bar tab-bar-5">
-    <div class="tab active" onclick="switchTab('rooms')">录制</div>
-    <div class="tab" onclick="switchTab('videos')">录像</div>
-    <div class="tab" onclick="switchTab('groups')">合并</div>
-    <div class="tab" onclick="switchTab('upload')">投稿</div>
-    <div class="tab" onclick="switchTab('settings')">设置</div>
-  </div>
-
-  <!-- 状态卡片 -->
-  <div class="card status-bar" id="statusCard">
-    <div class="status-text" id="statusText">空闲</div>
-    <div class="status-detail" id="statusDetail">就绪</div>
-    <div class="progress-wrap" id="progressBar" style="display:none">
-      <div class="progress-fill" id="progressFill" style="width:0%"></div>
+  <header class="app-header" id="appHeader">
+    <div class="app-header-main">
+      <div class="app-title" id="appTitle">工作台</div>
+      <div class="app-sub" id="appSub">手机控制面板</div>
     </div>
-    <div class="progress-text" id="progressText" style="display:none">0%</div>
-    <!-- 投稿状态区域 -->
-    <div id="uploadStatusArea"></div>
-  </div>
+    <div class="app-online" id="appOnline"><span class="online-dot"></span><span id="appOnlineText">已连接</span></div>
+  </header>
 
-  <!-- 已合并文件提示（已移除） -->
-
-  <!-- 录制页（直播录制房间管理） -->
-  <div id="tabRooms">
-    <div class="rec-overview" id="recOverview"></div>
-    <div class="rec-error hidden" id="recOverviewError"></div>
-    <div class="card">
-      <div class="rec-toolbar">
-        <input type="search" id="recRoomSearch" class="rec-search" placeholder="搜索主播 / 房间 / 标题" autocomplete="off" oninput="onRecRoomSearch(this.value)">
-        <button class="btn btn-primary rec-add-btn" id="recAddOpenBtn" onclick="openRecAdd()">＋ 添加直播间</button>
+  <!-- 工作台（待合并分组，对齐桌面端「工作台」） -->
+  <div id="tabGroups" class="page">
+    <!-- 进度卡片：只在扫描/合并进行中显示，空闲时完全隐藏，不再每个页面占位 -->
+    <div class="card status-bar hidden" id="statusCard">
+      <div class="status-text" id="statusText">空闲</div>
+      <div class="status-detail" id="statusDetail">就绪</div>
+      <div class="progress-wrap" id="progressBar" style="display:none">
+        <div class="progress-fill" id="progressFill" style="width:0%"></div>
       </div>
-      <div class="rec-chips" id="recRoomsChips"></div>
-      <div class="rec-sync" id="recRoomsCount" style="display:block;margin:-6px 0 10px 2px"></div>
-      <div class="rec-error hidden" id="recRoomsError"></div>
-      <div id="recRoomsList" onclick="onRecRoomsClick(event)"><div class="empty">加载中...</div></div>
+      <div class="progress-text" id="progressText" style="display:none">0%</div>
     </div>
-  </div>
-
-  <!-- 录像页（录像回放） -->
-  <div id="tabVideos" class="hidden">
-    <div class="card">
-      <div class="rec-head-row">
-        <h3>录像回放 <span class="rec-sync" id="recVideosCount"></span></h3>
-        <button class="btn btn-outline btn-sm" id="recVideosRefreshBtn" onclick="recRefreshVideos()">刷新</button>
-      </div>
-      <div class="rec-chips" id="recVideosChips"></div>
-      <div class="rec-error hidden" id="recVideosError"></div>
-      <div id="recVideosList" onclick="onRecVideosClick(event)"><div class="empty">加载中...</div></div>
-    </div>
-  </div>
-
-  <!-- 分组列表（合并） -->
-  <div id="tabGroups" class="hidden">
     <div class="card">
       <h3 style="display:flex;align-items:center;gap:8px">视频分组 <span class="group-count" id="groupCount" style="float:none;margin-left:auto"></span><span id="selectAllWrap" style="font-size:12px;color:#1890ff;cursor:pointer;flex-shrink:0" onclick="toggleSelectAll()">全选</span></h3>
       <div class="date-filter" id="dateFilter"></div>
@@ -325,10 +336,51 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
     </div>
   </div>
 
-  <!-- 投稿页 -->
-  <div id="tabUpload" class="hidden">
+  <!-- 录播（对齐桌面端录播工作区：房间管理 / 录像回放 子页签） -->
+  <div id="tabRecording" class="page hidden">
+    <div class="seg-tabs" id="recSubTabs" role="tablist" aria-label="录播功能">
+      <div class="seg-tab active" role="tab" data-sub="rooms" onclick="switchRecSubTab('rooms')">房间管理</div>
+      <div class="seg-tab" role="tab" data-sub="videos" onclick="switchRecSubTab('videos')">录像回放</div>
+    </div>
+
+    <!-- 房间管理 -->
+    <div id="tabRooms">
+      <div class="rec-overview" id="recOverview"></div>
+      <div class="rec-error hidden" id="recOverviewError"></div>
+      <div class="card">
+        <div class="rec-toolbar">
+          <input type="search" id="recRoomSearch" class="rec-search" placeholder="搜索主播 / 房间 / 标题" autocomplete="off" oninput="onRecRoomSearch(this.value)">
+          <button class="btn btn-primary rec-add-btn" id="recAddOpenBtn" onclick="openRecAdd()">＋ 添加直播间</button>
+        </div>
+        <div class="rec-chips" id="recRoomsChips"></div>
+        <div class="rec-sync" id="recRoomsCount" style="display:block;margin:-6px 0 10px 2px"></div>
+        <div class="rec-error hidden" id="recRoomsError"></div>
+        <div id="recRoomsList" onclick="onRecRoomsClick(event)"><div class="empty">加载中...</div></div>
+      </div>
+    </div>
+
+    <!-- 录像回放 -->
+    <div id="tabVideos" class="hidden">
+      <div class="card">
+        <div class="rec-toolbar">
+          <input type="search" id="recVideoSearch" class="rec-search" placeholder="搜索标题 / 主播" autocomplete="off" oninput="onRecVideoSearch(this.value)">
+          <button class="btn btn-outline btn-sm" id="recVideosRefreshBtn" onclick="recRefreshVideos()">刷新</button>
+        </div>
+        <div class="rec-head-row" style="margin-bottom:10px">
+          <h3 style="margin:0">录像回放 <span class="rec-sync" id="recVideosCount"></span></h3>
+        </div>
+        <div class="rec-chips" id="recVideosChips"></div>
+        <div class="rec-error hidden" id="recVideosError"></div>
+        <div id="recVideosList" onclick="onRecVideosClick(event)"><div class="empty">加载中...</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 已合并（对齐桌面端「已合并」） -->
+  <div id="tabUpload" class="page hidden">
+    <div id="uploadStatusArea"></div>
     <div class="card">
-      <h3>待投稿文件 <span id="uploadSelectAllWrap" style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="toggleUploadSelectAll()">全选</span></h3>
+      <h3>已合并文件 <span id="uploadSelectAllWrap" style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="toggleUploadSelectAll()">全选</span></h3>
       <div id="uploadFileList"><div class="empty">暂无已合并文件，请先合并</div></div>
       <div style="margin-top:12px">
         <button class="btn btn-success btn-block" onclick="doUploadSelected()" id="uploadSelectedBtn" disabled>投稿选中文件</button>
@@ -336,19 +388,41 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
     </div>
   </div>
 
-  <!-- 设置页 -->
-  <div id="tabSettings" class="hidden">
+  <!-- 设置 -->
+  <div id="tabSettings" class="page hidden">
     <div class="card">
       <h3>设置</h3>
       <div id="settingsContent"><div class="empty">加载中...</div></div>
     </div>
   </div>
+
+  <!-- 底部主导航（工作台 / 录播 / 已合并 / 设置，对齐桌面端侧边导航） -->
+  <nav class="tab-bar" id="mainNav" aria-label="主导航">
+    <div class="tab active" data-nav="groups" role="button" onclick="switchTab('groups')">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg></span>
+      <span>工作台</span>
+    </div>
+    <div class="tab" data-nav="recording" role="button" onclick="switchTab('recording')">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.4"/><path d="M15.5 10.5 21 7.5v9l-5.5-3z"/></svg></span>
+      <span>录播</span>
+    </div>
+    <div class="tab" data-nav="upload" role="button" onclick="switchTab('upload')">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="m7.5 9.5 4.5-4.5 4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+      <span>已合并</span>
+      <span class="nav-badge hidden" id="mergedBadge">0</span>
+    </div>
+    <div class="tab" data-nav="settings" role="button" onclick="switchTab('settings')">
+      <span class="tab-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 8.9v.1a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg></span>
+      <span>设置</span>
+    </div>
+  </nav>
 </div>
 
 <!-- 视频预览浮层 -->
 <div class="video-overlay" id="videoPlayerOverlay" onclick="closeVideoPreview()">
   <button class="video-close" onclick="event.stopPropagation();closeVideoPreview()">✕</button>
-  <video id="videoPlayer" controls autoplay onclick="event.stopPropagation()"></video>
+  <video id="videoPlayer" controls playsinline webkit-playsinline preload="metadata" onclick="event.stopPropagation()"></video>
+  <div class="video-msg" id="videoPlayerMsg"></div>
 </div>
 
 <!-- 添加直播间面板 -->
@@ -373,15 +447,23 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC'
   </div>
 </div>
 
-<!-- 录像回放播放器 -->
+<!-- 录像回放播放器（分段秒开：对齐桌面端 SegmentedVodPlayer 的播放习惯） -->
 <div class="rec-player" id="recPlayerOverlay">
   <div class="rec-player-head">
     <div class="rec-player-title" id="recPlayerTitle">录像回放</div>
     <button class="rec-player-close" type="button" onclick="closeRecPlayer()">✕</button>
   </div>
   <div class="rec-player-body">
-    <video id="recPlayer" controls playsinline preload="metadata"></video>
+    <video id="recPlayer" controls playsinline webkit-playsinline preload="metadata"></video>
     <div class="rec-player-status" id="recPlayerStatus" style="display:none"></div>
+  </div>
+  <div class="rec-player-bar" id="recPlayerBar">
+    <button class="vp-btn" type="button" onclick="recPlayerSeekBy(-10)">−10s</button>
+    <button class="vp-btn" type="button" onclick="recPlayerPrev()">上一段</button>
+    <div class="vp-info" id="recPlayerInfo">—</div>
+    <button class="vp-btn" type="button" onclick="recPlayerNext()">下一段</button>
+    <button class="vp-btn" type="button" onclick="recPlayerSeekBy(10)">+10s</button>
+    <button class="vp-btn vp-rate" type="button" id="recPlayerRate" onclick="recPlayerCycleRate()">1.0×</button>
   </div>
 </div>
 

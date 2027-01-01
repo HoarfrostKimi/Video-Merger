@@ -12,6 +12,7 @@ import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { genSessionBaseName } from '../shared/naming'
 import { getInputFolders } from '../shared/inputFolders'
 import { getMobileHtml } from './mobilePanelHtml'
+import mpegtsLibSource from 'mpegts.js/dist/mpegts.js?raw'
 export { getMobileHtml } from './mobilePanelHtml'
 import { parseRange } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
@@ -686,7 +687,7 @@ async function handleRecorderProxy(
     sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos${search}` }))
     return
   }
-  const videoAction = rest.match(/^\/videos\/([^/]+)\/(play|follow|remux|stop)$/)
+  const videoAction = rest.match(/^\/videos\/([^/]+)\/(play|follow|remux|stop|segments|files)$/)
   if (videoAction) {
     const id = videoAction[1]
     const action = videoAction[2]
@@ -694,11 +695,12 @@ async function handleRecorderProxy(
       sendJson(res, 400, { error: '场次 id 不合法' })
       return
     }
-    if (method === 'GET' && action === 'play') {
-      sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos/${id}/play` }))
+    // 只读查询：整场转封装（play）、分段秒开清单（segments）、场次文件清单（files）
+    if (method === 'GET' && (action === 'play' || action === 'segments' || action === 'files')) {
+      sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos/${id}/${action}${search}` }))
       return
     }
-    if (method === 'POST' && action !== 'play') {
+    if (method === 'POST' && action !== 'play' && action !== 'segments' && action !== 'files') {
       sendRecorderResult(res, await requestRecordingApi({ method: 'POST', path: `/api/videos/${id}/${action}` }))
       return
     }
@@ -716,6 +718,17 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (method === 'OPTIONS') {
     res.writeHead(204)
     res.end()
+    return
+  }
+
+  // 手机端分段回放的 mpegts.js（与桌面端同一份构建产物，供 FLV/TS 分段在手机浏览器里解码）
+  if (path === '/mobile-assets/mpegts.js' && method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    res.end(mpegtsLibSource)
     return
   }
 
@@ -842,7 +855,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         if (!res.headersSent) res.writeHead(500)
         res.end()
       })
-      req.on('close', () => { if (stream) stream.destroy() })
+      // 只用 res 的 close（响应结束或客户端中断）释放句柄。
+      // 不能用 req.on('close')：Node 16+ 里请求体一收完它就触发，会立刻 destroy 读流导致手机端播放直接断流。
+      res.on('close', () => { if (stream) stream.destroy() })
       stream.pipe(res)
     } catch {
       if (!res.headersSent) { res.writeHead(500); res.end('Stream error') }

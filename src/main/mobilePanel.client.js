@@ -60,13 +60,13 @@ function showLogin() {
   document.getElementById('loginPage').classList.remove('hidden');
   document.getElementById('mainPage').classList.add('hidden');
   document.getElementById('bottomBar').classList.add('hidden');
+  document.body.classList.remove('has-actions');
 }
 function showMain() {
   document.getElementById('loginPage').classList.add('hidden');
   document.getElementById('mainPage').classList.remove('hidden');
-  document.getElementById('bottomBar').classList.remove('hidden');
-  // 登录后默认进入「录制」tab（同时决定底部合并栏是否显示）
-  switchTab('rooms');
+  // 登录后默认进入「工作台」，与桌面端侧边导航首项一致
+  switchTab('groups');
   startRecorderEvents();
 }
 async function doLogin() {
@@ -104,30 +104,89 @@ function enterPanel(token) {
     .catch(function() { showLogin(); });
 })();
 
-// === Tab 切换（录制 / 录像 / 合并 / 投稿 / 设置） ===
+// === Tab 切换（工作台 / 录播 / 已合并 / 设置，对齐桌面端侧边导航） ===
+var PAGE_TITLES = { groups: '工作台', recording: '录播', upload: '已合并', settings: '设置' };
+var recSubTab = 'rooms';
+function currentPage() {
+  return (currentTab === 'rooms' || currentTab === 'videos') ? 'recording' : currentTab;
+}
+function setNavActive(page) {
+  var nav = document.getElementById('mainNav');
+  if (!nav) return;
+  var items = nav.querySelectorAll('.tab');
+  for (var i = 0; i < items.length; i++) items[i].classList.toggle('active', items[i].getAttribute('data-nav') === page);
+}
+function setRecSubActive(sub) {
+  var el = document.getElementById('recSubTabs');
+  if (!el) return;
+  var tabs = el.querySelectorAll('.seg-tab');
+  for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-sub') === sub);
+}
 function switchTab(tab) {
-  var tabs = ['rooms','videos','groups','upload','settings'];
-  if (tabs.indexOf(tab) === -1) tab = 'rooms';
-  currentTab = tab;
-  document.querySelectorAll('.tab').forEach(function(t, i) { t.classList.toggle('active', tabs[i] === tab); });
-  document.getElementById('tabRooms').classList.toggle('hidden', tab !== 'rooms');
-  document.getElementById('tabVideos').classList.toggle('hidden', tab !== 'videos');
-  document.getElementById('tabGroups').classList.toggle('hidden', tab !== 'groups');
-  document.getElementById('tabUpload').classList.toggle('hidden', tab !== 'upload');
-  document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
-  // 底部扫描/合并操作栏只在「合并」tab 显示
-  document.getElementById('bottomBar').style.display = tab === 'groups' ? 'flex' : 'none';
-  if (tab === 'upload') loadMergedFiles();
-  if (tab === 'settings') loadSettings();
-  if (tab === 'rooms') {
-    loadRecorderOverview();
-    loadRecorderRooms(false);
-    scheduleRecRoomsPoll();
+  var page = (tab === 'rooms' || tab === 'videos') ? 'recording' : tab;
+  if (page !== 'groups' && page !== 'recording' && page !== 'upload' && page !== 'settings') page = 'groups';
+  currentTab = page;
+  if (tab === 'rooms' || tab === 'videos') recSubTab = tab;
+  document.getElementById('tabGroups').classList.toggle('hidden', page !== 'groups');
+  document.getElementById('tabRecording').classList.toggle('hidden', page !== 'recording');
+  document.getElementById('tabUpload').classList.toggle('hidden', page !== 'upload');
+  document.getElementById('tabSettings').classList.toggle('hidden', page !== 'settings');
+  // 底部分组操作栏只在工作台显示（录播 / 已合并 / 设置不占位置）
+  document.getElementById('bottomBar').classList.toggle('hidden', page !== 'groups');
+  document.body.classList.toggle('has-actions', page === 'groups');
+  var titleEl = document.getElementById('appTitle');
+  if (titleEl) titleEl.textContent = PAGE_TITLES[page] || '视频合并';
+  setNavActive(page);
+  if (page === 'recording') {
+    document.getElementById('tabRooms').classList.toggle('hidden', recSubTab !== 'rooms');
+    document.getElementById('tabVideos').classList.toggle('hidden', recSubTab !== 'videos');
+    setRecSubActive(recSubTab);
+    if (recSubTab === 'rooms') {
+      loadRecorderOverview();
+      loadRecorderRooms(false);
+      scheduleRecRoomsPoll();
+    } else {
+      loadRecorderVideos(false);
+    }
   }
-  if (tab === 'videos') loadRecorderVideos(false);
+  if (page === 'upload') loadMergedFiles();
+  if (page === 'settings') loadSettings();
+}
+function switchRecSubTab(sub) {
+  if (sub !== 'rooms' && sub !== 'videos') sub = 'rooms';
+  if (recSubTab === sub && currentPage() === 'recording') return;
+  recSubTab = sub;
+  switchTab('recording');
 }
 
 // === 状态更新（核心：增强版进度显示） ===
+function setOnlineState(ok) {
+  var el = document.getElementById('appOnline');
+  if (!el) return;
+  el.classList.toggle('offline', !ok);
+  var t = document.getElementById('appOnlineText');
+  if (t) t.textContent = ok ? '已连接' : '连接中断';
+}
+function updateMergedBadge(count) {
+  var el = document.getElementById('mergedBadge');
+  if (!el) return;
+  var n = Number(count) || 0;
+  el.textContent = n > 99 ? '99+' : String(n);
+  el.classList.toggle('hidden', n <= 0);
+}
+function renderUploadState(state, uploadDone) {
+  var uploadArea = document.getElementById('uploadStatusArea');
+  if (!uploadArea) return;
+  if (!state) { uploadArea.innerHTML = ''; return; }
+  var filesHtml = uploadFileNames.map(function(f) { return '<div>' + escHtml(String(f)) + '</div>'; }).join('');
+  if (state === 'done') {
+    uploadArea.innerHTML = '<div class="upload-status done"><div class="title">投稿已完成</div>' +
+      (filesHtml ? '<div class="files">' + filesHtml + '</div>' : '') + '</div>';
+  } else {
+    uploadArea.innerHTML = '<div class="upload-status uploading"><div class="title pulse">等待投稿完成...</div>' +
+      (filesHtml ? '<div class="files">' + filesHtml + '</div>' : '') + '</div>';
+  }
+}
 async function updateStatus() {
   try {
     const data = await api('GET', '/api/status');
@@ -138,53 +197,44 @@ async function updateStatus() {
     const bar = document.getElementById('progressBar');
     const fill = document.getElementById('progressFill');
     const pctText = document.getElementById('progressText');
-    const uploadArea = document.getElementById('uploadStatusArea');
+    const scanBtn = document.getElementById('scanBtn');
 
-    // 同步投稿文件名列表
+    // 同步投稿文件名列表与「已合并」角标（替代原来每个页面顶部的常驻状态文字）
     if (data.uploadFileNames) uploadFileNames = data.uploadFileNames;
-    // 已移除 mergedBanner 更新
+    updateMergedBadge(data.mergedFilesCount);
 
-    // 状态显示
-    card.className = 'card status-bar';
+    function showCard(cls) {
+      card.className = 'card status-bar ' + cls;
+    }
+    function hideCard() {
+      card.className = 'card status-bar hidden';
+    }
+
+    // 进度卡片只在真正扫描/合并时出现在工作台；空闲时不占位（不在每个页面重复显示「空闲 / 已合并 N 个」）
     if (data.status === 'idle') {
-      if (prevStatus === 'merging' && data.mergedFilesCount > 0) {
-        // 合并刚完成
-        el.textContent = '合并完成！';
-        detail.textContent = '已生成 ' + data.mergedFilesCount + ' 个文件，可以投稿';
-        card.classList.add('status-done');
-      } else if (prevStatus === 'uploading' && data.uploadDone) {
-        el.textContent = '投稿完成！';
-        detail.textContent = '视频已成功投稿到B站';
-        card.classList.add('status-done');
-        uploadArea.innerHTML = '<div class="upload-status done"><div class="title">投稿已完成</div><div class="files">' +
-          uploadFileNames.map(f => '<div>' + escHtml(f) + '</div>').join('') + '</div></div>';
-      } else {
-        el.textContent = '空闲';
-        detail.textContent = data.mergedFilesCount > 0 ? '已合并 ' + data.mergedFilesCount + ' 个文件待投稿' : '就绪';
-        card.classList.add('status-idle');
-      }
+      hideCard();
       bar.style.display = 'none';
       pctText.style.display = 'none';
-      document.getElementById('scanBtn').disabled = false;
-      if (data.status === 'idle' && prevStatus !== 'idle') {
-        // 状态从忙碌变为空闲时给个提示
-        if (prevStatus === 'merging') toast('合并完成！');
-        if (prevStatus === 'uploading' && data.uploadDone) toast('投稿完成！');
+      if (scanBtn) scanBtn.disabled = false;
+      if (prevStatus === 'uploading' && data.uploadDone) {
+        renderUploadState('done', true);
+        toast('投稿完成！');
+      } else if (prevStatus === 'uploading' && !data.uploadDone) {
+        // 上传被中断后回到空闲：清掉旧的「等待投稿完成」提示，避免一直挂着
+        renderUploadState(null);
       }
-    }
-    else if (data.status === 'scanning') {
+      if (prevStatus === 'merging') toast('合并完成！');
+    } else if (data.status === 'scanning') {
+      showCard('status-scanning');
       el.textContent = '扫描中...';
       detail.textContent = '正在扫描视频文件';
-      card.classList.add('status-scanning');
       bar.style.display = 'block';
       fill.style.width = '50%';
       fill.classList.add('pulse');
       pctText.style.display = 'none';
-    }
-    else if (data.status === 'merging') {
+    } else if (data.status === 'merging') {
+      showCard('status-merging');
       el.textContent = '合并中...';
-      card.classList.add('status-merging');
-      // 显示详细进度信息
       var taskInfo = data.currentMergeTask || '';
       if (data.mergeTotalTasks > 1 && data.mergeConcurrency > 1) {
         detail.textContent = taskInfo + ' · 并发 ' + data.mergeConcurrency;
@@ -196,35 +246,33 @@ async function updateStatus() {
       fill.classList.remove('pulse');
       pctText.style.display = 'block';
       pctText.textContent = data.mergePercent + '%';
-      document.getElementById('scanBtn').disabled = true;
-    }
-    else if (data.status === 'uploading') {
-      el.textContent = '投稿中...';
-      card.classList.add('status-uploading');
+      if (scanBtn) scanBtn.disabled = true;
+    } else if (data.status === 'uploading') {
+      hideCard();
       bar.style.display = 'none';
       pctText.style.display = 'none';
       if (data.uploadDone) {
-        detail.textContent = '投稿已完成！';
-        uploadArea.innerHTML = '<div class="upload-status done"><div class="title">投稿已完成</div><div class="files">' +
-          uploadFileNames.map(f => '<div>' + escHtml(f) + '</div>').join('') + '</div></div>';
+        renderUploadState('done', true);
       } else {
-        detail.textContent = '电脑端正在执行 CDP 投稿...';
-        uploadArea.innerHTML = '<div class="upload-status uploading"><div class="title pulse">等待投稿完成...</div><div class="files">' +
-          uploadFileNames.map(f => '<div>' + escHtml(f) + '</div>').join('') + '</div></div>';
+        renderUploadState('uploading', false);
       }
-      document.getElementById('scanBtn').disabled = true;
+      if (scanBtn) scanBtn.disabled = true;
     }
     prevStatus = data.status;
     lastStatus = data.status; // 更新全局状态用于智能轮询
 
     // 底部按钮状态由 renderGroups 和 updateBatchBtn 管理
     pollFailCount = 0;
+    setOnlineState(true);
     var dbanner = document.getElementById('disconnectBanner');
     if (dbanner) dbanner.style.display = 'none';
   } catch (e) {
     pollFailCount++;
-    var banner = document.getElementById('disconnectBanner');
-    if (pollFailCount > 3 && banner) banner.style.display = 'block';
+    if (pollFailCount > 3) {
+      var banner = document.getElementById('disconnectBanner');
+      if (banner) banner.style.display = 'block';
+      setOnlineState(false);
+    }
   }
 }
 
@@ -247,6 +295,8 @@ async function doScan() {
 // === 分组渲染 ===
 // 日期筛选状态：'all' 或 'YYYY-MM-DD'
 var groupDateFilter = 'all';
+// 展开查看分段的分组（对齐桌面端待合并列表：点击行展开文件，再点「合并此组」）
+var expandedGroups = {};
 
 function todayStr() {
   var d = new Date();
@@ -338,12 +388,30 @@ function renderGroups() {
   el.innerHTML = list.map(function(g) {
     const sizeMB = (g.totalSize / 1024 / 1024).toFixed(0);
     const checked = selectedKeys.has(g.key) ? 'checked' : '';
-    return '<div class="group-item">' +
-      '<input type="checkbox" class="group-check" data-key="' + escHtml(g.key) + '" ' + checked + '>' +
-      '<div class="group-info" data-key="' + escHtml(g.key) + '" style="cursor:pointer">' +
-        '<div class="group-name">' + escHtml(displayGroupName(g)) + '</div>' +
-        '<div class="group-meta">' + g.fileCount + ' 个文件 | ' + sizeMB + ' MB</div>' +
-      '</div>' +
+    const expanded = !!expandedGroups[g.key];
+    var detailHtml = '';
+    if (expanded) {
+      var files = Array.isArray(g.files) ? g.files : [];
+      var filesHtml = files.length
+        ? files.map(function(f) {
+            var nm = String(f.name || String(f.path || '').split(/[\\/]/).pop() || '');
+            var sz = (typeof f.size === 'number' && f.size > 0) ? formatBytes(f.size) : '';
+            return '<div class="group-file"><span class="gf-name">' + escHtml(nm) + '</span>' + (sz ? '<span class="gf-size">' + escHtml(sz) + '</span>' : '') + '</div>';
+          }).join('')
+        : '<div class="group-file"><span class="gf-name">暂无分段信息</span></div>';
+      detailHtml = '<div class="group-detail">' + filesHtml +
+        '<div class="group-actions"><button class="btn btn-primary btn-sm" type="button" data-merge-key="' + escHtml(g.key) + '">合并此组</button></div>' +
+        '</div>';
+    }
+    return '<div class="group-wrap' + (expanded ? ' expanded' : '') + '">' +
+      '<div class="group-item">' +
+        '<input type="checkbox" class="group-check" data-key="' + escHtml(g.key) + '" ' + checked + '>' +
+        '<div class="group-info" data-key="' + escHtml(g.key) + '">' +
+          '<div class="group-name">' + escHtml(displayGroupName(g)) + '</div>' +
+          '<div class="group-meta">' + g.fileCount + ' 个文件 | ' + sizeMB + ' MB</div>' +
+        '</div>' +
+        '<span class="group-arrow" data-key="' + escHtml(g.key) + '">' + (expanded ? '▾' : '▸') + '</span>' +
+      '</div>' + detailHtml +
     '</div>';
   }).join('');
   // 事件委托：从 data-* 读取数据作为字符串参数，绝不拼进内联 JS
@@ -354,9 +422,16 @@ function renderGroups() {
     }
   };
   el.onclick = function(e) {
-    var info = e.target && e.target.closest ? e.target.closest('.group-info') : null;
-    if (info && el.contains(info)) doMergeByKey(info.getAttribute('data-key'));
+    var mergeBtn = e.target && e.target.closest ? e.target.closest('[data-merge-key]') : null;
+    if (mergeBtn && el.contains(mergeBtn)) { doMergeByKey(mergeBtn.getAttribute('data-merge-key')); return; }
+    var toggle = e.target && e.target.closest ? e.target.closest('.group-info, .group-arrow') : null;
+    if (toggle && el.contains(toggle)) toggleGroupExpand(toggle.getAttribute('data-key'));
   };
+}
+function toggleGroupExpand(key) {
+  if (!key) return;
+  if (expandedGroups[key]) delete expandedGroups[key]; else expandedGroups[key] = 1;
+  renderGroups();
 }
 
 function toggleSelect(key, checked) {
@@ -494,15 +569,15 @@ function formatMtime(ms) {
 // 旧：2026-07-09_95老阿姨_2026-07-10_135840_合并版.mp4 → 2026-07-09 95老阿姨
 function formatUploadName(fileName) {
   // 新格式：Title_YYYY-MM-DD.mp4 或 Title_YYYY-MM-DD_HHMMSS.mp4（带场次开始时间）
-  var m = fileName.match(/^(.+?)_(d{4}-d{2}-d{2})(?:_(d{2})(d{2})d{2})?.mp4$/i);
+  var m = fileName.match(/^(.+?)_(\d{4}-\d{2}-\d{2})(?:_(\d{2})(\d{2})\d{2})?\.mp4$/i);
   if (m) {
     var timeSuffix = (m[3] && m[4]) ? ' ' + m[3] + ':' + m[4] : '';
     return m[1] + ' (' + m[2] + timeSuffix + ')';
   }
   // 旧格式：YYYY-MM-DD_Title_...
-  m = fileName.match(/^(d{4}-d{2}-d{2})_(.+?)_/);
+  m = fileName.match(/^(\d{4}-\d{2}-\d{2})_(.+?)_/);
   if (m) return m[1] + ' ' + m[2];
-  return fileName.replace(/.mp4$/i, '');
+  return fileName.replace(/\.mp4$/i, '');
 }
 
 function renderUploadList() {
@@ -556,22 +631,49 @@ function toggleUploadExpand() {
   renderUploadList();
 }
 
+function setVideoPreviewMsg(text) {
+  var msg = document.getElementById('videoPlayerMsg');
+  if (!msg) return;
+  msg.textContent = text || '';
+  msg.style.display = text ? 'block' : 'none';
+}
 function openVideoPreview(name) {
   // 同源 video 标签自动携带 HttpOnly Cookie，不把 token 放进 URL
-  var url = '/api/video-stream?name=' + encodeURIComponent(name);
+  var url = '/api/video-stream?name=' + encodeURIComponent(name || '');
   var overlay = document.getElementById('videoPlayerOverlay');
   var video = document.getElementById('videoPlayer');
+  if (!overlay || !video) return;
+  setVideoPreviewMsg('正在加载视频…');
+  video.onwaiting = function() { if (!video.currentTime) setVideoPreviewMsg('正在缓冲视频…'); };
+  video.onplaying = function() { setVideoPreviewMsg(''); };
+  video.onloadedmetadata = function() { setVideoPreviewMsg(''); };
+  video.onerror = function() {
+    var code = video.error ? video.error.code : 0;
+    if (code === 4) setVideoPreviewMsg('无法播放该视频（文件不存在或编码不被手机支持）');
+    else if (code === 3) setVideoPreviewMsg('视频解码失败，请重试');
+    else if (code === 2) setVideoPreviewMsg('网络中断，视频加载失败，请重试');
+    else setVideoPreviewMsg('视频加载失败，请重试');
+  };
   video.src = url;
+  try { video.load(); } catch (e) { /* 旧浏览器没有 load 时直接由 src 触发 */ }
   overlay.style.display = 'flex';
   document.body.style.overflow = 'hidden';
+  var p = null;
+  try { p = video.play(); } catch (e) { p = null; }
+  if (p && typeof p.catch === 'function') p.catch(function() { /* 移动端拦截自动播放时保留原生控件，用户点播放即可 */ });
 }
 function closeVideoPreview() {
   var overlay = document.getElementById('videoPlayerOverlay');
   var video = document.getElementById('videoPlayer');
-  video.pause();
-  video.src = '';
-  overlay.style.display = 'none';
-  document.body.style.overflow = '';
+  if (video) {
+    try { video.pause(); } catch (e) { /* 未开始播放时忽略 */ }
+    video.onwaiting = video.onplaying = video.onloadedmetadata = video.onerror = null;
+    video.removeAttribute('src');
+    try { video.load(); } catch (e) { /* 释放旧流失败不影响关闭浮层 */ }
+  }
+  if (overlay) overlay.style.display = 'none';
+  setVideoPreviewMsg('');
+  document.body.style.overflow = (recAddIsOpen() || recPlayerOpen) ? 'hidden' : '';
 }
 
 function toggleUploadSelect(index, checked) {
@@ -666,12 +768,14 @@ document.addEventListener('visibilitychange', function() {
   if (!document.hidden && mainVisible) {
     startPolling();
     startRecorderEvents();
-    if (currentTab === 'rooms') {
-      loadRecorderOverview();
-      loadRecorderRooms(true);
-      scheduleRecRoomsPoll();
-    } else if (currentTab === 'videos') {
-      loadRecorderVideos(true);
+    if (currentPage() === 'recording') {
+      if (recSubTab === 'rooms') {
+        loadRecorderOverview();
+        loadRecorderRooms(true);
+        scheduleRecRoomsPoll();
+      } else {
+        loadRecorderVideos(true);
+      }
     }
   } else if (document.hidden) {
     stopPolling();
@@ -684,16 +788,21 @@ document.addEventListener('visibilitychange', function() {
 // 录播模块：录制房间管理（rooms）+ 录像回放（videos）
 // 接口：/api/recorder/*（鉴权沿用 api() 的 X-Token / 同源 Cookie）
 // ========================================================================
-var currentTab = 'rooms';
+var currentTab = 'groups';
 var recOverview = null, recOverviewError = '';
 var recRooms = [], recRoomsAt = 0, recRoomsLoading = false, recRoomsError = '';
 var recRoomsFilter = 'all', recRoomsQuery = '', recRoomsSeq = 0;
 var recBusyRooms = {};
 var recRoomsPollTimer = null;
-var recVideos = [], recVideosTotal = 0, recVideosStats = null, recVideosFilter = 'all';
+var recVideos = [], recVideosTotal = 0, recVideosStats = null, recVideosFilter = 'all', recVideosQuery = '';
 var recVideosLoading = false, recVideosError = '', recVideosSeq = 0;
 var recEventCtrl = null, recEventReconnectTimer = null, recEventDebounce = null, recEventConnected = false;
 var recPlayerOpen = false, recPlayerCurrent = null, recPlayerReqSeq = 0, recPlayerPollTimer = null, recPlayerDeadline = 0;
+// 分段秒开播放器状态（recSeg 为空时表示走旧的整场转封装 MP4 流程）
+var recSeg = null;
+var REC_PLAYER_RATES = [1, 1.25, 1.5, 2, 0.75, 0.5];
+var recPlayerRateIdx = 0;
+var recMpegtsPromise = null;
 var recAddPlatform = 'DouYin', recAddSubmitting = false;
 var REC_PROVIDER_URLS = {
   DouYin: function(id) { return 'https://live.douyin.com/' + id; },
@@ -812,7 +921,7 @@ function renderRecOverview() {
 function recRetryOverview() {
   recOverviewError = '';
   loadRecorderOverview();
-  if (currentTab === 'rooms') loadRecorderRooms(false);
+  if (currentPage() === 'recording' && recSubTab === 'rooms') loadRecorderRooms(false);
 }
 
 // ---------- 录制房间 ----------
@@ -1284,9 +1393,20 @@ function findRecVideo(id) {
 }
 function recVideoTitle(v) { return String(v.title || v.owner || v.name || '未命名录像'); }
 function filteredVideos() {
-  if (recVideosFilter === 'rec') return recVideos.filter(function(v) { return !!v.recording; });
-  if (recVideosFilter === 'merged') return recVideos.filter(function(v) { return v.kind === 'merged'; });
-  return recVideos;
+  var q = recVideosQuery;
+  return recVideos.filter(function(v) {
+    if (recVideosFilter === 'rec' && !v.recording) return false;
+    if (recVideosFilter === 'merged' && v.kind !== 'merged') return false;
+    if (q) {
+      var hay = [v.title, v.owner, v.name].join(' ').toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+}
+function onRecVideoSearch(val) {
+  recVideosQuery = String(val || '').trim().toLowerCase();
+  renderRecVideos();
 }
 function setRecVideosFilter(f) {
   if (recVideosFilter === f) return;
@@ -1393,25 +1513,38 @@ function openRecPlayer(id) {
   recPlayerOpen = true;
   recPlayerCurrent = { id: id, title: v ? recVideoTitle(v) : '录像回放' };
   recPlayerDeadline = Date.now() + 40000;
+  recPlayerRateIdx = 0;
+  recSeg = null;
   var titleEl = document.getElementById('recPlayerTitle');
   if (titleEl) titleEl.textContent = recPlayerCurrent.title;
+  recPlayerSetInfo('正在打开…');
+  recPlayerResetVideo();
+  var video = document.getElementById('recPlayer');
+  if (video) { try { video.playbackRate = 1; } catch (e) { /* 默认速率不可设时忽略 */ } }
   overlay.classList.add('open');
   document.body.style.overflow = 'hidden';
+  recPlayerBindEvents();
   recPlayerLoad();
 }
 function closeRecPlayer() {
+  recPlayerSaveProgress(false);
   recPlayerOpen = false;
   recPlayerReqSeq++;
   recPlayerStopPoll();
+  recPlayerDestroyEngine();
+  recSeg = null;
   recPlayerCurrent = null;
   recPlayerResetVideo();
   recPlayerSetStatus('');
+  recPlayerSetInfo('—');
   var overlay = document.getElementById('recPlayerOverlay');
   if (overlay) overlay.classList.remove('open');
   document.body.style.overflow = (recAddIsOpen() || recLegacyOverlayOpen()) ? 'hidden' : '';
 }
 function recPlayerShowError(msg) {
   recPlayerStopPoll();
+  recPlayerDestroyEngine();
+  recSeg = null;
   recPlayerResetVideo();
   recPlayerSetStatus(escHtml(String(msg || '播放失败')) + '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" type="button" onclick="retryRecPlayer()">重试</button></div>');
 }
@@ -1439,6 +1572,41 @@ async function recPlayerLoad() {
   if (!recPlayerOpen || !cur) return;
   recPlayerStopPoll();
   var seq = ++recPlayerReqSeq;
+  recPlayerSetStatus('正在打开录像…');
+  // 1) 优先走分段秒开（与桌面端 SegmentedVodPlayer 同一份清单），打开即播、不用等整场转封装
+  var segData = null;
+  try {
+    segData = await api('GET', '/api/recorder/videos/' + encodeURIComponent(cur.id) + '/segments');
+  } catch (e) { segData = null; }
+  if (!recPlayerOpen || seq !== recPlayerReqSeq || recPlayerCurrent !== cur) return;
+  if (segData && Array.isArray(segData.segments) && segData.segments.length) {
+    recSeg = {
+      id: cur.id,
+      segments: segData.segments,
+      totalSec: Number(segData.totalSec) || 0,
+      index: 0,
+      rate: 1,
+      engine: null,
+      playOnReady: true,
+      pendingSeek: 0,
+      loadSeq: 0,
+      failStreak: 0,
+      lastSave: 0
+    };
+    recPlayerRateIdx = 0;
+    var saved = recPlayerReadProgress(cur.id);
+    var startIndex = 0, startSec = 0;
+    if (saved && saved.index >= 0 && saved.index < recSeg.segments.length && saved.t > 5) {
+      startIndex = saved.index;
+      startSec = saved.t;
+    }
+    recPlayerPlaySegment(startIndex, startSec, true);
+    return;
+  }
+  // 2) 分段清单不可用（旧版控制台 / 该场次无分段）：回退整场转封装 MP4（轮询等待）
+  recPlayerLoadRemux(cur, seq);
+}
+async function recPlayerLoadRemux(cur, seq) {
   recPlayerSetStatus('正在准备 MP4…');
   var data = null;
   try {
@@ -1462,7 +1630,223 @@ async function recPlayerLoad() {
   if (jobStatus) {
     recPlayerSetStatus('正在准备 MP4…<div style="font-size:11.5px;opacity:.7;margin-top:4px">任务状态：' + escHtml(jobStatus) + '</div>');
   }
-  recPlayerPollTimer = setTimeout(function() { recPlayerPollTimer = null; recPlayerLoad(); }, 1500);
+  recPlayerPollTimer = setTimeout(function() { recPlayerPollTimer = null; recPlayerLoadRemux(cur, seq); }, 1500);
+}
+
+// ---------- 分段秒开播放器（对应桌面端 SegmentedVodPlayer：逐段 Range 直读 / FLV 用 mpegts.js / 倍速 / 上下段 / 进度记忆） ----------
+function recFmtClock(sec) {
+  var s = Math.max(0, Math.round(Number(sec) || 0));
+  var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h > 0) return h + ':' + recPad2(m) + ':' + recPad2(r);
+  return m + ':' + recPad2(r);
+}
+function recPlayerSetInfo(text) {
+  var el = document.getElementById('recPlayerInfo');
+  if (el) el.textContent = text || '—';
+}
+var recProgressKeyPrefix = 'vmVodProgress:';
+function recPlayerReadProgress(id) {
+  try {
+    var raw = localStorage.getItem(recProgressKeyPrefix + String(id || ''));
+    if (!raw) return null;
+    var p = JSON.parse(raw);
+    if (!p || typeof p !== 'object') return null;
+    if (!p.at || Date.now() - Number(p.at) > 30 * 24 * 3600 * 1000) return null;
+    return { index: Math.max(0, parseInt(p.index, 10) || 0), t: Math.max(0, Number(p.t) || 0) };
+  } catch (e) { return null; }
+}
+function recPlayerSaveProgress(clearAfterEnd) {
+  if (!recSeg || !recSeg.id) return;
+  try {
+    var key = recProgressKeyPrefix + String(recSeg.id);
+    if (clearAfterEnd) { localStorage.removeItem(key); return; }
+    if (recSeg.finished) return; // 已播完整场：不再把进度写回末尾，避免下次一打开就是播完状态
+    var v = document.getElementById('recPlayer');
+    var t = v ? (Number(v.currentTime) || 0) : 0;
+    localStorage.setItem(key, JSON.stringify({ index: recSeg.index, t: t, at: Date.now() }));
+  } catch (e) { /* 隐私模式或禁用本地存储时忽略，不影响播放 */ }
+}
+function recPlayerDestroyEngine() {
+  var eng = recSeg && recSeg.engine;
+  if (recSeg) recSeg.engine = null;
+  if (!eng) return;
+  try { eng.pause(); } catch (e) { /* 已停止播放时忽略 */ }
+  try { eng.unload(); } catch (e) { /* 已卸载时忽略 */ }
+  try { eng.detachMediaElement(); } catch (e) { /* 已分离时忽略 */ }
+  try { eng.destroy(); } catch (e) { /* 已销毁时忽略 */ }
+}
+function ensureMpegtsLib() {
+  if (window.mpegts && typeof window.mpegts.createPlayer === 'function') return Promise.resolve(window.mpegts);
+  if (recMpegtsPromise) return recMpegtsPromise;
+  recMpegtsPromise = new Promise(function(resolve, reject) {
+    var s = document.createElement('script');
+    s.src = '/mobile-assets/mpegts.js';
+    s.async = true;
+    s.onload = function() {
+      if (window.mpegts && typeof window.mpegts.createPlayer === 'function') resolve(window.mpegts);
+      else { recMpegtsPromise = null; reject(new Error('mpegts 加载失败')); }
+    };
+    s.onerror = function() { recMpegtsPromise = null; reject(new Error('mpegts 加载失败')); };
+    document.head.appendChild(s);
+  });
+  return recMpegtsPromise;
+}
+function recPlayerTryPlay() {
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  var p = null;
+  try { p = video.play(); } catch (e) { p = null; }
+  if (p && typeof p.catch === 'function') p.catch(function() { /* 移动端拦截自动播放时保留原生控件，用户点播放即可 */ });
+}
+function recPlayerRefreshInfo() {
+  if (!recSeg) { recPlayerSetInfo('—'); return; }
+  var list = recSeg.segments || [];
+  var total = Number(recSeg.totalSec) || 0;
+  if (!total) {
+    for (var i = 0; i < list.length; i++) total += Number(list[i].durationSec) || 0;
+  }
+  var parts = ['第 ' + (recSeg.index + 1) + '/' + list.length + ' 段'];
+  if (total > 0) parts.push(recFmtClock(total));
+  recPlayerSetInfo(parts.join(' · '));
+  var rateEl = document.getElementById('recPlayerRate');
+  if (rateEl) rateEl.textContent = (Number(recSeg.rate) || 1).toFixed(1) + '×';
+}
+function recPlayerSegmentFailed(msg) {
+  if (!recSeg) return;
+  var next = recSeg.index + 1;
+  if (recSeg.failStreak < 3 && next < recSeg.segments.length) {
+    recSeg.failStreak++;
+    toast('该分段无法播放，已自动跳到下一段');
+    recPlayerPlaySegment(next, 0, true);
+    return;
+  }
+  recPlayerShowError(msg || '分段播放失败');
+}
+function recPlayerPlaySegment(index, seekSec, autoPlay) {
+  if (!recSeg) return;
+  var list = recSeg.segments || [];
+  if (index < 0 || index >= list.length) return;
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  var seq = ++recSeg.loadSeq;
+  recPlayerStopPoll();
+  recPlayerDestroyEngine();
+  recSeg.index = index;
+  recSeg.pendingSeek = (Number(seekSec) || 0) > 0 ? Number(seekSec) : 0;
+  recSeg.playOnReady = autoPlay !== false;
+  recSeg.finished = false;
+  recSeg.loaded = false;
+  var seg = list[index] || {};
+  var url = recSafeUrl(seg.url);
+  if (!url) { recPlayerSegmentFailed('分段地址无效'); return; }
+  recPlayerSetStatus('');
+  recPlayerRefreshInfo();
+  video.classList.add('ready');
+  try { video.playbackRate = recSeg.rate || 1; } catch (e) { /* 个别浏览器限制播放速率时忽略 */ }
+  if (seg.container === 'mp4') {
+    video.src = url;
+    try { video.load(); } catch (e) { /* 旧浏览器忽略 */ }
+    return;
+  }
+  ensureMpegtsLib().then(function(mpegts) {
+    if (!recSeg || seq !== recSeg.loadSeq || !recPlayerOpen) return;
+    try {
+      var player = mpegts.createPlayer(
+        { type: seg.container === 'mpegts' ? 'mpegts' : 'flv', isLive: false, url: url },
+        { enableWorker: true, enableStashBuffer: true, stashInitialSize: 256, lazyLoad: false }
+      );
+      recSeg.engine = player;
+      player.on(mpegts.Events.ERROR, function(type, detail) {
+        if (!recSeg || seq !== recSeg.loadSeq) return;
+        var dt = detail && typeof detail === 'object' ? String(detail.msg || detail.code || '') : String(detail || '');
+        recPlayerSegmentFailed('分段加载失败：' + String(type || '未知错误') + (dt ? '（' + dt + '）' : ''));
+      });
+      player.attachMediaElement(video);
+      player.load();
+    } catch (e) {
+      recPlayerSegmentFailed('分段初始化失败');
+    }
+  }).catch(function() {
+    if (!recSeg || seq !== recSeg.loadSeq) return;
+    recPlayerSegmentFailed('当前浏览器无法解码该格式分段');
+  });
+}
+function recPlayerBindEvents() {
+  var video = document.getElementById('recPlayer');
+  if (!video || video._vmRecBound) return;
+  video._vmRecBound = 1;
+  video.addEventListener('loadedmetadata', function() {
+    if (!recSeg) return;
+    recSeg.loaded = true;
+    recSeg.failStreak = 0;
+    var dur = Number(video.duration);
+    var seg = recSeg.segments[recSeg.index];
+    if (seg && isFinite(dur) && dur > 0) seg.durationSec = Math.round(dur * 10) / 10;
+    if (recSeg.pendingSeek > 0) {
+      var maxSeek = (isFinite(dur) && dur > 0) ? Math.max(0, dur - 0.1) : recSeg.pendingSeek;
+      try { video.currentTime = Math.min(recSeg.pendingSeek, maxSeek); } catch (e) { /* 跳转过早时忽略 */ }
+      recSeg.pendingSeek = 0;
+    }
+    try { video.playbackRate = recSeg.rate || 1; } catch (e) { /* 忽略 */ }
+    recPlayerSetStatus('');
+    recPlayerRefreshInfo();
+    if (recSeg.playOnReady) recPlayerTryPlay();
+  });
+  video.addEventListener('ended', function() {
+    if (!recSeg) return;
+    if (recSeg.index + 1 < recSeg.segments.length) {
+      recPlayerPlaySegment(recSeg.index + 1, 0, true);
+    } else {
+      recSeg.finished = true;
+      recPlayerSaveProgress(true);
+      recPlayerRefreshInfo();
+    }
+  });
+  video.addEventListener('error', function() {
+    if (!recSeg) return;
+    // 切换分段/销毁引擎瞬间可能出现无源错误，忽略
+    if (!recSeg.engine && !video.getAttribute('src')) return;
+    recPlayerSegmentFailed('该分段无法播放');
+  });
+  video.addEventListener('timeupdate', function() {
+    if (!recSeg) return;
+    var now = Date.now();
+    if (now - recSeg.lastSave > 2000) {
+      recSeg.lastSave = now;
+      recPlayerSaveProgress(false);
+      recPlayerRefreshInfo();
+    }
+  });
+}
+function recPlayerPrev() {
+  if (!recSeg) return;
+  if (recSeg.index > 0) {
+    recPlayerPlaySegment(recSeg.index - 1, 0, true);
+    return;
+  }
+  var v = document.getElementById('recPlayer');
+  if (v) { try { v.currentTime = 0; } catch (e) { /* 忽略 */ } }
+}
+function recPlayerNext() {
+  if (!recSeg) return;
+  if (recSeg.index + 1 < recSeg.segments.length) recPlayerPlaySegment(recSeg.index + 1, 0, true);
+}
+function recPlayerSeekBy(delta) {
+  var v = document.getElementById('recPlayer');
+  if (!v) return;
+  var cur = Number(v.currentTime) || 0;
+  var dur = Number(v.duration);
+  var max = (isFinite(dur) && dur > 0) ? Math.max(0, dur - 0.1) : cur + Math.abs(delta) + 1;
+  var target = Math.max(0, Math.min(max, cur + delta));
+  try { v.currentTime = target; } catch (e) { /* 未就绪时忽略 */ }
+}
+function recPlayerCycleRate() {
+  if (!recSeg) return;
+  recPlayerRateIdx = (recPlayerRateIdx + 1) % REC_PLAYER_RATES.length;
+  recSeg.rate = REC_PLAYER_RATES[recPlayerRateIdx];
+  var v = document.getElementById('recPlayer');
+  if (v) { try { v.playbackRate = recSeg.rate; } catch (e) { /* 忽略 */ } }
+  recPlayerRefreshInfo();
 }
 
 // ---------- 实时刷新：SSE（fetch 流式读取，支持 X-Token）+ 兜底轮询 ----------
@@ -1491,10 +1875,10 @@ function scheduleRecorderRefresh() {
   recEventDebounce = setTimeout(function() {
     recEventDebounce = null;
     if (!recPanelActive()) return;
-    if (currentTab === 'rooms') {
+    if (currentPage() === 'recording' && recSubTab === 'rooms') {
       loadRecorderOverview();
       loadRecorderRooms(true);
-    } else if (currentTab === 'videos') {
+    } else if (currentPage() === 'recording' && recSubTab === 'videos') {
       loadRecorderVideos(true);
     }
   }, 300);
@@ -1510,7 +1894,7 @@ function handleRecEventLine(line) {
   try { evt = JSON.parse(payload); } catch (e) { return; }
   if (!evt || !evt.type) return;
   if (evt.type === 'data' || evt.type === 'overview') scheduleRecorderRefresh();
-  else if (evt.type === 'status') { if (currentTab === 'rooms') loadRecorderOverview(); }
+  else if (evt.type === 'status') { if (currentPage() === 'recording' && recSubTab === 'rooms') loadRecorderOverview(); }
 }
 function startRecorderEvents() {
   if (recEventCtrl || recEventReconnectTimer) return;
@@ -1576,7 +1960,7 @@ function scheduleRecRoomsPoll() {
   recRoomsPollTimer = setTimeout(function() {
     recRoomsPollTimer = null;
     if (!recPanelActive()) return;
-    if (currentTab !== 'rooms') return;
+    if (currentPage() !== 'recording' || recSubTab !== 'rooms') return;
     loadRecorderOverview();
     loadRecorderRooms(true);
     scheduleRecRoomsPoll();
@@ -1592,10 +1976,12 @@ function stopRecorderLive() {
   recRooms = []; recRoomsAt = 0; recRoomsLoading = false; recRoomsError = '';
   recRoomsFilter = 'all'; recRoomsQuery = ''; recRoomsSeq++;
   recBusyRooms = {};
-  recVideos = []; recVideosTotal = 0; recVideosStats = null; recVideosFilter = 'all';
+  recVideos = []; recVideosTotal = 0; recVideosStats = null; recVideosFilter = 'all'; recVideosQuery = '';
   recVideosLoading = false; recVideosError = ''; recVideosSeq++;
   var s = document.getElementById('recRoomSearch');
   if (s) s.value = '';
+  var vs = document.getElementById('recVideoSearch');
+  if (vs) vs.value = '';
   var listEl = document.getElementById('recRoomsList');
   if (listEl) listEl.innerHTML = '';
   var vEl = document.getElementById('recVideosList');

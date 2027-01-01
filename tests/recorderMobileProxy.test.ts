@@ -149,6 +149,27 @@ describe('手机端录播控制代理 /api/recorder/*', () => {
     expect((await http('GET', '/api/recorder/videos/a.b/play')).status).toBe(400)
   })
 
+  it('分段秒开清单 / 文件清单路由转发到控制台；手机端 mpegts 脚本可被同源加载', async () => {
+    await ensureServer()
+
+    // 不存在的场次由控制台返回它自己的错误文案（而不是代理层的 "Not found"），证明路由已转发
+    const seg = await http('GET', '/api/recorder/videos/not-exist/segments')
+    expect(seg.status).toBe(404)
+    expect(String((await seg.json() as Record<string, any>).error || '')).toContain('场次')
+
+    const files = await http('GET', '/api/recorder/videos/not-exist/files')
+    expect(files.status).toBe(404)
+    expect(String((await files.json() as Record<string, any>).error || '')).toContain('场次')
+
+    // 分段回放的 FLV/TS 解码库：随主进程打包的 mpegts.js 原样提供给手机浏览器
+    const lib = await http('GET', '/mobile-assets/mpegts.js')
+    expect(lib.status).toBe(200)
+    expect(lib.headers.get('content-type') || '').toContain('application/javascript')
+    const text = await lib.text()
+    expect(text.length).toBeGreaterThan(10000)
+    expect(text).toContain('createPlayer')
+  })
+
   it('设置密码后未登录一律 401；登录后 X-Token / Cookie 均可访问，媒体未授权返回 text 401', async () => {
     writePlaintextConfig('mobilePass123')
     await ensureServer()

@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
 const { loadConfig, saveConfig, invalidateConfigCache, getConfigPath } = await import('../src/main/config')
 const {
   startControlServer, stopControlServer, getControlPort,
-  setConfigCallbacks, clearControlSessions, getMobileHtml
+  setConfigCallbacks, clearControlSessions, getMobileHtml, clearVideoFileCache
 } = await import('../src/main/controlServer')
 
 setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
@@ -179,6 +179,36 @@ describe('控制服务器认证、CORS 与白名单集成合同', () => {
     expect(verifyPassword('mySecret123', saved.controlPassword)).toBe(true)
   })
 
+  it('/api/video-stream 完整下发与 Range 206 全部到达（回归：req close 提前销毁读流导致手机播放断流）', async () => {
+    const mergedDir = `${testEnv.dir}/merged`
+    mkdirSync(mergedDir, { recursive: true })
+    const payload = Buffer.alloc(300 * 1024)
+    for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+    writeFileSync(`${mergedDir}/demo.mp4`, payload)
+    writeFileSync(getConfigPath(), JSON.stringify({ controlPassword: 'mySecret123', outputFolder: mergedDir }), 'utf-8')
+    invalidateConfigCache()
+    clearVideoFileCache()
+    await ensureServer()
+    const { token } = await login('mySecret123')
+
+    const full = await http('GET', '/api/video-stream?name=demo.mp4', { headers: { 'X-Token': token } })
+    expect(full.status).toBe(200)
+    expect(full.headers.get('content-type')).toBe('video/mp4')
+    expect(full.headers.get('accept-ranges')).toBe('bytes')
+    const body = Buffer.from(await full.arrayBuffer())
+    expect(body.length).toBe(payload.length)
+    expect(body.equals(payload)).toBe(true)
+
+    const part = await http('GET', '/api/video-stream?name=demo.mp4', {
+      headers: { 'X-Token': token, Range: 'bytes=1024-2047' }
+    })
+    expect(part.status).toBe(206)
+    expect(part.headers.get('content-range')).toBe(`bytes 1024-2047/${payload.length}`)
+    const chunk = Buffer.from(await part.arrayBuffer())
+    expect(chunk.length).toBe(1024)
+    expect(chunk.equals(payload.subarray(1024, 2048))).toBe(true)
+  })
+
   it('移动端 HTML 不含内联拼接 key/name 的处理器与 URL token 存储', () => {
     const html = getMobileHtml()
     expect(html).not.toContain("onclick=\"doMergeByKey(")
@@ -194,5 +224,31 @@ describe('控制服务器认证、CORS 与白名单集成合同', () => {
     const m = html.match(/<script>([\s\S]*?)<\/script>/)
     expect(m).not.toBeNull()
     expect(() => new Function(m![1])).not.toThrow()
+  })
+
+  it('移动端结构与桌面端导航对齐：工作台/录播/已合并/设置，状态卡只在工作台内部，播放器含 playsinline', () => {
+    const html = getMobileHtml()
+    expect(html).toContain('id="mainNav"')
+    expect(html).toContain('data-nav="groups"')
+    expect(html).toContain('data-nav="recording"')
+    expect(html).toContain('data-nav="upload"')
+    expect(html).toContain('data-nav="settings"')
+    expect(html).toContain('id="tabRecording"')
+    expect(html).toContain('id="recSubTabs"')
+    // 状态卡不再位于所有页面顶部：必须位于工作台容器内、录播容器之前
+    const groupsAt = html.indexOf('id="tabGroups"')
+    const statusAt = html.indexOf('id="statusCard"')
+    const recordingAt = html.indexOf('id="tabRecording"')
+    expect(groupsAt).toBeGreaterThan(-1)
+    expect(statusAt).toBeGreaterThan(groupsAt)
+    expect(recordingAt).toBeGreaterThan(statusAt)
+    // 空闲文案「已合并 N 个文件待投稿」不再常驻渲染
+    expect(html).not.toContain('个文件待投稿')
+    // 手机浏览器需要 playsinline 才能内联播放
+    expect(html).toContain('id="videoPlayer" controls playsinline')
+    expect(html).toContain('id="recPlayer" controls playsinline')
+    // 分段回放控制条
+    expect(html).toContain('id="recPlayerInfo"')
+    expect(html).toContain('recPlayerCycleRate()')
   })
 })
