@@ -25,15 +25,14 @@ export interface AppConfig {
   darkMode?: boolean
   concurrency?: number
   maxIntervalHours?: number
+  /** 合并后是否自动投稿（CDP 引擎） */
   autoOpenWebsite?: boolean
   autoOpenFolder?: boolean
-  autoCloseBrowser?: boolean
   autoCloseApp?: boolean
   runInBackground?: boolean
   controlEnabled?: boolean
   controlPort?: number
   controlPassword?: string
-  pluginLinkage?: boolean
   hiddenFolderKeys?: string[]
   /** 已合并的直播场次清单（精确匹配用，方案 A） */
   mergedSessions?: MergedSession[]
@@ -45,13 +44,11 @@ export interface AppConfig {
   autoMergeEnabled?: boolean
   /** 定时自动合并时间，格式 HH:mm（24 小时制） */
   autoMergeTime?: string
-  /** 定时合并完成后自动打开 B站投稿页 */
+  /** 定时合并完成后自动投稿（CDP 引擎） */
   autoMergeUpload?: boolean
   /** 录完即合：录制场次结束后自动合并为 MP4（默认开启，仅显式 false 关闭） */
   autoMergeAfterRecord?: boolean
-  /** 投稿引擎：extension（兼容扩展方案）| cdp（主进程接管浏览器） */
-  uploadEngine?: 'extension' | 'cdp'
-  /** 投稿可见范围（CDP 方案用），默认「仅自己可见」（隐私优先） */
+  /** 投稿可见范围，默认「仅自己可见」（隐私优先） */
   uploadVisibility?: string
   /** CDP 方案：浏览器可执行文件（不填自动探测 Chrome → Edge） */
   biliBrowserPath?: string

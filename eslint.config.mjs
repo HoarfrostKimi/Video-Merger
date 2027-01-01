@@ -1,5 +1,5 @@
 // eslint.config.mjs - 轻量静态检查：TS 推荐规则、禁止显式 any、React Hooks 规则（rules-of-hooks 报错 / exhaustive-deps 提醒）
-// 仅覆盖 src 与 tests 的 TS/TSX；脚本产物（out、dist、bilibili-extension/dist）与录播子进程（recording-console）不纳入。
+// 仅覆盖 src 与 tests 的 TS/TSX；脚本产物（out、dist）与录播子进程（recording-console）不纳入。
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
@@ -11,7 +11,6 @@ export default tseslint.config(
       'dist/**',
       'node_modules/**',
       'user-data/**',
-      'bilibili-extension/**',
       'recording-console/**',
       'scripts/**',
       '**/*.config.*',

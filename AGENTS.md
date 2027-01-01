@@ -16,7 +16,7 @@
 
 1. **快速定位（先读表再读文件）**：先读本文件与 `docs/AI-ONBOARDING.md`（里面有核心数据流图、「想改什么去哪改+跑哪组测试」速查表，表中路径由 `check:docs` 自动保证有效），再用自动生成的 `CODEMAP.md` 按符号/职责定位具体文件。
 2. **写代码 + 记日志**：实现功能；每完成一个主题用 `npm run change -- 修复 "具体变化"`（可选分类：安全 / 修复 / 功能 / 工程）写入更新日志；改了导出或首行职责跑 `npm run map`。
-3. **一条命令全自检**：`npm run check:all`（跑完扩展 dist、文档/CODEMAP、架构依赖边界、ESLint、双 strict tsc、全量 Vitest、内置录播控制台与录制引擎回归、生产构建 10 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
+3. **一条命令全自检**：`npm run check:all`（跑完文档/CODEMAP、架构依赖边界、ESLint、双 strict tsc、全量 Vitest、内置录播控制台与录制引擎回归、生产构建 9 道门禁，失败项自动抽取关键错误行并落完整日志到 `node_modules/.cache/ai-check/`）。
    - 需要机器可读结果：`npm run check:all -- --json`（输出纯 JSON）。
    - 需要连安装包一起验证：`npm run check:all -- --pack`（追加打 NSIS 包 + `verify:pack`）。
 4. **按主题提交**：`git commit` 正常走钩子（**绝不 `--no-verify`**，一个 commit 只装相关变更并包含对应 `CHANGELOG.md` / `CODEMAP.md`）。
@@ -67,11 +67,9 @@
 ## 1. 项目是什么
 
 Electron 33 + React 18 + TypeScript 5（`strict: true`）+ Ant Design 5 桌面应用：
-把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（扩展或 CDP 两种引擎），以及内置「录播」页（直播录制控制、监控室、录像回放、快捷添加直播间）。
+把录播姬等工具产出的 FLV 分段按场次扫描分组，用 FFmpeg `stream copy` 合并成 MP4，并支持定时自动合并、手机局域网控制面板（默认端口 9820）、B 站自动投稿（原生 CDP 接管浏览器），以及内置「录播」页（直播录制控制、监控室、录像回放、快捷添加直播间）。
 
 录播页是 App 内的原生 React 工作区（`src/renderer/src/components/RecordingConsoleView.tsx` + `src/renderer/src/components/recording/*`：房间管理 / 录像回放 / 录播设置），「监控室」是独立原生窗口（`src/renderer/src/components/MonitorWallWindow.tsx`，2/3/4 网格 + 每房间跨度）；主进程托管的 `recording-console/` 子进程只提供 `/api` 与 `/media`（只监听 `127.0.0.1` 随机端口），**不再有 `public/` 前端、iframe 或 `?embed=1`**。真实录制引擎是内置的无头录制服务 `recorder-engine/`（独立常驻 Node 进程，只读 `config.json` 的 `recorder` 块，房间/状态/历史在 `userData/recorder/`）：视频合并 App 退出不结束它，已开始的录制继续；完全内置，不依赖任何外部录播软件。
-
-配套一个 Chrome MV3 扩展 `bilibili-extension/`（用户在浏览器里以「加载已解压扩展」方式加载该目录，**扩展目录刻意不打进安装包**）。
 
 ## 2. 目录结构与职责地图
 
@@ -88,7 +86,6 @@ src/
 │   ├── appLogger.ts             # 主进程运行日志：console 镜像落盘到 userData/logs、脱敏、按天/大小轮转、保留 7 天
 │   ├── mergedFiles.ts           # 已合并文件扫描与缓存（支持递归）
 │   ├── mergeState.ts            # 合并中锁与状态
-│   ├── fileServer.ts            # 给扩展供文件的本地 HTTP：随机 fileId/下载 token/一次性 doneToken
 │   ├── controlServer.ts         # 手机控制面板 HTTP（内嵌移动端 HTML/JS）、会话鉴权、视频流鉴权
 │   ├── pathUtils.ts / httpUtils.ts # 路径越界/文件名/HTTP 协议校验纯函数
 │   └── biliUploader/            # CDP 投稿引擎（主进程直连 Chrome/Edge CDP）
@@ -106,17 +103,6 @@ src/
 ├── shared/                      # 主进程与渲染进程共享纯逻辑（配置范围 configRules、命名 naming、筛选 groupFilter）
 └── renderer/src/                # React UI（pages/Home.tsx + hooks/ useAppConfig/useScanWorkspace/useUploadFlow/useMergeController；pages/SettingsDrawer.tsx；components/ 含 RecordingConsoleView、MonitorWallWindow 与 recording/* 原生录播面板；assets/styles/global.css 为仅含 @import 的样式入口，分节样式在 assets/styles/global/01~09-*.css，顺序即层叠顺序）
 
-bilibili-extension/              # Chrome MV3 扩展（详见其 README.md）
-├── src/content/                 # 源码（模块化 ES module）
-│   ├── core/                    # find/wait/storage/download/errorReport/title/autoFilesGuard/webcodecsFrame/mp4
-│   ├── steps/                   # upload/form/cover/submit/safety
-│   ├── ui/panel.js              # 注入面板（拖拽/最小化/停止后续任务/设置项/复制错误包）
-│   ├── flow.js                  # uploadAndSubmit / batchUpload 编排（防串稿中止、草稿模式、惰性流水线）
-│   └── index.js                 # 入口：面板注入、URL autoFiles 校验、逐文件下载-上传与完成信号
-├── dist/content.js              # esbuild 产物（被 git 跟踪！改 src 后必须重建）
-├── manifest.json / content.css / popup.html / popup.js
-└── esbuild.config.mjs           # 导出 buildOptions（与一致性检查脚本共用同一份配置）
-
 tests/                           # Vitest 测试（直接测真实模块与实例行为）
 recording-console/               # 内置录播监控服务（零 npm 依赖，由主进程用独立 Node 子进程托管，只提供 /api 与 /media）
 ├── server.js                    # 录播 HTTP 服务：房间控制、录像库、HLS/转封装（前端已迁到 App 内原生 React，无 public/）
@@ -128,7 +114,6 @@ recorder-engine/                 # 内置无头录制引擎（上游录制后端
 ├── build/recorder-engine.cjs    # 打包产物（提交入库；npm run build:engine 重建；支持 ffmpeg / bililive / mesio 三种下载器）
 └── test/                        # node:test 回归测试（npm run test:engine）
 resources/bin/                   # 录音专用引擎二进制（随 App 打包、asarUnpack）：BililiveRecorder.Cli.exe、mesio.exe
-scripts/check-extension-dist.mjs # 校验扩展 dist/content.js 与源码一致（接在 npm test 里）
 electron-builder.yml             # 唯一的 electron-builder 配置（NSIS 打包；旧的 .pack.yml 已删除）
 build.bat / build.sh             # 一键打包脚本（动态读 package.json version；build.bat 为 UTF-8 BOM）
 ```
@@ -139,10 +124,10 @@ build.bat / build.sh             # 一键打包脚本（动态读 package.json v
 
 ```bash
 npm run dev            # debug 开发模式（先重建录制引擎再 electron-vite dev，HMR；调试默认用它，不打包）
-npm test               # = npm run test:unit + 扩展 dist 一致性检查 + check:docs 文档/CHANGELOG 检查
+npm test               # = npm run test:unit + test:recording + test:engine + check:docs 文档/CHANGELOG 检查 + check:boundaries
 npm run check:docs     # 纯本地文档一致性检查（CHANGELOG + CODEMAP 新鲜度 + AI 入口指针 + 路径有效性，不碰 git 远端）
 npm run check:boundaries # 架构依赖方向门禁（已串进 npm test 与 check:all，防跨层乱引用）
-npm run check:all      # AI 一站式 10 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
+npm run check:all      # AI 一站式 9 道本地门禁自检（--json 输出 JSON；--pack 加本地打包与 verify:pack）
 npm run lint           # ESLint 静态检查（src + tests；含 @typescript-eslint 推荐规则、禁显式 any、react-hooks 规则）
 npm run lint:fix       # ESLint 自动修复可修项
 npm run format         # Prettier 格式化指定文件：npm run format -- <文件...>（未全仓强制，避免无关大 diff）
@@ -157,15 +142,13 @@ npm run test:engine    # 只跑内置录制引擎 node:test 回归测试（合�
 npm run build:engine   # 重建内置录制引擎单文件产物 recorder-engine/build/*.cjs（dev 启动前也会自动执行）
 npm run typecheck      # 两套 strict tsc --noEmit（tsconfig.node.json + tsconfig.web.json）
 npm run build          # electron-vite build（产物 out/main、out/preload、out/renderer）
-npm run build:extension # 重建扩展 bilibili-extension/dist/content.js（任意 cwd 执行均可）
-npm run check:extension # 只检查扩展 dist/content.js 是否与源码构建一致
 npm run dist           # 纯本地打 NSIS 安装包 dist/video-merger-<version>-setup.exe（scripts/build-dist.mjs，publish 已禁用，绝不上传）
 npm run verify:pack    # 校验已打好的安装包：白名单无杂质、真实外部 require 依赖与 unpacked 资源齐全、commit 已注入
 npm run update:local   # 本地一键构建打包 → 关闭运行中的旧 App → 静默安装(/S) → 重启新版（支持 -- --dry-run 预览）
-npm run release        # 纯本地发版：干净 master 检查 → 门禁与白名单包校验 → 递增版本+同步扩展 manifest → 本地 commit+tag（默认不 push；显式 -- --push 才上传，支持 -- --dry-run）
+npm run release        # 纯本地发版：干净 master 检查 → 门禁与白名单包校验 → 递增版本 → 本地 commit+tag（默认不 push；显式 -- --push 才上传，支持 -- --dry-run）
 ```
 
-提交前必须全部通过：`npm test`、`npm run typecheck`、`npm run build`（改动扩展时扩展 `dist` 检查已含在 `npm test`）。
+提交前必须全部通过：`npm test`、`npm run typecheck`、`npm run build`。
 
 ### 测试写作原则（重要）
 - **直接测真实导出的模块、实例方法或真实加载的 preload/探针代码**，禁止写「自己抄一遍函数再测自己」或「`readFileSync` 源码后断言包含某句代码/顺序」的字符串假门禁。
@@ -179,16 +162,14 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
    工具 Bash 的 cwd 常是小写 `d:\qoder\视频合并app`，直接 `node node_modules/vitest/vitest.mjs` 会把 runner chunk 挂在 `file:///d:/` 下，与 realpath `D:` 下的测试 runner 形成两份实例。
    **现状**：`npm test` / `npm run test:unit` 已改走 `scripts/run-vitest.mjs`（用 realpath 路径启动 Vitest）并设 `root: realpath`——**任何 cwd 盘符大小写下直接跑 `npm test` 或 `npm run check:all` 即可**。只有自己手写脚本直接调 `vitest.mjs` 时才需走 `scripts/run-vitest.mjs`（同样用真实大写盘 cwd）。
 2. **不要用 `npm test | tail` 判断通过**：管道会把非零退出码变成 `tail` 的 0。用 `spawnSync` 检查 `r.status`。
-3. **扩展 `dist/content.js` 被 git 跟踪但命中根 `.gitignore` 的 `dist/`**：
-   `git add bilibili-extension/dist/content.js` 会报 ignored，要用 `git add -u -- bilibili-extension/dist/content.js` 更新已跟踪文件。`scripts/check-extension-dist.mjs` 比对时统一忽略 CRLF/LF 差异。
-4. **本机工具环境限制**：
+3. **本机工具环境限制**：
    - `wmic` 被策略禁用；从 Bash 调 `powershell` 会被拦截。查进程/端口用 `netstat -ano` + `tasklist /FO CSV /NH`，或用 PowerShell 工具（优先语法兼容 5.1，需要 7 语法时调 `& pwsh`）。
    - PowerShell 工具禁止 `Add-Type` / `Reflection.Assembly.Load` / `New-Object -ComObject`；它的 `Remove-Item` 已被 WorkBuddy 包装成安全删除（进回收站）。
    - Bash 沙箱跨目录写工作区外部可能 `EPERM`；PowerShell 工具的 `Move-Item` 可以移到 `D:\qoder\_vm_cleanup_backup_20261229\` 这类外部备份目录。
    - 不要从工具里代启动 WebView2/Tauri GUI 程序（会白屏/丢托盘）。
-5. **打包已彻底禁用联网上传（保持现状，勿改回）**：
+4. **打包已彻底禁用联网上传（保持现状，勿改回）**：
    `electron-builder.yml` 已设 `publish: null`，且 `npm run dist` 走 `scripts/build-dist.mjs`（直接用 node 跑本地 electron-vite / electron-builder CLI，自动清除环境变量 `CI` 并设 `CSC_IDENTITY_AUTO_DISCOVERY=false`）。即使外部环境设了 `CI=true`，本地打包也不会去发布 GitHub Release 或索要 `GH_TOKEN`，也不会因无证书签名失败。
-6. **tsc 编译输出目录**：
+5. **tsc 编译输出目录**：
    `tsconfig.node.json` 与 `tsconfig.web.json` 的 `outDir` 都指向 `node_modules/.cache/ts-build/...`（否则 `composite: true` 下跑 `tsc -b` 会把 `.js`/`.d.ts` 写进 `out/` 或源码旁边），不要让 `tsc -b` 污染 `out/`（`out/` 只由 electron-vite 生成 main/preload/renderer）。
 
 ## 5. 安全与业务红线（改动时绝不可破坏）
@@ -196,14 +177,12 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
 - **架构依赖边界（由 `npm run check:boundaries` 自动强制，违规即红）**：
   - `src/shared/**` 只能放纯函数/纯常量，**禁止 import `electron`、`node:*` 或任何 Node 内置模块**（渲染层也会加载）；
   - `src/renderer/**` **禁止相对路径引用 `src/main` 或 `src/preload`**（跨进程只走 `window.api` IPC，共享类型放 `src/shared`）；
-  - `bilibili-extension/src/**` **只能引用扩展内部模块**，禁止引用主仓 `src/`、禁止引入 npm 裸包依赖（保持独立自包含 bundle）；`src/main/mobilePanel.client.js` 是浏览器脚本同样别引 Node 模块。
+  - `src/main/mobilePanel.client.js` 是浏览器脚本，同样别引 Node 模块。
 - **Preload / IPC**：只暴露 `window.api`；危险 IPC 必须校验路径白名单、文件后缀、http(s) 协议；不向渲染层透传 `IpcRendererEvent`。
 - **手机控制服务（controlServer.ts）**：
   - 密码只存 scrypt 哈希（`config:load` 对外只回 `'***'`）；鉴权用内存随机 Session（Cookie HttpOnly 或 X-Token），重启后需重登。
-  - HTTP 修改配置只放行 `HTTP_ALLOWED_KEYS` 那 7 个键；不返回 `Access-Control-Allow-Origin: *`；合并输出文件名由服务端统一生成，禁止客户端传任意路径。
-- **文件服务（fileServer.ts）与扩展 autoFiles**：
-  - 必须 `127.0.0.1` Host、随机 `fileId` + 每文件 `downloadToken` + 单次消费批次 `doneToken`。
-  - 扩展只接受 `parseAndValidateAutoFiles` 放行的 URL；只有 `summary.failed === 0` 才发送 `signal=done`。表单/可见范围/提交任一步失败必须抛错，绝不静默跳过或发完成信号。
+  - HTTP 修改配置只放行 `HTTP_ALLOWED_KEYS` 那 6 个键；不返回 `Access-Control-Allow-Origin: *`；合并输出文件名由服务端统一生成，禁止客户端传任意路径。
+- **投稿引擎（唯一走原生 CDP）**：不再有浏览器扩展、本地文件服务或 `autoFiles` URL；投稿由主进程直连浏览器完成。
 - **可见范围与投稿确认（隐私红线）**：
   - 未明确选中目标可见范围就中止，绝不按页面默认（可能公开）投出去。
   - 点击「立即投稿」后只认 `waitAuto`/`submitting`/`submitLanded`/成功文本等正信号，未拿到正信号**绝不盲点第二次**；出现二次确认弹窗交人工。
@@ -232,16 +211,17 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
   - 录播 Cookie 密钥拆分（`src/main/recorderSecrets.ts`）：明文 Cookie 只存 `userData/recorder/secrets.json`（`{ platformCookies: { bilibili/douyin/... 小写平台键 }, roomCookies: { 'Provider|channelId' } }`，原子写 + chmod 600，损坏备份 `.corrupt-*.bak`）；`config.json` 的 `recorder.<platform>.cookie` 与 `userData/recorder/rooms.json` 的 `rooms[].cookie` 落盘一律为空/删除；`config.ts` 保存时 `syncRecorderCookiesToSecrets`（`***` 占位沿用已有、非空更新、空值删除）并 `stripRecorderCookiesForDisk`，加载时 `applySecretsToRecorderConfig` 合并回内存；启动时 `migrateLegacySecretsOnStartup` 把旧版残留在 config.json/rooms.json 的明文 Cookie 一次性搬入 secrets 并清除（旧 biliLive-tools 迁移直接抽到 secrets）；引擎通过 `--secrets` 读取并在 `engine` 配置/密钥变化时热加载，房间级 Cookie 只从 secrets/内存取；测试 `tests/recorderSecrets.test.ts`、`tests/configRecorderSecrets.test.ts` 与引擎回归。
   - 诊断报告接入引擎指标（`src/main/recorderMetrics.ts` + `diagnosticsIpc.ts`；`historyEpoch` 为字符串，已按字符串白名单清洗并在「历史版本」行展示）：`fetchRecorderMetrics(userDataDir)` 读 `userData/recorder/daemon.json` 的 port/token 请求 `/metrics`（1.2s 超时，白名单标量字段，失败返回 null 不抛）；`diagnostics:getReport`/`exportReport` 用 `store.buildReport(day, { engineMetrics })` 在「今日概览」后插入 `## 录制引擎指标` 段；事件追加时落盘的日常报告不附加指标（保持同步写盘不变）；测试 `tests/recorderMetrics.test.ts` 与 `tests/diagnosticsStore.test.ts`。
   - 配置双端一致性：`tests/recorderConfigSync.test.ts` 校验 `src/shared/recorderConfig.ts` 与引擎 `normalizeRecorderConfig` 默认值/规范化结果一致（改任一侧默认值或字段必须同步另一侧并重建引擎产物）。
-  - 录播设置页（`src/renderer/src/components/recording/SettingsPanel.tsx`）：可编辑 `config.json` 的 `recorder` 块（自动录制、引擎类型、保存目录、文件名模板、检查/并发/分段/重试、最大同时录制数、最小磁盘余量、视频格式、日志级别、各平台画质/格式/编码/代理/双屏/Cookie）＋「录制引擎状态」实时指标（`GET /api/engine/metrics` → `engineClient.getMetrics()` → 引擎 `/metrics`，失败返回 `{ metrics: null }`）。读写走 `window.api.loadConfig()/saveConfig({ recorder })`；**主进程 `config:load` 回显前必须用 `maskRecorderSecrets` 脱敏 Cookie**（渲染层只看到 `***`：原样提交=沿用密钥、空串=清除、新值=覆盖，由 `syncRecorderCookiesToSecrets` 落 secrets.json）。表单初值只在挂载/保存/手动重读时同步，5 秒轮询只刷新只读信息，不得重置编辑中的表单。
+  - 录播设置页（`src/renderer/src/components/recording/SettingsPanel.tsx`）：可编辑 `config.json` 的 `recorder` 块（自动录制、引擎类型、保存目录、文件名模板、检查/并发/分段/重试、最大同时录制数、最小磁盘余量、视频格式、日志级别、各平台画质/格式/编码/代理/双屏/Cookie）＋「录制引擎状态」实时指标（`GET /api/engine/metrics` → `engineClient.getMetrics()` → 引擎 `/metrics`，失败返回 `{ metrics: null }`）。读写走 `window.api.loadConfig()/saveConfig({ recorder })`；**主进程 `config:load` 回显前必须用 `maskRecorderSecrets` 脱敏 Cookie**（渲染层只看到 `***`：原样提交=沿用密钥、空串=清除、新值=覆盖，由 `syncRecorderCookiesToSecrets` 落 secrets.json）。表单初值只在挂载/保存/手动重读时同步，5 秒轮询只刷新只读信息，不得重置编辑中的表单。**平台扫码登录**：各平台登录 Cookie 字段支持「扫码登录」——主进程 `src/main/platformLogin.ts` 打开独立登录窗口（`persist:vm-platform-login-<platform>` partition，仅允许 http(s) 导航、禁止弹新窗），渲染层 Modal 确认后经 IPC `recorder:platformLoginFinish` 读取该平台 Cookie（`src/shared/platformLogin.ts` 的 `buildCookieHeader` 按域名过滤/拼接并检测典型登录凭据）回填表单，取消走 `recorder:platformLoginCancel` 关闭窗口（退出应用 `closeAllPlatformLogins`）；`platformLoginStart` 为单例窗口；虎牙设置页暂无 Cookie 字段。
   - 房间级覆写（RoomsPanel 编辑弹窗）：`PUT /api/rooms/:id` 支持 `quality` / `segment` / `recorderType`（传 `null` 清除覆写跟随全局）；`recorder-engine/src/resolve.js` 优先房间显式 `quality` 与合法 `recorderType`；引擎 `clientRecorder` 暴露 `overrides`（仅 rooms.json 实际配置项），控制台 `/api/rooms` 映射透传；测试见引擎回归「房间级覆写」用例。
   - 录完即合（`src/main/autoMergeCompleted.ts` + `recording-console/src/library.js` `listMergeCandidates` + `GET /api/merge-candidates`）：App 运行期间每 30s 拉取已结束场次（`kind=record`、`!recording`、`endMs > since`），按 `genSessionBaseName` 命名输出到 `outputFolder`，成功后 `recordMergedSessionFromPaths`；首启在 `userData/auto-merge-after-record.json` 记录 `since = now - 10min` 防止批量合并历史场次；每场去重 key `id:endMs`，`merged/exists/partial` 永久跳过、`error` 冷却 5 分钟且最多 3 次；单 tick 串行最多 5 场、skip 当 `getIsMerging()`；配置 `config.json.autoMergeAfterRecord`（默认开启，仅显式 `false` 关闭；主设置抽屉「合并 → 录完自动合并」开关）。
   - 录完即合（App 关闭后台接管，`recorder-engine/src/autoMerge.js` + `src/main/daemonMergeSync.ts`）：主进程每 20s 写 `userData/app-heartbeat.json`（`{ts,pid}`，退出写 `{ts:0,stopped:true}`）；引擎 `runDaemonAutoMerge` 每 30s tick，仅当心跳过期(>90s)/stopped/缺失且 `appConfig.autoMergeAfterRecord !== false`、`outputFolder` 存在时，从自身 history 的 `status='completed'` 记录分组已结束场次（同 live_id 或 30min 链式归并，跳过活跃房间/文件，延迟 90s、仅 24h 内；命名规则与主进程 `genSessionBaseName` 一致），用 FFmpeg concat `-c copy -movflags +faststart` 合并到输出目录；状态去重/重试记录在 `dataDir/daemon-merge-state.json`，成功后追加 `dataDir/daemon-merges.jsonl`。App 启动/运行期间主进程 `createDaemonMergeImporter` 每 20s 增量导入该日志（持久化偏移），记录 `mergedSessions` 并对 10 分钟内完成的条目发系统通知。**App 运行时主进程 `autoMergeCompleted` 负责、关闭后引擎接管，同一时刻只有一方执行**。
   - 后台维护（`src/main/index.ts` `startBackgroundMaintenance`）：启动 8s 后与每 6h 调 `createRecorderBackup({ userDataDir })` 备份 `config.json / recorder/{rooms.json,secrets.json,history.jsonl}` 到 `userData/recorder/backups/<YYYYMMDD-HHmmss>/`（24h 节流、保留 7 天/最多 10 份、tmp→rename 原子生成，模块 `src/main/recorderBackup.ts`）；每 20s 用 `/api/overview.rooms.recording` 控制 `powerSaveBlocker`（`prevent-app-suspension`）在录制中阻止系统睡眠。
   - 录播状态推送（`recordingService.ts` `subscribeRecordingUpdates` + `index.ts` 广播 IPC `recording:updated` + preload `window.api.onRecordingUpdated`）：写操作成功/force 刷新/控制台概览变化（每 3s 轻量对比 `/api/overview` 签名）/引擎自动重启时推送到所有窗口；`RecordingConsoleView`/`MonitorWallWindow`/`VideosPanel` 订阅后 200–300ms 防抖刷新并把手动兜底轮询放宽（5s→15s、8s→20s，推送不可用时保持原间隔），页面隐藏时跳过、恢复可见仍立即刷新。
   - 系统通知（`src/main/notifier.ts` `showSystemNotification`）：录完自动合并完成、录制磁盘剩余低于 `recorder.minFreeDiskGb`（30 分钟最多提醒一次）时弹 Electron 系统通知；不可用/异常静默降级。
-  - 封面预热：录制引擎在 `videoFileCompleted` 里异步用 ffmpeg 截取封面（`-ss 2`，无帧时回退 `-ss 0`，480 宽 JPEG，20s 超时）到 `userData/recorder/thumbs/<sha1(videoFile)>.jpg`，并在 sidecar 写 `thumb`；`library.js` 的 `readSidecarFor` 读取 `thumb`（磁盘索引 `normalizeIndexEntry` 保留 meta，重启命中索引也不丢），`media.ensureThumb` 优先复用 `session.meta.thumb`（存在且 >0 字节），老场次仍按需现截。
+  - 封面预热：录制引擎在 `videoFileCompleted` 里异步用 ffmpeg 截取封面（`-ss 2`，无帧时回退 `-ss 0`，480 宽 JPEG，20s 超时）到 `userData/recorder/thumbs/<sha1(videoFile)>.jpg`，并在 sidecar 写 `thumb`；`library.js` 的 `readSidecarFor` 读取 `thumb`（磁盘索引 `normalizeIndexEntry` 保留 meta，重启命中索引也不丢），`media.ensureThumb` 优先复用 `session.meta.thumb`（存在且 >0 字节），老场次按需现截时按探测时长的 10%（2~30 秒）取帧避免长直播开头黑屏；录制中场次封面响应 `Cache-Control: no-cache`，前端缩略图 URL 带 `?v=<totalSize>` 让封面随录制推进刷新。
   - 引擎指标趋势：新增 `src/main/metricsHistory.ts`（`userData/recorder/metrics-history.jsonl`，60s 采样由 `index.ts` `startBackgroundMaintenance` 经 `/api/engine/metrics` 写入，>5000 行或 >1.5MB 时裁剪为最近 3 天/最多 4000 行）；诊断报告 `getReport/exportReport` 附带最近 24h 摘要行（峰值 RSS/事件循环延迟/最高同时录制路数）；`formatRecorderMetricsSection(metrics, trend?)` 无 trend 输出不变。
   - 任务栏/托盘反馈：合并与转码进度通过 `mainWindow.setProgressBar` 显示在任务栏（完成/失败清除）；托盘提示在录制中显示「录制中 N 路」。
+  - 录像回放分段秒开与原生播放器（`recording-console/src/playbackApi.js`、`src/renderer/src/components/recording/SegmentedVodPlayer.tsx` / `segmentPlayer.ts` / `RecordingPlayerWindow.tsx`、`src/main/index.ts`）：`GET /api/videos/:id/segments` 返回按序分段 Range 清单（时长探测失败时按平均码率估算，剔除 <1 秒且 <512KB 的断流碎片段避免 MSE 初始化失败，全为碎段时保留原清单；每段保留原始 `index` 用于 `?file=N`），播放器逐段直读 `/media/raw/:id?file=N`（FLV/TS 走 mpegts.js，MP4 走原生；**不要给 mpegts 传 `cors:false`**，否则 fetch 变 same-origin 被跨域拦截；单段失败/解不开自动跳到下一段最多连续 3 次），支持章节跳转/倍速/±10s/进度记忆（localStorage `vm-rec-vod-progress`）/截图（`GET /api/videos/:id/frame`）/画中画/全屏/快捷键；仅清单不可用时回退 `/play` 整场转封装（旧回归用例「flv 场次仍走转封装」保持成立）。**媒体流 CORS**：`/media/*` 只对本地来源（`null`/`localhost`/`127.0.0.1`/`[::1]` 的 http(s)）回显 `Access-Control-Allow-Origin` 与 `Range` 允许头，绝不回 `*`，`/api/*` 维持无 ACAO（跨域仍只能走主进程 IPC）。跟录 `startTailPump` 经 `pickNextTailFile` 在录制切段时自动续读下一段。设置页「回放与缓存」走 `GET/PUT /api/cache` 与 `POST /api/cache/clear`（白名单仅 `cache.mp4MaxBytes`/`remuxConcurrency`/`hls.maxSessions`/`hls.segmentSeconds`/`hls.listSize`，`mp4MaxBytes=0` 表示不限制；清理只删可再生的预览缓存并跳过活跃转封装与 60 秒内新文件，不碰录制原片）；回放页「合并这一场」走 `/api/videos/:id/files` + IPC `recording:mergeVideo`（校验路径在输入目录内、命名复用 `genSessionBaseName`），「下载完整 MP4」复用 `/play`。独立播放器窗口由 IPC `recording:openPlayer` 打开 `#recording-player` 单例窗口（只接受当前录播服务回环地址与白名单 videoId，F9 置顶 / F11 全屏；打开成功后主窗口调用 `closePreview()` 停止并关闭页内预览，避免两路同时播放）；播放器拿到 `videoWidth/videoHeight` 后经 IPC `recording:resizePlayer` 按视频宽高比自动调整窗口内容尺寸（主进程保持窗口中心、外框夹进当前显示器工作区，竖屏自动变窄高，最小 320×240）；主进程 `registerMediaGlobalShortcuts` 转发系统媒体键（`MediaPlayPause`/`MediaTrackNext`/`MediaTrackPrevious`/`MediaStop` 与 `CmdOrCtrl+Alt+P`），渲染层 `navigator.mediaSession` 接入 Windows SMTC。回放页 `PreviewDock` 支持「收起画面」折叠成标题栏与底部拖拽分隔条调预览高度（`vm-rec-preview-split` localStorage，双击恢复默认）；小窗口（宽 ≤1180 或高 ≤820）启用紧凑模式（页头/标签栏/内边距压缩、预览高度自适应 46vh/380px 且较矮窗口 40vh/320px、窄窗侧栏横向只留头像名字），设置页平台字段用 flex 换行（`flex:1 1 236px; max-width:460px`，Cookie 整行）避免下拉截断。测试见 `tests/segmentPlayer.test.ts`、`tests/segmentedPlayback.test.tsx`、`recording-console/test/playback-optimizations.test.js`、`tests/platformLogin.test.ts`。
   - 手机端录播面板（`src/main/controlServer.ts` + `mobilePanel.html` / `mobilePanel.client.js`）：手机控制面板新增「录制」（默认）与「录像」tab——概览/房间状态/筛选搜索、开始/停止/切割/监控开关/备注/删除、粘贴文案或房间号添加直播间（resolve + POST）；录像库列表+封面+点击播放（`/api/videos/:id/play` 非 ready 时 1.5s 轮询最多 40s，`<video controls playsinline>`）。后端 `/api/recorder/*` 由 `handleRecorderProxy` 代理到录播控制台（会话鉴权同手机端；JSON 中 `/media/...` 自动改写为 `/api/recorder/media/...`；`/api/recorder/media/*` 与 `/api/recorder/videos/:id/thumb` 流式代理并透传 Range；SSE `/api/recorder/events` 转发 `subscribeRecordingUpdates`）；页面用 fetch 流 + X-Token 订阅事件（断开 3s 重连），录制 tab 兜底轮询 5s/10s；`recordingService` 导出 `getRecordingConsoleOrigin()`。按用户要求不做手机推送提醒。
   - 主进程 API 合并与前端轮询：`requestRecordingApi` 对只读 GET（`/api/rooms` 非 force、`/api/overview`、`/api/videos`、`/api/videos/owners`、`/api/config`、`/api/hls`）做 1.2s TTL 浅拷贝缓存 + 并发去重；任意写操作/`force=1`/启停控制台清缓存；录播页 8s 状态轮询与视频页/主轮询在 hidden 时暂停、恢复可见立即刷新并做 in-flight 防重入；监控室恢复可见立即刷新；导出 `invalidateRecordingApiCache()/getRecordingApiCacheStats()/notifyRecorderConfigChanged()`。
   - 引擎可观测/安全/退避/升级保护：`/` 只返回最小存活信息；全部接口校验回环 Host；`POST /reload`（token）触发配置热加载（`config:save` 成功后 `notifyRecorderConfigChanged()` 主动调用，1.5s `watchFile` 仅兜底）；`GET /metrics`（token）返回 RSS/heap/事件循环延迟 p99/活跃录制数/退避房间数/历史 revision+epoch；房间检查失败按检查间隔指数退避（上限 5 分钟，手动开始/切割重置）；引擎包更新时若有活跃录制则暂缓切换（`/metrics` 探测），避免切段。vendor 补丁与升级步骤见 `recorder-engine/vendor/recorder-core/PATCHES.md`。
@@ -255,19 +235,17 @@ npm run release        # 纯本地发版：干净 master 检查 → 门禁与白
 ## 6. 配置迁移与合并后动作行为矩阵
 
 ### 配置版本迁移（`src/shared/configMigrations.ts`）
-- `config.json` 含 `configVersion`（当前 `CURRENT_CONFIG_VERSION = 1`）。录播全局设置位于 `config.json` 的 `recorder` 块（可选块，不参与版本号迁移；字段模型见 `src/shared/recorderConfig.ts`；`savePath` 为空时沿用第一个输入目录）。`loadConfig()` 读到低版本时执行 `migrateConfigData()` 迁移并原子回写（自动同步 `lastConfigMtime` 防 watcher 自触发）。
+- `config.json` 含 `configVersion`（当前 `CURRENT_CONFIG_VERSION = 2`；v2 删除扩展投稿旧字段 `uploadEngine` / `pluginLinkage` / `autoCloseBrowser`，统一走 CDP）。录播全局设置位于 `config.json` 的 `recorder` 块（可选块，不参与版本号迁移；字段模型见 `src/shared/recorderConfig.ts`；`savePath` 为空时沿用第一个输入目录）。`loadConfig()` 读到低版本时执行 `migrateConfigData()` 迁移并原子回写（自动同步 `lastConfigMtime` 防 watcher 自触发）。
 - 以后做删字段/改含义类结构变更时：**递增 `CURRENT_CONFIG_VERSION` 并在 `migrateConfigData` 里加对应 `fromVersion < N` 分支**。不要删用户显式设置的开关；遇到高于当前版本的 `configVersion` 原样保留不降级。
 
 ### 合并后动作决策（`src/shared/postMergePlan.ts` → `computePostMergePlan`）
 `Home.tsx`（手动合并后）与 `autoMerge.ts`（定时合并后）都通过它决策。矩阵如下：
 
-| 场景 | 引擎 | 前置开关条件 | 结果动作 |
-|---|---|---|---|
-| 任意 | 任意 | `successCount <= 0`（无成功产出） | 不打开目录、不投稿、不关 App |
-| 手动合并 | 任意 | `autoOpenFolder` 且有输出目录（与是否投稿无关） | 打开输出目录（会话内首次） |
-| 手动合并 | 任意 | `autoOpenWebsite=false` | 仅保留上面的打开目录动作，模式为 `none` |
-| 手动合并 | `cdp` | `autoOpenWebsite=true` | 执行 `cdpUpload`（不重复 `openExternal`），**仅投稿成功且 `autoCloseApp=true`** 才 `forceQuit`；CDP 失败绝不关 App；永不最小化浏览器 |
-| 手动合并 | `extension` | `autoOpenWebsite=true` 且 `pluginLinkage=false` | 只 `openExternal` 打开投稿页（不带 `autoFiles`）；不最小化、不轮询、**不关 App** |
-| 手动合并 | `extension` | `autoOpenWebsite=true` 且 `pluginLinkage=true` | 注册 fileServer 带 `autoFiles` 打开投稿页；若拿到 URL 列表：`autoCloseBrowser=true` 时**最小化浏览器**（该开关实际动作是最小化而非关闭）、轮询完成信号最多 10 分钟；**收到完成信号且 `autoCloseApp=true`** 才 `forceQuit` |
-| 定时自动合并 | `cdp` / `extension` | `autoMergeUpload=true` | 走 `uploadMergedFiles`（按引擎自动分派投稿）；**定时任务永不自动退出 App**（`closeAppOnDone=false`） |
-| 定时自动合并 | 任意 | `autoMergeUpload=false` | 只合并，不投稿 |
+| 场景 | 前置开关条件 | 结果动作 |
+|---|---|---|
+| 任意 | `successCount <= 0`（无成功产出） | 不打开目录、不投稿、不关 App |
+| 手动合并 | `autoOpenFolder` 且有输出目录（与是否投稿无关） | 打开输出目录（会话内首次） |
+| 手动合并 | `autoOpenWebsite=false` | 仅保留上面的打开目录动作，模式为 `none` |
+| 手动合并 | `autoOpenWebsite=true` | 执行 CDP 投稿，**仅投稿成功且 `autoCloseApp=true`** 才 `forceQuit`；CDP 失败绝不关 App |
+| 定时自动合并 | `autoMergeUpload=true` | 走 `uploadMergedFiles` 执行 CDP 投稿；**定时任务永不自动退出 App**（`closeAppOnDone=false`） |
+| 定时自动合并 | `autoMergeUpload=false` | 只合并，不投稿 |

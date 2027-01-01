@@ -6,7 +6,7 @@ import { extractImportSpecifiers, checkImportBoundaries, scanBoundaryViolations 
 const root = resolve(__dirname, '..')
 
 describe('架构依赖方向门禁', () => {
-  it('当前仓库 shared / renderer / extension 实际代码 0 违规', () => {
+  it('当前仓库 shared / renderer 实际代码 0 违规', () => {
     const r = scanBoundaryViolations(root)
     expect(r.checkedFiles).toBeGreaterThan(25)
     expect(r.violations).toEqual([])
@@ -23,12 +23,6 @@ describe('架构依赖方向门禁', () => {
     expect(checkImportBoundaries('src/renderer/src/pages/Home.tsx', ['../../../main/config'])).toHaveLength(1)
     expect(checkImportBoundaries('src/renderer/src/pages/Home.tsx', ['../../../preload/index'])).toHaveLength(1)
     expect(checkImportBoundaries('src/renderer/src/pages/Home.tsx', ['../../../shared/naming'])).toEqual([])
-  })
-
-  it('扩展禁止跨出自身 src 引用主仓代码或引入 npm 裸包，允许内部相对引用', () => {
-    expect(checkImportBoundaries('bilibili-extension/src/content/flow.js', ['../../../../src/shared/naming'])).toHaveLength(1)
-    expect(checkImportBoundaries('bilibili-extension/src/content/flow.js', ['lodash'])).toHaveLength(1)
-    expect(checkImportBoundaries('bilibili-extension/src/content/flow.js', ['./core/wait.js', '../config.js'])).toEqual([])
   })
 
   it('extractImportSpecifiers 覆盖静态、export from 与动态 import，忽略注释中的例子', () => {

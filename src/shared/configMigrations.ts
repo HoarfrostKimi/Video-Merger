@@ -2,7 +2,7 @@
 import { CONFIG_LIMITS } from './configRules'
 
 /** 当前配置结构版本号：每次做“删除旧字段/改字段含义”类结构变更时递增并加一条迁移分支 */
-export const CURRENT_CONFIG_VERSION = 1
+export const CURRENT_CONFIG_VERSION = 2
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
 
@@ -44,13 +44,18 @@ export function migrateConfigData(raw: Record<string, unknown>): {
       cfg.controlPort = Math.round(clamp(cfg.controlPort, CONFIG_LIMITS.controlPort.min, CONFIG_LIMITS.controlPort.max))
     }
 
-    if (cfg.uploadEngine !== undefined && cfg.uploadEngine !== 'cdp' && cfg.uploadEngine !== 'extension') {
-      cfg.uploadEngine = 'extension'
-    }
     if (cfg.uploadVisibility !== undefined && !['公开可见', '仅自己可见', '仅互关可见'].includes(String(cfg.uploadVisibility))) {
       cfg.uploadVisibility = '仅自己可见' // 隐私失败安全：非法可见范围回退私密
     }
     cfg.configVersion = 1
+  }
+
+  // v1 → v2：移除浏览器扩展投稿方案及其专属开关，投稿统一走原生 CDP
+  if (fromVersion < 2) {
+    delete cfg.uploadEngine
+    delete cfg.pluginLinkage
+    delete cfg.autoCloseBrowser
+    cfg.configVersion = 2
   }
 
   return { config: cfg, changed: true, fromVersion }

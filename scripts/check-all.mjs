@@ -12,7 +12,6 @@ import { extractErrorTail, formatCheckSummary } from './lib/checkCore.mjs'
 export function buildCheckSteps({ pack = false } = {}) {
   const node = process.execPath
   const steps = [
-    { name: '扩展 dist 与源码一致性', command: node, args: ['scripts/check-extension-dist.mjs'] },
     { name: '文档与 CHANGELOG 一致性', command: node, args: ['scripts/check-docs.mjs'] },
     { name: '架构依赖方向检查', command: node, args: ['scripts/check-boundaries.mjs'] },
     { name: 'ESLint 静态检查（any / React Hooks）', command: node, args: ['node_modules/eslint/bin/eslint.js', 'src', 'tests'] },

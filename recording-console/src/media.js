@@ -270,9 +270,12 @@ function pumpRemuxQueue() {
 
 // 由后台轮询（server.js refreshAll）同步当前活跃录制数；只在变化时记一行日志并立即重新调度转封装队列，
 // 这样录制刚开始（并发下调）或刚结束（额度恢复）都能马上生效。
-function setActiveRecordingCount(n) {
+function setActiveRecordingCount(n, force = false) {
   const next = normalizeActiveCount(n);
-  if (next === activeRecordings) return activeRecordings;
+  if (next === activeRecordings) {
+    if (force) pumpRemuxQueue();
+    return activeRecordings;
+  }
   const prev = activeRecordings;
   activeRecordings = next;
   try {
@@ -801,7 +804,7 @@ function hlsKeyFor(kind, id) {
   return `${kind}-${id}`;
 }
 
-async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs = [], outputArgs = [], tailFile = null, onExit }) {
+async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs = [], outputArgs = [], tailFile = null, tailDir = null, onExit }) {
   const existing = hlsSessions.get(key);
   if (existing && existing.proc && !existing.proc.killed && existing.alive !== false) {
     existing.lastAccess = Date.now();
@@ -835,9 +838,9 @@ async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs =
   const args = ['-hide_banner', '-loglevel', 'error', '-y', ...inputArgs, '-i', input, ...outputArgs, '-f', 'hls', '-hls_time', String(segSeconds), '-hls_list_size', String(listSize), '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(dir, 'seg_%05d.ts'), path.join(dir, 'index.m3u8')];
 
   const proc = trackProc(spawn(cfg.ffmpegPath(), args, { windowsHide: true, env: cleanSpawnEnv() }));
-  const session = { key, dir, proc, label, kind, startedAt: Date.now(), lastAccess: Date.now(), alive: true, error: null, tailFile, rateLimitBps, onExit,
-    // 停更自愈时按原参数重启这一路（输入地址/限速/跟录文件都要原样带上）
-    restart: { input, label, kind, rateLimitBps, inputArgs, outputArgs, tailFile } };
+  const session = { key, dir, proc, label, kind, startedAt: Date.now(), lastAccess: Date.now(), alive: true, error: null, tailFile, tailDir, rateLimitBps, onExit,
+    // 停更自愈时按原参数重启这一路（输入地址/限速/跟录文件与目录都要原样带上）
+    restart: { input, label, kind, rateLimitBps, inputArgs, outputArgs, tailFile, tailDir } };
   hlsSessions.set(key, session);
 
   // ffmpeg 先退出时，pump 再写管道会 EPIPE；不挂监听会变成 uncaughtException
@@ -871,8 +874,30 @@ async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs =
     session.error = e.message;
   });
 
-  if (tailFile) startTailPump(session, tailFile);
+  if (tailFile || tailDir) startTailPump(session, tailFile);
   return session;
+}
+
+// 录制切段后找出目录里最新的一段媒体文件；没切段时返回 null。
+// 只接受常见录制扩展名且已写出一定字节的文件，避免读到刚创建的 0 字节空段。
+async function pickNextTailFile(dir, currentFile) {
+  if (!dir) return null;
+  try {
+    const names = await fs.promises.readdir(dir);
+    let best = null;
+    for (const name of names) {
+      if (!/\.(flv|ts|m4s|mp4)$/i.test(name)) continue;
+      const full = path.join(dir, name);
+      try {
+        const st = await fs.promises.stat(full);
+        if (!st.isFile() || st.size < 1024) continue;
+        if (!best || st.mtimeMs > best.mtimeMs) best = { path: full, mtimeMs: st.mtimeMs };
+      } catch (e) { /* 文件刚被移走 */ }
+    }
+    return best && best.path !== currentFile ? best.path : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 // 跟着正在写入的文件读，边写边喂给 ffmpeg（按实时码率限速，避免一口气快进）
@@ -880,6 +905,7 @@ async function startHls(key, { input, label, kind, rateLimitBps = 0, inputArgs =
 // 注意：带缓冲区的读在 Promise API 里只有 FileHandle.read（没有 fs.promises.read(fd,…)）
 function startTailPump(session, file) {
   let fh = null;
+  let currentFile = file;
   let pos = 0;
   let idleSince = Date.now();
   const buf = Buffer.alloc(256 * 1024);
@@ -897,7 +923,7 @@ function startTailPump(session, file) {
     // 目标：先快进追上文件尾部，之后按实时码率跟随（观众看到的就是「正在录的那一段」）
     let st = null;
     try {
-      st = await fs.promises.stat(file);
+      st = await fs.promises.stat(currentFile);
     } catch (e) {
       st = null;
     }
@@ -913,7 +939,7 @@ function startTailPump(session, file) {
     if (stopped || !session.alive) return;
     if (!fh) {
       try {
-        fh = await fs.promises.open(file, 'r');
+        fh = await fs.promises.open(currentFile, 'r');
       } catch (e) {
         session.error = `打不开文件：${e.message}`;
         return;
@@ -950,6 +976,22 @@ function startTailPump(session, file) {
       if (ok) next();
       else session.proc.stdin.once('drain', next);
       return;
+    }
+    // 读到文件尾：先看录制引擎是否已切到下一段，保持跟录连续不中断
+    if (session.tailDir) {
+      const nextFile = await pickNextTailFile(session.tailDir, currentFile);
+      if (nextFile) {
+        if (fh) {
+          const h = fh;
+          fh = null;
+          h.close().catch(() => {});
+        }
+        currentFile = nextFile;
+        pos = 0;
+        idleSince = Date.now();
+        setTimeout(() => loop().catch(() => {}), 100);
+        return;
+      }
     }
     // 读到文件尾：等新数据
     if (Date.now() - idleSince > 180000) {
@@ -1047,7 +1089,11 @@ async function ensureThumb(session) {
     () =>
       (async () => {
         try {
-          const args = ['-hide_banner', '-loglevel', 'error', '-y', '-ss', '2', '-i', file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', tmp];
+          // 取 10% 时长处（2~30 秒）作为兜底封面：长直播第 2 秒常是黑屏/加载画面
+          const info = await probe(file.path);
+          const dur = info && Number.isFinite(info.duration) && info.duration > 0 ? info.duration : 0;
+          const seekSec = dur > 0 ? Math.max(2, Math.min(30, Math.round(dur * 0.1))) : 2;
+          const args = ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(seekSec), '-i', file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', tmp];
           const err = await new Promise((resolve) => {
             const proc = trackProc(spawn(cfg.ffmpegPath(), args, { windowsHide: true, env: cleanSpawnEnv() }));
             let stderr = '';
@@ -1165,7 +1211,10 @@ module.exports = {
   retryRemux,
   remuxJob,
   mp4Paths,
+  activeRemuxSessionIds,
+  pumpRemuxQueue,
   startHls,
+  pickNextTailFile,
   hlsSession,
   touchHls,
   stopHls,

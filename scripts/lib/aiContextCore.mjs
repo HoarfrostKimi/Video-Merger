@@ -15,13 +15,13 @@ export function isAllowedExtraPath(rootDir, filePath) {
   if (rel.startsWith('..') || isAbsolute(rel)) return false
   if (rel.includes('node_modules/')) return false
   if (/\.(env|pem|crx|key|p12|pfx)$/i.test(rel) || rel.startsWith('.env')) return false
-  if (rel.startsWith('src/') || rel.startsWith('tests/') || rel.startsWith('bilibili-extension/src/')) {
+  if (rel.startsWith('src/') || rel.startsWith('tests/')) {
     return existsSync(abs) && statSync(abs).isFile()
   }
   return ROOT_ALLOW.has(rel) && existsSync(abs) && statSync(abs).isFile()
 }
 
-// 默认 full 交接模式内嵌全文的核心文件（合并、配置、命名、决策、扩展流程核心，约 10 万字符量级，主流模型一次读完即可改核心逻辑）
+// 默认 full 交接模式内嵌全文的核心文件（合并、配置、命名、决策、CDP 投稿核心）
 export const CORE_FULL_FILES = [
   'src/shared/naming.ts',
   'src/shared/configRules.ts',
@@ -30,18 +30,13 @@ export const CORE_FULL_FILES = [
   'src/main/scanUtils.ts',
   'src/main/autoMerge.ts',
   'src/main/ffmpeg.ts',
-  'bilibili-extension/src/content/config.js',
-  'bilibili-extension/src/content/flow.js',
-  'bilibili-extension/src/content/core/title.js',
-  'bilibili-extension/src/content/core/autoFilesGuard.js',
-  'bilibili-extension/src/content/steps/submit.js',
+  'src/main/biliUploader/config.ts',
 ]
 
 const DEFAULT_EXCERPT_FILES = [
   'package.json',
   'src/main/index.ts',
   'src/main/controlServer.ts',
-  'src/main/fileServer.ts',
   'src/main/biliUploader/uploader.ts',
   'src/main/biliUploader/driver.ts',
 ]

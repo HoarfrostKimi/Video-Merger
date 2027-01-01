@@ -52,8 +52,6 @@ interface AppConfig {
   outputFolder?: string
   maxIntervalHours?: number
   concurrency?: number
-  pluginLinkage?: boolean
-  autoCloseBrowser?: boolean
   autoCloseApp?: boolean
   controlPassword?: string
   hiddenFolderKeys?: string[]
@@ -83,13 +81,11 @@ let saveConfigFn: ((config: AppConfig) => void | boolean) | null = null
 let loadConfigFn: (() => AppConfig) | null = null
 /** 强制失效主 App 配置缓存（确保手机端读取到磁盘最新配置） */
 let invalidateConfigCacheFn: (() => void) | null = null
-let registerFileForServeFn: ((filePaths: string[]) => Promise<string[]>) | null = null
-let openExternalFn: ((url: string) => void) | null = null
-/** CDP 投稿回调（uploadEngine === 'cdp' 时由主进程注册） */
-let cdpUploadFn: ((filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>) | null = null
+/** CDP 投稿回调（由主进程注册，统一投稿引擎） */
+let cdpUploadFn: ((filePaths: string[]) => Promise<{ ok?: boolean; error?: string }>) | null = null
 // 主 App 的扫描函数回调（保证手机列表与 App 一致）
 let scanFromMainApp: ((folderPath: string, maxIntervalHours: number) => Promise<VideoGroup[]>) | null = null
-// 获取投稿完成状态的回调（由主 App 设置，插件投稿完成后返回 true）
+// 获取投稿完成状态的回调（由主 App 设置，CDP 投稿完成后返回 true）
 let getUploadDoneFn: (() => boolean) | null = null
 // 重置投稿完成状态的回调（新一轮投稿开始时调用）
 let resetUploadDoneFn: (() => void) | null = null
@@ -203,23 +199,9 @@ function recordMergedSessionFromGroup(group: VideoGroup): void {
   )
 }
 
-/** 设置文件服务器批量注册回调（一批文件共享一个一次性完成令牌） */
-export function setFileServerCallback(register: (filePaths: string[]) => Promise<string[]>): void {
-  registerFileForServeFn = register
-}
-
-/** 设置打开外部链接回调 */
-export function setOpenExternalCallback(fn: (url: string) => void): void {
-  openExternalFn = fn
-}
-
-/**
- * 设置 CDP 投稿回调（由主进程注册）。
- * @param probeOnly 只问「当前是否 CDP 引擎」，不真正投稿（用于分流判断）
- * 返回 handled:false 表示当前配置不是 CDP 引擎，调用方回落到扩展流程。
- */
+/** 设置 CDP 投稿回调（由主进程注册，手机端投稿统一走此回调） */
 export function setCdpUploadCallback(
-  fn: (filePaths: string[], probeOnly?: boolean) => Promise<{ handled: boolean; ok?: boolean; error?: string }>
+  fn: (filePaths: string[]) => Promise<{ ok?: boolean; error?: string }>
 ): void {
   cdpUploadFn = fn
 }
@@ -367,78 +349,43 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 /**
- * 发起投稿：重置完成状态 → 注册文件到本地文件服务器 → 打开 B站投稿页。
+ * 发起投稿：重置完成状态 → 由主进程后台跑 CDP 投稿。
  *
  * 由 /api/upload 与「合并投稿」（/api/merge/batch 带 autoUpload）共用。
  * 关键点：这一步跑在主进程里，不依赖手机端那条 HTTP 连接是否还活着。
+ * 投稿可能要跑几分钟，不能把手机端这条 HTTP 连接挂住（手机锁屏/切后台会被系统掐断）；
+ * 成败通过 appStatus + checkDone 轮询获取。
  */
 async function startUploadByPaths(filePaths: string[]): Promise<{ ok: boolean; error?: string }> {
-  // 重置投稿完成状态（新一轮投稿开始）
   if (resetUploadDoneFn) resetUploadDoneFn()
   appStatus = 'uploading'; appStatusSince = Date.now()
-  // 记录投稿文件名（展示用手机端）
   uploadFileNames = filePaths.map((f) => basename(f))
 
-  // CDP 方案：主进程直接接管已登录浏览器完成投稿，不开浏览器、不注册文件服务。
-  //
-  // 与扩展方案一样「立即返回」：投稿可能要跑几分钟，不能把手机端这条 HTTP 连接挂住
-  // （手机锁屏/切后台会被系统掐断）。成败通过 appStatus + checkDone 轮询获取。
-  if (cdpUploadFn) {
-    let r: { handled: boolean; ok?: boolean; error?: string }
-    try {
-      // 先同步问一次「是否 CDP 引擎」，避免对非 CDP 配置误起异步任务
-      r = await cdpUploadFn([], true)
-    } catch {
-      r = { handled: false }
-    }
-    if (r.handled) {
-      // 后台跑，不 await
-      void (async () => {
-        try {
-          const res = await cdpUploadFn(filePaths)
-          if (res.ok) {
-            console.log('[ControlServer] CDP 投稿完成')
-            if (markUploadDoneFn) markUploadDoneFn()
-          } else {
-            console.error('[ControlServer] CDP 投稿未全部成功:', res.error)
-            appStatus = 'idle'; appStatusSince = Date.now()
-            uploadFileNames = []
-          }
-        } catch (e: unknown) {
-          console.error('[ControlServer] CDP 投稿异常:', e)
-          appStatus = 'idle'; appStatusSince = Date.now()
-          uploadFileNames = []
-        }
-      })()
-      return { ok: true }
-    }
-    // handled:false → 当前不是 CDP 引擎，回落到下面的扩展流程
-  }
-
-  if (!registerFileForServeFn) {
+  if (!cdpUploadFn) {
     appStatus = 'idle'; appStatusSince = Date.now()
     uploadFileNames = []
     return { ok: false, error: '投稿服务未就绪' }
   }
 
-  try {
-    const fileUrls = await registerFileForServeFn(filePaths)
-
-    // 打开B站投稿页
-    let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
-    bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
-    if (!openExternalFn) {
+  // 后台跑，不 await
+  void (async () => {
+    try {
+      const res = await cdpUploadFn(filePaths)
+      if (res.ok) {
+        console.log('[ControlServer] CDP 投稿完成')
+        if (markUploadDoneFn) markUploadDoneFn()
+      } else {
+        console.error('[ControlServer] CDP 投稿未全部成功:', res.error)
+        appStatus = 'idle'; appStatusSince = Date.now()
+        uploadFileNames = []
+      }
+    } catch (e: unknown) {
+      console.error('[ControlServer] CDP 投稿异常:', e)
       appStatus = 'idle'; appStatusSince = Date.now()
       uploadFileNames = []
-      return { ok: false, error: '未注册打开浏览器回调，投稿页未打开' }
     }
-    openExternalFn(bilibiliUrl)
-    return { ok: true }
-  } catch (e: unknown) {
-    appStatus = 'idle'; appStatusSince = Date.now()
-    uploadFileNames = []
-    return { ok: false, error: '注册待投稿文件失败：' + String(e) }
-  }
+  })()
+  return { ok: true }
 }
 
 // ============ 手机端录播控制代理（/api/recorder/*） ============

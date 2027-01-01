@@ -17,10 +17,7 @@ export function useAppConfig() {
   const [concurrency, setConcurrency] = useState(3)
   const [autoOpenWebsite, setAutoOpenWebsite] = useState(true)
   const [autoOpenFolder, setAutoOpenFolder] = useState(true)
-  const [pluginLinkage, setPluginLinkage] = useState(false)
-  const [uploadEngine, setUploadEngine] = useState<'extension' | 'cdp'>('extension')
   const [uploadVisibility, setUploadVisibility] = useState('仅自己可见')
-  const [autoCloseBrowser, setAutoCloseBrowser] = useState(false)
   const [autoCloseApp, setAutoCloseApp] = useState(true)
   const [runInBackground, setRunInBackground] = useState(false)
   const [controlEnabled, setControlEnabled] = useState(true)
@@ -45,10 +42,7 @@ export function useAppConfig() {
     if (cfg.concurrency !== undefined) setConcurrency(cfg.concurrency)
     if (cfg.autoOpenWebsite !== undefined) setAutoOpenWebsite(cfg.autoOpenWebsite)
     if (cfg.autoOpenFolder !== undefined) setAutoOpenFolder(cfg.autoOpenFolder)
-    if (cfg.pluginLinkage !== undefined) setPluginLinkage(cfg.pluginLinkage)
-    if (cfg.uploadEngine !== undefined) setUploadEngine(cfg.uploadEngine === 'cdp' ? 'cdp' : 'extension')
     if (cfg.uploadVisibility !== undefined) setUploadVisibility(cfg.uploadVisibility)
-    if (cfg.autoCloseBrowser !== undefined) setAutoCloseBrowser(cfg.autoCloseBrowser)
     if (cfg.autoCloseApp !== undefined) setAutoCloseApp(cfg.autoCloseApp)
     if (cfg.runInBackground !== undefined) setRunInBackground(cfg.runInBackground)
     if (cfg.controlEnabled !== undefined) setControlEnabled(cfg.controlEnabled)
@@ -94,8 +88,6 @@ export function useAppConfig() {
     if (newConfig.concurrency !== undefined) setConcurrency(newConfig.concurrency)
     if (newConfig.autoOpenFolder !== undefined) setAutoOpenFolder(newConfig.autoOpenFolder)
     if (newConfig.autoOpenWebsite !== undefined) setAutoOpenWebsite(newConfig.autoOpenWebsite)
-    if (newConfig.pluginLinkage !== undefined) setPluginLinkage(newConfig.pluginLinkage)
-    if (newConfig.autoCloseBrowser !== undefined) setAutoCloseBrowser(newConfig.autoCloseBrowser)
     if (newConfig.autoCloseApp !== undefined) setAutoCloseApp(newConfig.autoCloseApp)
     if (newConfig.runInBackground !== undefined) setRunInBackground(newConfig.runInBackground)
     if (newConfig.controlEnabled !== undefined) setControlEnabled(newConfig.controlEnabled)
@@ -112,7 +104,6 @@ export function useAppConfig() {
     if (newConfig.autoMergeEnabled !== undefined) setAutoMergeEnabled(newConfig.autoMergeEnabled)
     if (newConfig.autoMergeTime !== undefined) setAutoMergeTime(newConfig.autoMergeTime)
     if (newConfig.autoMergeUpload !== undefined) setAutoMergeUpload(newConfig.autoMergeUpload)
-    if (newConfig.uploadEngine !== undefined) setUploadEngine(newConfig.uploadEngine === 'cdp' ? 'cdp' : 'extension')
     if (newConfig.uploadVisibility !== undefined) setUploadVisibility(newConfig.uploadVisibility)
     if (window.api) {
       await window.api.saveConfig({
@@ -136,10 +127,7 @@ export function useAppConfig() {
     concurrency, setConcurrency,
     autoOpenWebsite, setAutoOpenWebsite,
     autoOpenFolder, setAutoOpenFolder,
-    pluginLinkage, setPluginLinkage,
-    uploadEngine, setUploadEngine,
     uploadVisibility, setUploadVisibility,
-    autoCloseBrowser, setAutoCloseBrowser,
     autoCloseApp, setAutoCloseApp,
     runInBackground, setRunInBackground,
     controlEnabled, setControlEnabled,

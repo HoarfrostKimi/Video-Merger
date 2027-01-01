@@ -9,7 +9,6 @@ const SCAN_ROOTS = [
   'src/renderer/src/pages',
   'src/renderer/src/components',
   'src/renderer/src/utils',
-  'bilibili-extension/src/content',
 ]
 
 export function listSourceFiles(rootDir, dirRel) {

@@ -10,12 +10,10 @@ import { BiliUploader, parseTitle, cleanTitle, TIMEOUTS, type BatchResult, type 
 import { captureCoverFrames, cleanupFrames } from './frame'
 import { CdpConnection, fetchBrowserWsUrl, listTargets } from './cdp'
 import {
-  isCdpEngine,
   resolveCdpOptions,
   DEFAULT_VISIBILITY,
   VISIBILITY_OPTIONS,
   DEFAULT_DEBUG_PORT,
-  type UploadEngine,
   type UploadConfigLike,
   type ResolvedCdpOptions,
 } from './config'
@@ -23,9 +21,9 @@ import {
 export {
   BiliUploader, parseTitle, cleanTitle, TIMEOUTS, captureCoverFrames, cleanupFrames,
   detectBrowser, ANTI_THROTTLE_FLAGS,
-  isCdpEngine, resolveCdpOptions, DEFAULT_VISIBILITY, VISIBILITY_OPTIONS, DEFAULT_DEBUG_PORT,
+  resolveCdpOptions, DEFAULT_VISIBILITY, VISIBILITY_OPTIONS, DEFAULT_DEBUG_PORT,
 }
-export type { BatchResult, UploadOptions, UploadTask, UploadEngine, UploadConfigLike, ResolvedCdpOptions }
+export type { BatchResult, UploadOptions, UploadTask, UploadConfigLike, ResolvedCdpOptions }
 export { CdpConnection, fetchBrowserWsUrl, listTargets }
 
 const UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame'
@@ -100,10 +98,7 @@ async function waitPageReady(driver: Driver, onLog: (msg: string) => void): Prom
  * → 填它自己的标题/封面/声明/可见范围 → 点「立即投稿」（不等上传完成）。
  * B站 会按顺序自动提交，所以既不换页、也不关页。
  *
- * 与旧方案（扩展 + autoFiles URL 参数）的对比：
- *   - 不再需要本地 HTTP 文件服务、不再需要 fetch blob
- *   - 不再需要 content script 注入、不再依赖页面可见性
- *   - 失败有截图 + 现场快照，不会静默跳过任何必填项
+ * 全程由主进程直连浏览器接管，不依赖外部扩展；失败有截图 + 现场快照，不会静默跳过任何必填项。
  */
 export async function runBiliUpload(
   filePaths: string[],

@@ -1641,21 +1641,27 @@
   font-size: 10.5px;
 }
 
+/* 平台字段：flex 自动换行。原来用 auto-fit + 整行 Cookie 的 grid-column 1/-1 会阻止空列折叠，
+   导致只有 3 个字段时每列仍被压到 ~150px，长下拉文案被截断、右侧大片空白 */
 .vm-rec-set-platform-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px 10px;
 }
 
 .vm-rec-set-field {
   display: flex;
+  flex: 1 1 236px;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-width: 460px;
 }
 
 .vm-rec-set-field.is-wide {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
+  max-width: none;
 }
 
 .vm-rec-set-field-label {
@@ -1727,4 +1733,113 @@
   .vm-rec-set-actions {
     flex-wrap: wrap;
   }
+}
+
+/* ---------- 小窗口紧凑模式（录播工作区外壳） ---------- */
+/* 窗口较小或较矮时压缩工作室大标题、tabs 与页面留白，把垂直空间让给内容区 */
+@media (max-width: 1180px), (max-height: 820px) {
+  .vm-rec-header {
+    padding: 10px 18px 6px;
+    gap: 10px;
+  }
+
+  .vm-rec-hero {
+    gap: 10px;
+  }
+
+  .vm-rec-hero-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    font-size: 17px;
+  }
+
+  .vm-rec-eyebrow {
+    display: none;
+  }
+
+  .vm-rec-hero-copy h1 {
+    font-size: 17px;
+  }
+
+  .vm-rec-hero-copy p {
+    display: none;
+  }
+
+  .vm-rec-header-actions {
+    gap: 6px;
+  }
+
+  .vm-rec-btn-ghost,
+  .vm-rec-btn-primary,
+  .vm-rec-btn-monitor {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .vm-rec-tabs-row {
+    padding: 0 18px 6px;
+    gap: 8px;
+  }
+
+  .vm-rec-tabs {
+    padding: 3px;
+    border-radius: 12px;
+  }
+
+  .vm-rec-tab {
+    min-height: 30px;
+    padding: 4px 10px;
+    gap: 6px;
+    border-radius: 9px;
+  }
+
+  .vm-rec-tab-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    font-size: 12px;
+  }
+
+  .vm-rec-tab-copy strong {
+    font-size: 12px;
+  }
+
+  .vm-rec-content {
+    padding: 4px 18px 12px;
+  }
+}
+
+/* ---------- 平台扫码登录 ---------- */
+
+.vm-rec-cookie-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vm-rec-cookie-row .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 0;
+}
+
+.vm-rec-cookie-row .ant-btn {
+  flex: none;
+}
+
+.vm-rec-login-modal p {
+  margin: 0 0 8px;
+  color: var(--vm-text, #1f2733);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.vm-rec-login-modal .vm-rec-login-modal-tip {
+  margin-bottom: 0;
+  color: var(--vm-text-3, #6b7280);
+  font-size: 12px;
 }

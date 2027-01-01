@@ -2,9 +2,6 @@
 
 import { join } from 'path'
 
-/** 投稿引擎 */
-export type UploadEngine = 'extension' | 'cdp'
-
 /** 默认可见范围：隐私优先，避免误公开 */
 export const DEFAULT_VISIBILITY = '仅自己可见'
 
@@ -15,7 +12,6 @@ export const DEFAULT_DEBUG_PORT = 9333
 
 /** 投稿相关的配置子集（与主进程 AppConfig 对应，避免循环依赖） */
 export interface UploadConfigLike {
-  uploadEngine?: UploadEngine | string
   uploadVisibility?: string
   biliBrowserPath?: string
   biliProfileDir?: string
@@ -29,11 +25,6 @@ export interface ResolvedCdpOptions {
   userDataDir?: string
   debugPort: number
   profileDirectory: string
-}
-
-/** 是否走 CDP 方案。只有显式写 'cdp' 才走，其余（含未配置）一律走旧扩展方案。 */
-export function isCdpEngine(cfg: UploadConfigLike | null | undefined): boolean {
-  return cfg?.uploadEngine === 'cdp'
 }
 
 /**

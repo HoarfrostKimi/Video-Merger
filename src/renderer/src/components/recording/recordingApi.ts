@@ -110,6 +110,42 @@ export interface RecordingPlayResult {
   job?: { status?: string; error?: string; progress?: { percent?: number; etaSec?: number } | null }
 }
 
+/** 分段秒开清单：逐段请求 /media/raw/:id?file=N（Range），无需整场转封装 */
+export interface RecordingSegment {
+  index: number
+  name: string
+  url: string
+  container: 'flv' | 'mpegts' | 'mp4' | 'mkv' | string
+  size: number
+  startMs?: number | null
+  durationSec?: number | null
+}
+
+export interface RecordingSegmentPlaylist {
+  mode: 'segments'
+  id: string
+  totalSec: number | null
+  durationKnown: boolean
+  segments: RecordingSegment[]
+}
+
+export interface RecordingCacheInfo {
+  cacheDir: string
+  settings: {
+    mp4MaxBytes: number
+    remuxConcurrency: number
+    hlsMaxSessions: number
+    hlsSegmentSeconds: number
+    hlsListSize: number
+  }
+  usage: {
+    mp4: { bytes: number; count: number }
+    thumbs: { bytes: number; count: number }
+    hls: { bytes: number; count: number }
+    totalBytes: number
+  }
+}
+
 export interface RecordingRoomResolveItem {
   input: string
   ok: boolean

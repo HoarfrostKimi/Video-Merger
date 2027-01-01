@@ -10,6 +10,7 @@ const { probeResolution } = require('./src/probe');
 const engineClient = require('./src/engineClient');
 const library = require('./src/library');
 const media = require('./src/media');
+const playbackApi = require('./src/playbackApi');
 const roomMeta = require('./src/roomMeta');
 const { sameOriginWriteAllowed } = require('./src/mergerProxy');
 const { normPath, safeJoin, Lru } = require('./src/util');
@@ -798,7 +799,7 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { owners: library.owners() });
   }
 
-  const videoAction = p.match(/^\/api\/videos\/([^/]+)\/(play|follow|thumb|stop|remux)$/);
+  const videoAction = p.match(/^\/api\/videos\/([^/]+)\/(play|follow|thumb|stop|remux|segments|frame|files)$/);
   if (videoAction) {
     const id = decodeURIComponent(videoAction[1]);
     const action = videoAction[2];
@@ -808,10 +809,47 @@ async function handleApi(req, res, url) {
     const session = library.getById(id);
     if (!session) return sendJson(res, 404, { error: '这个场次不在了（可能文件被移动或删除）' });
 
+    // 回放页「合并这一场」：给出该场次真实文件路径，由主进程走同一套无损合并管线
+    if (action === 'files' && method === 'GET') {
+      return sendJson(res, 200, {
+        id: session.id,
+        owner: session.owner,
+        title: session.title,
+        dir: session.dir,
+        files: (session.files || []).map((f) => ({ name: f.name, path: f.path, size: f.size })),
+      });
+    }
+
+    // 分段秒开：直接给出按序分段清单，播放器逐段走 /media/raw Range 播放，无需整场转封装。
+    if (action === 'segments' && method === 'GET') {
+      const list = await playbackApi.buildSegmentPlaylist(session, media.probe);
+      if (!list) return sendJson(res, 404, { error: '这个场次没有可播放的分段' });
+      return sendJson(res, 200, list);
+    }
+
+    // 单帧截图下载：从指定分段的指定秒数截 JPG，避开渲染层跨域 canvas 污染问题。
+    if (action === 'frame' && method === 'GET') {
+      const idx = Number(url.searchParams.get('file') || 0);
+      const file = session.files[idx];
+      if (!file) return sendJson(res, 404, { error: '分段不存在' });
+      const cacheDir = cfg.get().cacheDir;
+      const frameDir = media.ensureDir(path.join(cacheDir, 'frames'));
+      const name = `${session.id}-${idx}-${Math.max(0, Math.round(Number(url.searchParams.get('t')) || 0))}.jpg`;
+      const out = safeJoin(frameDir, name);
+      if (!out) return sendJson(res, 400, { error: '不合法的文件名' });
+      const err = await playbackApi.captureFrame({ ffmpegPath: cfg.ffmpegPath(), file: file.path, atSec: url.searchParams.get('t'), out });
+      if (err) return sendJson(res, 500, { error: `截图失败：${err}` });
+      return media.sendFile(req, res, out, { contentType: 'image/jpeg', download: `${session.owner || '录播'}-${idx}.jpg`, cacheControl: 'public, max-age=86400' });
+    }
+
     if (action === 'thumb' && method === 'GET') {
       const file = await media.ensureThumb(session);
       if (!file) return sendJson(res, 404, { error: '生成封面失败' });
-      return media.sendFile(req, res, file, { contentType: 'image/jpeg', cacheControl: 'public, max-age=86400' });
+      // 录制中场次的封面会随录制推进刷新，不能让浏览器长缓存住开头的旧图
+      return media.sendFile(req, res, file, {
+        contentType: 'image/jpeg',
+        cacheControl: session.recording ? 'no-cache' : 'public, max-age=86400'
+      });
     }
 
     if (action === 'stop' && method === 'POST') {
@@ -868,6 +906,8 @@ async function handleApi(req, res, url) {
           kind: 'follow',
           label: `跟录 ${session.owner} / ${session.title}`,
           tailFile: file,
+          // 目录用于录制切段时自动续读下一段，跟录不会因为 90 分钟切段而中断
+          tailDir: session.dir,
           rateLimitBps: bitrate
         });
       } catch (e) {
@@ -886,6 +926,45 @@ async function handleApi(req, res, url) {
 
   if (p === '/api/hls' && method === 'GET') {
     return sendJson(res, 200, { list: media.listHls() });
+  }
+
+  // 回放与缓存设置：只读展示占用 / 调整受控参数 / 一键清理预览缓存（不动录制原片）
+  if (p === '/api/cache' && method === 'GET') {
+    const c = cfg.get();
+    const settings = {
+      mp4MaxBytes: (c.cache && c.cache.mp4MaxBytes) || 0,
+      remuxConcurrency: c.remuxConcurrency || 2,
+      hlsMaxSessions: (c.hls && c.hls.maxSessions) || 4,
+      hlsSegmentSeconds: (c.hls && c.hls.segmentSeconds) || 3,
+      hlsListSize: (c.hls && c.hls.listSize) || 12,
+    };
+    return sendJson(res, 200, await playbackApi.describeCache(c.cacheDir, settings));
+  }
+
+  if (p === '/api/cache' && method === 'PUT') {
+    const body = await readBody(req);
+    const applied = cfg.updateSettings({
+      cache: { mp4MaxBytes: body.mp4MaxBytes },
+      remuxConcurrency: body.remuxConcurrency,
+      hls: { maxSessions: body.hlsMaxSessions, segmentSeconds: body.hlsSegmentSeconds, listSize: body.hlsListSize },
+    });
+    // 并发额度变化后立即重排转封装队列与 HLS 会话上限
+    media.setActiveRecordingCount(media.getActiveRecordingCount(), true);
+    return sendJson(res, 200, { ok: true, settings: {
+      mp4MaxBytes: applied.cache.mp4MaxBytes,
+      remuxConcurrency: applied.remuxConcurrency,
+      hlsMaxSessions: applied.hls.maxSessions,
+      hlsSegmentSeconds: applied.hls.segmentSeconds,
+      hlsListSize: applied.hls.listSize,
+    } });
+  }
+
+  if (p === '/api/cache/clear' && method === 'POST') {
+    const body = await readBody(req);
+    const result = await playbackApi.clearCache(cfg.get().cacheDir, body.scope || 'all', {
+      activeRemuxIds: media.activeRemuxSessionIds(),
+    });
+    return sendJson(res, 200, { ok: true, ...result });
   }
 
   return sendJson(res, 404, { error: '没有这个接口' });
@@ -990,6 +1069,30 @@ async function handleMedia(req, res, url) {
   return sendJson(res, 404, { error: '没有这个媒体文件' });
 }
 
+// 媒体流跨域白名单：桌面窗口可能是 dev server（http://localhost:5173）或打包后的 file://（Origin: null），
+// 与录播服务回环随机端口不同源；mpegts.js / hls.js 用 fetch/XHR 拉流必须要有 CORS 响应头。
+// 只对本地来源回显，绝不回通配 *，任意外部网页仍然读不到媒体；/api/* 维持不放开，只走主进程 IPC。
+function allowedMediaOrigin(origin) {
+  if (!origin) return '';
+  if (origin === 'null') return origin;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]') return origin;
+  } catch (e) { /* 非法 Origin 不回显 */ }
+  return '';
+}
+
+function applyMediaCors(req, res) {
+  const origin = allowedMediaOrigin(req.headers.origin);
+  if (!origin) return false;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Headers', 'Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1000,8 +1103,14 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 400, { error: '请求地址不合法' });
   }
   try {
-    // 前端与后端同源，不需要跨域放行；去掉 ACAO 通配后，任意网页无法再跨域读取本服务
+    // /api/* 不放开跨域；只有 /media/* 对本地来源回显 CORS，供 mpegts.js / hls.js 直读媒体流
+    const isMediaPath = url.pathname.startsWith('/media/');
+    if (isMediaPath) applyMediaCors(req, res);
     if (req.method === 'OPTIONS') {
+      if (isMediaPath) {
+        res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' });
+        return res.end();
+      }
       res.writeHead(204);
       return res.end();
     }

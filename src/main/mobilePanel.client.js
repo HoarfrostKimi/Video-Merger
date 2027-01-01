@@ -208,7 +208,7 @@ async function updateStatus() {
         uploadArea.innerHTML = '<div class="upload-status done"><div class="title">投稿已完成</div><div class="files">' +
           uploadFileNames.map(f => '<div>' + escHtml(f) + '</div>').join('') + '</div></div>';
       } else {
-        detail.textContent = '已打开B站投稿页面，等待插件处理...';
+        detail.textContent = '电脑端正在执行 CDP 投稿...';
         uploadArea.innerHTML = '<div class="upload-status uploading"><div class="title pulse">等待投稿完成...</div><div class="files">' +
           uploadFileNames.map(f => '<div>' + escHtml(f) + '</div>').join('') + '</div></div>';
       }
@@ -421,7 +421,7 @@ async function doMergeAndUpload() {
 
   toast('正在合并...');
   try {
-    // autoUpload：合并完成后由电脑端自己打开投稿页。
+    // autoUpload：合并完成后由电脑端自己执行 CDP 投稿。
     // 这样即使手机中途锁屏/切后台导致这条请求断掉，电脑端也会照常投稿。
     const data = await api('POST', '/api/merge/batch', {
       groupKeys: Array.from(selectedKeys),
@@ -443,7 +443,7 @@ async function doMergeAndUpload() {
 
     // 电脑端已自动投稿并打开投稿页
     if (data.uploaded) {
-      toast('已打开B站投稿页面');
+      toast('已开始 CDP 投稿');
       switchTab('upload');
       return;
     }
@@ -460,7 +460,7 @@ async function doMergeAndUpload() {
     toast('正在投稿 ' + newFiles.length + ' 个文件...');
     var uploadRes = await api('POST', '/api/upload', { fileNames: newFiles.map(function(f) { return f.name; }) });
     if (!uploadRes || uploadRes.error) { toast('合并完成，投稿失败，请到投稿页手动投稿'); switchTab('upload'); return; }
-    toast('已打开B站投稿页面');
+    toast('已开始 CDP 投稿');
     switchTab('upload');
   } catch (e) { toast('操作失败'); }
 }
@@ -597,7 +597,7 @@ async function doUploadSelected() {
   try {
     var data = await api('POST', '/api/upload', { fileNames: names });
     if (data && data.error) { toast(data.error); return; }
-    toast('已打开B站投稿页面');
+    toast('已开始 CDP 投稿');
     uploadSelectedKeys.clear();
     await loadMergedFiles();
   } catch (e) { toast('投稿失败'); }
@@ -612,9 +612,8 @@ async function loadSettings() {
     el.innerHTML =
       '<div class="setting-row"><label>扫描间隔(小时)</label><input type="number" id="cfgInterval" value="' + (data.maxIntervalHours || 2.5) + '" step="0.5" min="__CFG_INTERVAL_MIN__" max="__CFG_INTERVAL_MAX__"></div>' +
       '<div class="setting-row"><label>并发数</label><input type="number" id="cfgConcurrency" value="' + (data.concurrency || 3) + '" min="__CFG_CONC_MIN__" max="__CFG_CONC_MAX__"></div>' +
-      '<div class="setting-row"><label>插件联动</label><select id="cfgPlugin"><option value="true" ' + (data.pluginLinkage ? 'selected' : '') + '>开</option><option value="false" ' + (!data.pluginLinkage ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>自动打开文件夹</label><select id="cfgOpenFolder"><option value="true" ' + (data.autoOpenFolder ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoOpenFolder ? 'selected' : '') + '>关</option></select></div>' +
-      '<div class="setting-row"><label>自动打开网站</label><select id="cfgOpenWeb"><option value="true" ' + (data.autoOpenWebsite ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoOpenWebsite ? 'selected' : '') + '>关</option></select></div>' +
+      '<div class="setting-row"><label>合并后自动投稿</label><select id="cfgOpenWeb"><option value="true" ' + (data.autoOpenWebsite ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoOpenWebsite ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>投稿后关闭App</label><select id="cfgCloseApp"><option value="true" ' + (data.autoCloseApp ? 'selected' : '') + '>开</option><option value="false" ' + (!data.autoCloseApp ? 'selected' : '') + '>关</option></select></div>' +
       '<div class="setting-row"><label>后台运行</label><select id="cfgBackground"><option value="true" ' + (data.runInBackground ? 'selected' : '') + '>开</option><option value="false" ' + (!data.runInBackground ? 'selected' : '') + '>关</option></select></div>' +
       '<div style="margin-top:16px"><button class="btn btn-primary btn-block" onclick="saveSettings()">保存设置</button></div>';
@@ -626,7 +625,6 @@ async function saveSettings() {
     const cfg = {
       maxIntervalHours: Math.min(__CFG_INTERVAL_MAX__, Math.max(__CFG_INTERVAL_MIN__, parseFloat(document.getElementById('cfgInterval').value) || 2.5)),
       concurrency: Math.min(__CFG_CONC_MAX__, Math.max(__CFG_CONC_MIN__, parseInt(document.getElementById('cfgConcurrency').value) || 3)),
-      pluginLinkage: document.getElementById('cfgPlugin').value === 'true',
       autoOpenFolder: document.getElementById('cfgOpenFolder').value === 'true',
       autoOpenWebsite: document.getElementById('cfgOpenWeb').value === 'true',
       autoCloseApp: document.getElementById('cfgCloseApp').value === 'true',

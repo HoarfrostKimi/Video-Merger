@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import {
-  isCdpEngine,
   resolveCdpOptions,
   DEFAULT_VISIBILITY,
   VISIBILITY_OPTIONS,
@@ -8,28 +7,6 @@ import {
 } from '../src/main/biliUploader/config'
 
 const USER_DATA = 'C:\\Users\\test\\AppData\\Roaming\\video-merger'
-
-describe('isCdpEngine —— 只有显式 cdp 才走新方案', () => {
-  it('显式 cdp → true', () => {
-    expect(isCdpEngine({ uploadEngine: 'cdp' })).toBe(true)
-  })
-
-  it('extension → false', () => {
-    expect(isCdpEngine({ uploadEngine: 'extension' })).toBe(false)
-  })
-
-  it('未配置 → false（默认保留旧扩展流程，不影响现有行为）', () => {
-    expect(isCdpEngine({})).toBe(false)
-    expect(isCdpEngine(null)).toBe(false)
-    expect(isCdpEngine(undefined)).toBe(false)
-  })
-
-  it('非法值 → false（不因脏配置误切到新方案）', () => {
-    expect(isCdpEngine({ uploadEngine: 'CDP' })).toBe(false)
-    expect(isCdpEngine({ uploadEngine: 'puppeteer' })).toBe(false)
-    expect(isCdpEngine({ uploadEngine: '' })).toBe(false)
-  })
-})
 
 describe('resolveCdpOptions', () => {
   it('空配置：隐私优先默认值 + 独立 profile 目录', () => {

@@ -129,7 +129,6 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
 
     const plan = computePostMergePlan({
       context: 'autoMerge',
-      uploadEngine: cfg.uploadEngine === 'cdp' ? 'cdp' : 'extension',
       autoMergeUpload: cfg.autoMergeUpload,
     })
     if (plan.mode !== 'none') {
@@ -137,10 +136,8 @@ export async function runAutoMerge(deps: AutoMergeDeps): Promise<boolean> {
         const res = await deps.uploadMergedFiles(mergedPaths)
         if (res && res.ok === false) {
           console.error(`[autoMerge] 自动投稿未完成：${res.error || '部分投稿失败'}`)
-        } else if (cfg.uploadEngine === 'cdp') {
-          console.log('[autoMerge] CDP 自动投稿流程已完成')
         } else {
-          console.log('[autoMerge] 已打开投稿页，等待插件自动上传')
+          console.log('[autoMerge] CDP 自动投稿流程已完成')
         }
       } catch (e) {
         console.error('[autoMerge] 自动投稿失败:', getErrorMessage(e, String(e)))

@@ -65,6 +65,29 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getRecordingConsoleStatus: () => invokeApi('recording:getStatus'),
   retryRecordingConsole: () => invokeApi('recording:retry'),
   openRecordingMonitorWall: () => invokeApi<{ success?: boolean; message?: string }>('recording:openMonitorWall'),
+  /** 录播平台扫码登录：打开独立登录窗口 / 读取登录 Cookie / 取消 */
+  startPlatformLogin: (platform: string) => invokeApi<{ ok?: boolean }>('recorder:platformLoginStart', platform),
+  finishPlatformLogin: (platform: string) =>
+    invokeApi<{ ok?: boolean; cookie?: string; missing?: string[]; message?: string }>('recorder:platformLoginFinish', platform),
+  cancelPlatformLogin: (platform: string) => invokeApi<{ ok?: boolean }>('recorder:platformLoginCancel', platform),
+  openRecordingPlayer: (payload: { videoId: string; baseUrl: string; title?: string; poster?: string }) =>
+    invokeApi<{ success?: boolean; message?: string }>('recording:openPlayer', payload),
+  mergeRecordingVideo: (videoId: string) => invokeApi<{ success?: boolean; message?: string; data?: { outputPath?: string } }>('recording:mergeVideo', videoId),
+  resizeRecordingPlayer: (size: { width: number; height: number }) =>
+    invokeApi<{ success?: boolean }>('recording:resizePlayer', size),
+  togglePlayerAlwaysOnTop: () => invokeApi<{ success?: boolean; alwaysOnTop?: boolean }>('recording:togglePlayerAlwaysOnTop'),
+  getRecordingPlayerPayload: () => invokeApi<{ videoId: string; baseUrl: string; title?: string; poster?: string } | null>('recording:getPlayerPayload'),
+  /** 独立播放器窗口监听主进程推送的播放场次与控制命令 */
+  onRecordingPlayerLoad: (callback: (payload: { videoId: string; baseUrl: string; title?: string; poster?: string }) => void) => {
+    const handler = (_e: unknown, payload: { videoId: string; baseUrl: string; title?: string; poster?: string }) => callback(payload)
+    ipcRenderer.on('recording-player:load', handler)
+    return () => ipcRenderer.removeListener('recording-player:load', handler)
+  },
+  onRecordingPlayerControl: (callback: (action: string) => void) => {
+    const handler = (_e: unknown, action: string) => callback(action)
+    ipcRenderer.on('recording-player:control', handler)
+    return () => ipcRenderer.removeListener('recording-player:control', handler)
+  },
   /** 同步监控室要订阅的抖音直播间实时弹幕，由主进程维护长连接 */
   syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string; liveId?: string }>) =>
     invokeApi('live-danmaku:sync', { rooms }),
@@ -106,15 +129,6 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getProgress: () => invokeApi('progress:get'),
   getBatchProgress: () => invokeApi('progress:getBatch'),
 
-  // 本地文件服务器（给 Chrome 插件提供视频文件）
-  registerFileForServe: (filePath: string) => invokeApi('fileServer:register', filePath),
-  registerFilesForServe: (filePaths: string[]) => invokeApi('fileServer:registerBatch', filePaths),
-  checkUploadDone: () => invokeApi('fileServer:checkDone'),
-
-  // 最小化外部浏览器窗口
-  getForegroundWindow: () => invokeApi('browser:getForegroundWindow'),
-  minimizeBrowser: (prevHwnd: number) => invokeApi('browser:minimize', prevHwnd),
-
   // 手机控制面板
   getControlUrl: () => invokeApi('control:getUrl'),
   getLocalIP: () => invokeApi('control:getIP'),
@@ -125,7 +139,7 @@ scanFlvFiles: (folderPath: string | string[], maxIntervalHours?: number, outputF
   getMergedFiles: () => invokeApi('mergedFiles:get'),
   uploadMergedFiles: (filePaths: string[]) => invokeApi('mergedFiles:upload', filePaths),
 
-  // CDP 投稿（uploadEngine === 'cdp' 时可用）
+  // CDP 投稿（唯一投稿引擎）
   biliUploadByCdp: (filePaths: string[]) => invokeApi('bili:uploadByCdp', filePaths),
   /** 监听 CDP 投稿日志（主进程实时转发） */
   onBiliLog: (callback: (msg: string) => void) => {

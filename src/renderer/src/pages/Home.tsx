@@ -37,7 +37,7 @@ interface HomeProps {
 
 function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
   const config = useAppConfig()
-  const upload = useUploadFlow(config.uploadEngine)
+  const upload = useUploadFlow()
 
   const [showSettings, setShowSettings] = useState(false)
   const [workspaceView, setWorkspaceView] = useState<'merge' | 'recording'>('merge')
@@ -342,8 +342,6 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           concurrency: config.concurrency,
           autoOpenFolder: config.autoOpenFolder,
           autoOpenWebsite: config.autoOpenWebsite,
-          pluginLinkage: config.pluginLinkage,
-          autoCloseBrowser: config.autoCloseBrowser,
           autoCloseApp: config.autoCloseApp,
           runInBackground: config.runInBackground,
           controlEnabled: config.controlEnabled,
@@ -356,7 +354,6 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
           autoMergeEnabled: config.autoMergeEnabled,
           autoMergeTime: config.autoMergeTime,
           autoMergeUpload: config.autoMergeUpload,
-          uploadEngine: config.uploadEngine,
           uploadVisibility: config.uploadVisibility
         }}
         onSave={config.saveFromSettingsDrawer}
@@ -375,10 +372,6 @@ function Home({ darkMode, onToggleDarkMode }: HomeProps): JSX.Element {
       <UploadModal
         visible={upload.showUploadModal}
         mergedFiles={upload.mergedFiles}
-        uploading={upload.uploading}
-        uploadElapsed={upload.uploadElapsed}
-        uploadDone={upload.uploadDone}
-        uploadingFileNames={upload.uploadingFileNames}
         selectedKeys={upload.uploadSelectedKeys}
         onClose={upload.handleCloseUploadModal}
         onSelectChange={upload.setUploadSelectedKeys}

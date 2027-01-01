@@ -154,7 +154,7 @@ describe('控制服务器认证、CORS 与白名单集成合同', () => {
     expect(viaCookie.status).toBe(404)
   })
 
-  it('POST /api/config 带有效会话也只能改 7 个白名单键，拒绝改可执行文件路径/输出目录/引擎', async () => {
+  it('POST /api/config 带有效会话也只能改 6 个白名单键，拒绝改可执行文件路径/输出目录', async () => {
     writePlaintextConfig('mySecret123')
     await ensureServer()
     const { token } = await login('mySecret123')

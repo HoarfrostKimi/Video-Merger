@@ -34,7 +34,6 @@ export function buildInstallPlan({ version, dryRun, skipBuild }) {
     dryRun,
     steps: [
       ...(dryRun || skipBuild ? [] : [
-        'npm run check:extension（确认扩展 dist 是最新；不同步则先跑 npm run build:extension）',
         'npm run dist（环境去除 CI，CSC_IDENTITY_AUTO_DISCOVERY=false）',
       ]),
       `校验安装包存在: ${installerPath}`,
@@ -89,7 +88,6 @@ function main() {
   }
 
   if (!opts.skipBuild) {
-    runCommand('node', ['scripts/check-extension-dist.mjs'], { cwd: ROOT })
     runCommand('npm', ['run', 'dist'], { cwd: ROOT, cleanCi: true })
   }
   if (!existsSync(plan.installerPath)) {

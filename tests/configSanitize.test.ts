@@ -35,15 +35,14 @@ describe('sanitizeConfigPatch', () => {
     expect(sanitizeConfigPatch({ autoMergeTime: '3点' })).toEqual({})
   })
 
-  it('uploadEngine 仅接受 extension/cdp', () => {
-    expect(sanitizeConfigPatch({ uploadEngine: 'cdp' }).uploadEngine).toBe('cdp')
-    expect(sanitizeConfigPatch({ uploadEngine: 'hack' })).toEqual({})
+  it('浏览器扩展投稿时代的旧键一律丢弃', () => {
+    expect(sanitizeConfigPatch({ uploadEngine: 'cdp', pluginLinkage: true, autoCloseBrowser: true })).toEqual({})
   })
 
-  it('HTTP 模式严格白名单：只放行移动端 7 个设置键，路径/密码/引擎/端口等一律丢弃', () => {
+  it('HTTP 模式严格白名单：只放行移动端 6 个设置键，路径/密码/端口等一律丢弃', () => {
     const r = sanitizeConfigPatch(
       {
-        maxIntervalHours: 3, concurrency: 2, pluginLinkage: true,
+        maxIntervalHours: 3, concurrency: 2, pluginLinkage: true, autoCloseBrowser: false,
         autoOpenFolder: true, autoOpenWebsite: false, autoCloseApp: false, runInBackground: true,
         controlPassword: 'newpass', mergedSessions: [],
         biliBrowserPath: 'C:/evil.exe', biliProfileDir: 'C:/p', outputFolder: 'D:/other',
@@ -53,7 +52,7 @@ describe('sanitizeConfigPatch', () => {
       { http: true }
     )
     expect(r).toEqual({
-      maxIntervalHours: 3, concurrency: 2, pluginLinkage: true,
+      maxIntervalHours: 3, concurrency: 2,
       autoOpenFolder: true, autoOpenWebsite: false, autoCloseApp: false, runInBackground: true
     })
   })

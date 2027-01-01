@@ -18,11 +18,6 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/config', () => ({
   loadConfig: () => ({ outputFolder: mockDeps.outputFolder, controlPassword: 'secret' }),
 }))
-vi.mock('../src/main/fileServer', () => ({
-  registerFileForServe: vi.fn(async (p: string) => `http://127.0.0.1:9999/${p}`),
-  registerFilesForServe: vi.fn(async (ps: string[]) => ps.map((p) => `http://127.0.0.1:9999/${p}`)),
-  getUploadDone: () => false,
-}))
 vi.mock('../src/main/ffmpeg', () => ({
   isFfmpegAvailable: vi.fn(async () => true),
   getActiveMergeCount: () => 0,
@@ -85,20 +80,8 @@ describe('拆分出的 IPC 模块行为', () => {
     for (const k of Object.keys(handlers)) delete handlers[k]
     mockDeps.outputFolder = 'D:/out'
     mockDeps.saveDialogResult = { canceled: true }
-    const { registerFileServerIpc } = await import('../src/main/ipc/fileServerIpc')
     const { registerSystemInfoIpc } = await import('../src/main/ipc/systemInfoIpc')
-    registerFileServerIpc()
     registerSystemInfoIpc({ getMainWindow: () => null, getRuntimeStatus: () => ({ test: true }) })
-  })
-
-  it('fileServer:register 拒绝输出目录外的路径，接受输出目录内文件', async () => {
-    const outside = await handlers['fileServer:register']({}, 'D:/secret/1.mp4')
-    expect(outside.success).toBe(false)
-    const inside = await handlers['fileServer:register']({}, 'D:/out/a.mp4')
-    expect(inside.success).toBe(true)
-    expect(typeof inside.data).toBe('string')
-    const badBatch = await handlers['fileServer:registerBatch']({}, 'not-array')
-    expect(badBatch.success).toBe(false)
   })
 
   it('app:getBuildInfo 返回注入的构建信息，app:exportDiagnostics 取消保存返回 canceled:true', async () => {

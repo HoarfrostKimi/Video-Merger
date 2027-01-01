@@ -1,8 +1,7 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor, powerSaveBlocker } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, Menu, Tray, nativeImage, NativeImage, nativeTheme, screen, powerMonitor, powerSaveBlocker, globalShortcut } from 'electron'
 import { join, basename } from 'path'
 import { existsSync, writeFileSync, appendFileSync, readFileSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
-import { execFile } from 'child_process'
 import { freemem } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import appIconPath from '../../resources/icon.png?asset'
@@ -16,8 +15,11 @@ import trayIconPath125 from '../../resources/tray@1.25x.png?asset'
 import trayIconPath15 from '../../resources/tray@1.5x.png?asset'
 import trayIconPath2 from '../../resources/tray@2x.png?asset'
 import { getVideoInfo, convertToMp4, mergeVideos, cancelMerge, cancelAllMerges, getActiveMergeCount, FFMPEG_PATH, type MergeVideoOutcome } from './ffmpeg'
-import { runBiliUpload, isCdpEngine, resolveCdpOptions, type BatchResult } from './biliUploader'
+import { runBiliUpload, resolveCdpOptions, type BatchResult } from './biliUploader'
 import { getErrorMessage } from '../shared/errorMessage'
+import { genSessionBaseName } from '../shared/naming'
+import { normalizeLoginPlatform } from '../shared/platformLogin'
+import { startPlatformLogin, finishPlatformLogin, closePlatformLogin, closeAllPlatformLogins } from './platformLogin'
 import {
   startControlServer,
   stopControlServer,
@@ -26,8 +28,6 @@ import {
   getControlPort,
   setConfigCallbacks,
   refreshConfig,
-  setFileServerCallback,
-  setOpenExternalCallback,
   setScanCallback,
   updateScanResults,
   setUploadDoneCallback,
@@ -55,7 +55,6 @@ import { DiagnosticsStore, type DiagnosticIncidentInput } from './diagnosticsSto
 import { appendMetricsSample, getMetricsHistoryPath } from './metricsHistory'
 import { installMainLogger, installConsoleBridge, flushAppLogs, appendAppLog } from './appLogger'
 import { registerDiagnosticsIpc, pushDiagnosticsSummary } from './ipc/diagnosticsIpc'
-import { registerFileServerIpc } from './ipc/fileServerIpc'
 import { registerLiveDanmakuIpc, disposeLiveDanmaku } from './ipc/liveDanmakuIpc'
 import {
   startRecordingConsole,
@@ -64,11 +63,11 @@ import {
   stopRecordingConsole,
   requestRecordingApi,
   notifyRecorderConfigChanged,
+  getRecordingConsoleOrigin,
   subscribeRecordingUpdates,
   type RecordingApiRequest,
 } from './recordingService'
 import { performScan, isVideoFile, stripVideoExtension, clearScanCache } from './scan'
-import { registerFilesForServe, getUploadDone, resetUploadDone, markUploadDone, getServedFilePaths, stopFileServer } from './fileServer'
 import { startAutoMergeTimer, stopAutoMergeTimer } from './autoMerge'
 import { createRecorderBackup } from './recorderBackup'
 import { createDaemonMergeImporter } from './daemonMergeSync'
@@ -90,6 +89,8 @@ import {
 
 let mainWindow: BrowserWindow | null = null
 let monitorWallWindow: BrowserWindow | null = null // 监控室独立窗口（单例）
+let playerWindow: BrowserWindow | null = null // 录像独立播放器窗口（单例）
+let lastPlayerPayload: RecordingPlayerPayload | null = null
 let confirmedTaskQuit = false // 已确认过“带任务退出”，before-quit / window-all-closed 不再二次询问
 
 function hasRunningTasks(): boolean {
@@ -145,51 +146,6 @@ export { getIsMerging, setIsMerging } from './mergeState'
 const batchMergeProgress = new Map<string, number>()
 
 // 扫描结果缓存：实现见 scan.ts（clearScanCache 供合并/删除/清理后失效）
-
-// ============ 本地文件服务器（给 Chrome 插件提供视频）：实现见 fileServer.ts ============
-
-/** 获取当前前台窗口句柄（Windows） */
-function getForegroundWindow(): Promise<number> {
-  if (process.platform !== 'win32') return Promise.resolve(0)
-  return new Promise((resolve) => {
-    const ps = `Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class Win32 {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-}
-"@
-Write-Output ([Win32]::GetForegroundWindow().ToInt64())`
-    execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, (err, stdout) => {
-      if (err) return resolve(0)
-      resolve(parseInt(stdout.trim(), 10) || 0)
-    })
-  })
-}
-
-/** 最小化外部浏览器窗口（仅当它抢了焦点时才最小化） */
-function minimizeBrowser(prevHwnd: number): void {
-  if (process.platform !== 'win32') return
-  if (typeof prevHwnd !== 'number' || !Number.isSafeInteger(prevHwnd) || prevHwnd < 0) return
-  const ps = `
-try {
-  Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class Win32 {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-}
-"@
-  Start-Sleep -Seconds 2
-  $currentHwnd = [Win32]::GetForegroundWindow().ToInt64()
-  if ($currentHwnd -ne ${prevHwnd} -and $currentHwnd -ne 0) {
-    [Win32]::ShowWindow([IntPtr]$currentHwnd, 6) | Out-Null
-  }
-} catch {}
-`
-  execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {})
-}
 
 // ============ 配置管理：实现见 config.ts（读写/缓存/原子写入/文件监听） ============
 
@@ -482,6 +438,116 @@ function openMonitorWallWindow(): void {
     void monitorWallWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#monitor-wall`)
   } else {
     void monitorWallWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'monitor-wall' })
+  }
+}
+
+// ============ 录像独立播放器窗口 ============
+interface RecordingPlayerPayload {
+  videoId: string
+  baseUrl: string
+  title?: string
+  poster?: string
+}
+
+function normalizePlayerPayload(raw: unknown): RecordingPlayerPayload | null {
+  if (!raw || typeof raw !== 'object') return null
+  const p = raw as Record<string, unknown>
+  const videoId = typeof p.videoId === 'string' ? p.videoId.trim() : ''
+  const baseUrl = typeof p.baseUrl === 'string' ? p.baseUrl.trim() : ''
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(videoId)) return null
+  // 只接受当前已就绪录播服务的回环地址，拒绝任意外部 URL
+  if (!baseUrl || baseUrl !== getRecordingConsoleOrigin()) return null
+  return {
+    videoId,
+    baseUrl,
+    title: typeof p.title === 'string' ? p.title.slice(0, 200) : '',
+    poster: typeof p.poster === 'string' ? p.poster.slice(0, 512) : '',
+  }
+}
+
+function openRecordingPlayerWindow(payload: RecordingPlayerPayload): void {
+  lastPlayerPayload = payload
+  if (playerWindow && !playerWindow.isDestroyed()) {
+    if (playerWindow.isMinimized()) playerWindow.restore()
+    playerWindow.show()
+    playerWindow.focus()
+    playerWindow.webContents.send('recording-player:load', payload)
+    return
+  }
+
+  playerWindow = new BrowserWindow({
+    width: 1280,
+    height: 760,
+    minWidth: 320,
+    minHeight: 240,
+    show: false,
+    title: payload.title || '录像独立播放器',
+    backgroundColor: '#080b12',
+    icon: resolveWindowIcon(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: false
+    }
+  })
+  attachWindowHealth(playerWindow)
+
+  playerWindow.on('ready-to-show', () => {
+    if (!playerWindow || playerWindow.isDestroyed()) return
+    playerWindow.show()
+    playerWindow.webContents.send('recording-player:load', lastPlayerPayload)
+  })
+  playerWindow.on('closed', () => { playerWindow = null })
+  playerWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  playerWindow.webContents.on('before-input-event', (event, input) => {
+    const win = playerWindow
+    if (input.type !== 'keyDown' || !win || win.isDestroyed()) return
+    if (input.key === 'F11') {
+      event.preventDefault()
+      win.setFullScreen(!win.isFullScreen())
+    } else if (input.key === 'F9') {
+      event.preventDefault()
+      win.setAlwaysOnTop(!win.isAlwaysOnTop())
+    } else if (input.key === 'Escape' && win.isFullScreen()) {
+      event.preventDefault()
+      win.setFullScreen(false)
+    }
+  })
+
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    void playerWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#recording-player`)
+  } else {
+    void playerWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'recording-player' })
+  }
+}
+
+/** 全局媒体键：播放器窗口打开时统一转发给独立播放器，未打开时按快捷键可唤起 */
+function registerMediaGlobalShortcuts(): void {
+  const send = (action: string): void => {
+    if (playerWindow && !playerWindow.isDestroyed()) {
+      playerWindow.webContents.send('recording-player:control', action)
+    }
+  }
+  const bindings: Array<[string, string]> = [
+    ['MediaPlayPause', 'play-pause'],
+    ['MediaTrackNext', 'seek-forward'],
+    ['MediaTrackPrevious', 'seek-backward'],
+    ['MediaStop', 'stop'],
+    ['CmdOrCtrl+Alt+P', 'open-player'],
+  ]
+  for (const [accelerator, action] of bindings) {
+    try {
+      globalShortcut.register(accelerator, () => {
+        if (action === 'open-player') {
+          if (lastPlayerPayload) openRecordingPlayerWindow(lastPlayerPayload)
+          return
+        }
+        send(action)
+      })
+    } catch {
+      /* 部分系统媒体键被占用时静默跳过，不影响应用内快捷键 */
+    }
   }
 }
 
@@ -899,22 +965,7 @@ ipcMain.handle('progress:get', () => {
   return { mergeProgress, convertProgress }
 })
 
-registerFileServerIpc()
 registerLiveDanmakuIpc()
-
-// 14. 获取当前前台窗口句柄（用于判断浏览器是否抢了焦点）
-ipcMain.handle('browser:getForegroundWindow', async () => {
-  return await getForegroundWindow()
-})
-
-// 15. 最小化外部浏览器窗口（仅当它抢了焦点时才最小化）
-ipcMain.handle('browser:minimize', (_event, prevHwnd: unknown) => {
-  if (typeof prevHwnd !== 'number' || !Number.isSafeInteger(prevHwnd) || prevHwnd < 0) {
-    return { success: false, message: '无效的窗口句柄' }
-  }
-  minimizeBrowser(prevHwnd)
-  return { success: true }
-})
 
 // 16. 获取手机控制地址
 ipcMain.handle('control:getUrl', () => {
@@ -1318,10 +1369,7 @@ const cleanupDeps: cleanup.CleanupDeps = {
   loadConfig,
   saveConfig,
   isMerging: getIsMerging,
-  getUploadingMp4Paths: () => [
-    ...getServedFilePaths(),
-    ...cdpUploadPaths
-  ],
+  getUploadingMp4Paths: () => [...cdpUploadPaths],
   scanMergedFolder: (folder) => mergedFiles.scanFolderAsync(folder, { recursive: true }),
   trashFile: (p) => shell.trashItem(p),
   onFilesChanged: () => {
@@ -1338,38 +1386,24 @@ const cleanupDeps: cleanup.CleanupDeps = {
 
 // 25. 获取网络信息（已由 18b 注册，不再重复）
 
-// 26. 投稿已合并的文件（注册文件 + 打开B站投稿页）
-/**
- * 打开 B站投稿页并注册待上传文件（供 IPC 与定时任务共用）
- *
- * uploadEngine === 'cdp' 时走 CDP 方案：不开浏览器、不注册文件服务，
- * 由主进程直接接管已登录浏览器完成投稿（抗节流、无静默跳过）。
- *
- * @returns 注册后的本地文件 URL 列表（CDP 方案下为空数组）
- */
-async function uploadMergedFiles(filePaths: string[]): Promise<{ fileUrls: string[]; ok: boolean; error?: string }> {
-  // 重置投稿完成状态
+// 26. 投稿已合并的文件（统一走原生 CDP，供 IPC 与定时任务共用）
+/** 投稿完成信号状态（供手机控制面板 checkDone 轮询） */
+let cdpUploadDone = false
+const getUploadDone = (): boolean => cdpUploadDone
+const resetUploadDone = (): void => { cdpUploadDone = false }
+const markUploadDone = (): void => { cdpUploadDone = true }
+
+async function uploadMergedFiles(filePaths: string[]): Promise<{ ok: boolean; error?: string }> {
   resetUploadDone()
-
-  const cfg = loadConfig()
-  if (isCdpEngine(cfg)) {
-    const { ok, error } = await runCdpUpload(filePaths)
-    if (ok) {
-      markUploadDone()
-      console.log('[uploadMergedFiles] CDP 投稿完成')
-      return { fileUrls: [], ok: true }
-    }
-    const msg = error || 'CDP 投稿未全部成功'
-    console.error('[uploadMergedFiles] CDP 投稿未全部成功：', msg)
-    return { fileUrls: [], ok: false, error: msg }
+  const { ok, error } = await runCdpUpload(filePaths)
+  if (ok) {
+    markUploadDone()
+    console.log('[uploadMergedFiles] CDP 投稿完成')
+    return { ok: true }
   }
-
-  const fileUrls = await registerFilesForServe(filePaths)
-  // 打开B站投稿页
-  let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
-  bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
-  await shell.openExternal(bilibiliUrl)
-  return { fileUrls, ok: true }
+  const msg = error || 'CDP 投稿未全部成功'
+  console.error('[uploadMergedFiles] CDP 投稿未全部成功：', msg)
+  return { ok: false, error: msg }
 }
 
 /**
@@ -1464,13 +1498,10 @@ async function runCdpUpload(filePaths: string[]): Promise<{ ok: boolean; result?
   }
 }
 
-/** 渲染层主动触发 CDP 投稿（供设置页「测试投稿」等使用） */
+/** 渲染层主动触发 CDP 投稿 */
 ipcMain.handle('bili:uploadByCdp', async (_event, filePaths: string[]) => {
   if (!filePaths || filePaths.length === 0) {
     return { success: false, message: '未指定文件' }
-  }
-  if (!isCdpEngine(loadConfig())) {
-    return { success: false, message: '当前投稿引擎不是 CDP，请先在设置里切换' }
   }
   const { ok, result, error } = await runCdpUpload(filePaths)
   return { success: ok, data: result, message: error }
@@ -1481,8 +1512,8 @@ ipcMain.handle('mergedFiles:upload', async (_event, filePaths: unknown) => {
     return { success: false, message: '未指定文件' }
   }
   try {
-    const { fileUrls, ok, error } = await uploadMergedFiles(filePaths as string[])
-    return { success: ok, data: { fileUrls }, message: error || (ok ? undefined : '投稿未全部成功') }
+    const { ok, error } = await uploadMergedFiles(filePaths as string[])
+    return { success: ok, message: error || (ok ? undefined : '投稿未全部成功') }
   } catch (e) {
     return { success: false, message: getErrorMessage(e, '投稿失败') }
   }
@@ -1554,6 +1585,115 @@ ipcMain.handle('recording:openMonitorWall', async () => {
     return { success: true, data: { success: true } }
   } catch (e) {
     return { success: false, message: getErrorMessage(e, '打开监控室失败') }
+  }
+})
+
+ipcMain.handle('recording:mergeVideo', async (_event, videoId: unknown) => {
+  if (typeof videoId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(videoId)) {
+    return { success: false, message: '场次标识不合法' }
+  }
+  try {
+    const res = await requestRecordingApi({ path: `/api/videos/${encodeURIComponent(videoId)}/files` })
+    if (!res.ok) return { success: false, message: res.error || '读取场次文件失败' }
+    const data = res.data as { owner?: string; title?: string; startMs?: number; files?: Array<{ path: string }> } | undefined
+    const paths = (data?.files || []).map((f) => f?.path).filter((p): p is string => typeof p === 'string' && !!p)
+    if (!paths.length) return { success: false, message: '这个场次没有可合并的文件' }
+    const cfg = loadConfig()
+    const bases = getInputFolders(cfg)
+    if (bases.length && !paths.every((p) => isPathUnderBases(p, bases))) {
+      return { success: false, message: '场次文件不在已配置的录制目录内，已拒绝合并' }
+    }
+    const outDir = cfg.outputFolder
+    if (!outDir) return { success: false, message: '请先在设置里配置合并输出目录' }
+    const startMs = data?.startMs || Date.now()
+    const d = new Date(startMs)
+    const pad = (n: number): string => String(n).padStart(2, '0')
+    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    const base = genSessionBaseName({ title: data?.title || data?.owner || '录播', date, startTimestamp: startMs })
+    const outputPath = join(outDir, `${base}.mp4`)
+    const outcome = await mergeVideos(paths, outputPath, () => { /* 回放页一键合并只回报结果 */ }, `rec-preview-${videoId}`)
+    recordMergedSessionFromPaths(paths)
+    try { showSystemNotification('录像合并完成', `${base}.mp4`) } catch { /* 通知失败不影响合并 */ }
+    return { success: true, data: { outputPath, warning: outcome.warning, usedFiles: outcome.usedFiles } }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '合并这一场失败') }
+  }
+})
+
+ipcMain.handle('recording:getPlayerPayload', () => lastPlayerPayload)
+
+// 独立播放器按视频宽高比自动贴合窗口：渲染层给出理想内容尺寸，主进程保持窗口中心并把外框夹进当前显示器工作区
+ipcMain.handle('recording:resizePlayer', (_event, raw: unknown) => {
+  if (!playerWindow || playerWindow.isDestroyed()) return { success: false }
+  const p = (raw && typeof raw === 'object' ? raw : {}) as { width?: unknown; height?: unknown }
+  const width = Math.round(Number(p.width))
+  const height = Math.round(Number(p.height))
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return { success: false }
+  const w = Math.min(3840, Math.max(320, width))
+  const h = Math.min(2400, Math.max(240, height))
+  const old = playerWindow.getBounds()
+  const [contentW, contentH] = playerWindow.getContentSize()
+  const frameW = Math.max(0, old.width - contentW)
+  const frameH = Math.max(0, old.height - contentH)
+  const display = screen.getDisplayMatching(old)
+  const wa = display.workArea
+  const outerW = Math.min(wa.width, w + frameW)
+  const outerH = Math.min(wa.height, h + frameH)
+  const cx = old.x + old.width / 2
+  const cy = old.y + old.height / 2
+  const x = Math.max(wa.x, Math.min(wa.x + wa.width - outerW, Math.round(cx - outerW / 2)))
+  const y = Math.max(wa.y, Math.min(wa.y + wa.height - outerH, Math.round(cy - outerH / 2)))
+  playerWindow.setBounds({ x, y, width: outerW, height: outerH })
+  return { success: true, bounds: playerWindow.getBounds() }
+})
+
+// 录播平台扫码登录：打开独立登录窗口（独立持久化 partition），登录后读取该平台 Cookie 回填录制设置
+ipcMain.handle('recorder:platformLoginStart', async (_event, raw: unknown) => {
+  const platform = normalizeLoginPlatform(raw)
+  if (!platform) return { success: false, message: '不支持的平台' }
+  try {
+    return { success: true, data: startPlatformLogin(platform, mainWindow) }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '打开登录窗口失败') }
+  }
+})
+
+ipcMain.handle('recorder:platformLoginFinish', async (_event, raw: unknown) => {
+  const platform = normalizeLoginPlatform(raw)
+  if (!platform) return { success: false, message: '不支持的平台' }
+  try {
+    return { success: true, data: await finishPlatformLogin(platform) }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '读取登录 Cookie 失败') }
+  }
+})
+
+ipcMain.handle('recorder:platformLoginCancel', async (_event, raw: unknown) => {
+  const platform = normalizeLoginPlatform(raw)
+  if (!platform) return { success: true, data: { ok: true } }
+  try {
+    closePlatformLogin(platform)
+    return { success: true, data: { ok: true } }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '关闭登录窗口失败') }
+  }
+})
+
+ipcMain.handle('recording:togglePlayerAlwaysOnTop', () => {
+  if (!playerWindow || playerWindow.isDestroyed()) return { success: false, alwaysOnTop: false }
+  const next = !playerWindow.isAlwaysOnTop()
+  playerWindow.setAlwaysOnTop(next)
+  return { success: true, alwaysOnTop: next }
+})
+
+ipcMain.handle('recording:openPlayer', async (_event, raw: unknown) => {
+  try {
+    const payload = normalizePlayerPayload(raw)
+    if (!payload) return { success: false, message: '录播服务地址或场次标识不合法' }
+    openRecordingPlayerWindow(payload)
+    return { success: true, data: { success: true } }
+  } catch (e) {
+    return { success: false, message: getErrorMessage(e, '打开独立播放器失败') }
   }
 })
 
@@ -1706,13 +1846,11 @@ app.whenReady().then(() => {
   void startRecordingConsole(getRecordingRuntimePaths(), loadConfig()).catch((e) => {
     console.error('[App] 录播监控启动失败:', e)
   })
+  // 系统媒体键（播放/暂停/快进/快退）与打开独立播放器快捷键
+  registerMediaGlobalShortcuts()
   // 根据配置设置原生主题（窗口标题栏颜色跟随深色模式）
   nativeTheme.themeSource = config.darkMode ? 'dark' : 'light'
   setConfigCallbacks(loadConfig, saveConfig, invalidateConfigCache)
-  setFileServerCallback((filePaths) => registerFilesForServe(filePaths))
-  setOpenExternalCallback((url: string) => {
-    if (isAllowedHttpUrl(url)) void shell.openExternal(url).catch(() => {})
-  })
   // 设置扫描回调：手机控制面板调用扫描时，使用与主 App 完全相同的扫描逻辑
   setScanCallback(async (folderPath: string, maxIntervalHours: number) => {
     // 强制从磁盘读取最新配置（文件监听器可能漏掉外部编辑，确保手机端始终使用最新配置）
@@ -1723,20 +1861,14 @@ app.whenReady().then(() => {
     // 返回全量列表（由调用方按排除列表过滤）
     return result.folders
   })
-  // 设置投稿完成状态查询/重置/标记回调（手机控制面板用，实现见 fileServer.ts）
+  // 设置投稿完成状态查询/重置/标记回调（手机控制面板用）
   setUploadDoneCallback(getUploadDone)
   setResetUploadDoneCallback(resetUploadDone)
   setMarkUploadDoneCallback(markUploadDone)
-  // 设置 CDP 投稿回调：handled:false = 当前不是 CDP 引擎，controlServer 回落到扩展流程
-  setCdpUploadCallback(async (filePaths: string[], probeOnly?: boolean) => {
-    if (!isCdpEngine(loadConfig())) {
-      return { handled: false }
-    }
-    if (probeOnly) {
-      return { handled: true }
-    }
+  // 设置 CDP 投稿回调（手机端投稿统一走此入口）
+  setCdpUploadCallback(async (filePaths: string[]) => {
     const { ok, error } = await runCdpUpload(filePaths)
-    return { handled: true, ok, error }
+    return { ok, error }
   })
   // 设置主 App 合并状态检查回调（防止手机端与桌面端同时合并）
   setIsMainAppMergingCallback(getIsMerging)
@@ -1765,7 +1897,10 @@ app.whenReady().then(() => {
   // 定时自动合并：到点扫描并合并昨天场次（支持关机漏跑当天补跑与忙碌重试）
   startAutoMergeTimer({
     recordMergedSessionFromPaths,
-    uploadMergedFiles,
+    uploadMergedFiles: async (filePaths) => {
+      const r = await uploadMergedFiles(filePaths)
+      return { fileUrls: filePaths, ok: r.ok, error: r.error }
+    },
     saveLastRunDate: (date) => { saveConfig({ autoMergeLastRunDate: date }) }
   })
 
@@ -1943,12 +2078,17 @@ app.on('before-quit', () => {
     try { monitorWallWindow.destroy() } catch { /* ignore */ }
   }
   monitorWallWindow = null
+  if (playerWindow && !playerWindow.isDestroyed()) {
+    try { playerWindow.destroy() } catch { /* ignore */ }
+  }
+  playerWindow = null
+  try { closeAllPlatformLogins() } catch { /* ignore */ }
+  try { globalShortcut.unregisterAll() } catch { /* ignore */ }
   // 断开所有直播间弹幕长连接与重连定时器
   try { disposeLiveDanmaku() } catch { /* ignore */ }
   // 停掉所有后台调度与监听，避免退出过程中定时器继续触发 I/O
   stopConfigWatcher()
   cleanup.stopAutoCleanup()
-  stopFileServer()
   stopAutoMergeTimer()
   stopAutoMergeCompletedTimer()
   stopBackgroundMaintenance()

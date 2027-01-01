@@ -32,7 +32,7 @@ export function findInvalidDocPaths(markdown, rootDir) {
   for (const raw of spans) {
     const t = raw.slice(1, -1).trim()
     if (t.includes('*') || t.includes('..')) continue
-    const isPath = /^(?:src|tests|bilibili-extension)\/[\w./-]+$/.test(t) &&
+    const isPath = /^(?:src|tests)\/[\w./-]+$/.test(t) &&
       (/\.(ts|tsx|js|mjs|json|css|yml|yaml|html)$/.test(t) || t.endsWith('/'))
     if (!isPath) continue
     if (!existsSync(resolve(rootDir, t))) bad.push(t)

@@ -279,3 +279,395 @@
     width: 196px;
   }
 }
+
+/* ---------- 分段秒开播放器 ---------- */
+
+.vm-seg-player {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #080b12;
+  border-radius: 12px;
+  overflow: hidden;
+  outline: none;
+}
+
+.vm-seg-player:focus-visible {
+  box-shadow: 0 0 0 2px var(--vm-accent);
+}
+
+/* 视频区吃满预览容器的剩余高度（页内预览由 .vm-rec-preview-body 限高；独立窗口由窗口限高），
+   不要用 aspect-ratio 让宽度反推高度，否则会把整页撑高 */
+.vm-seg-player-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  background: #000;
+}
+
+.vm-seg-player-stage .vm-rec-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+
+.vm-seg-player-loading,
+.vm-seg-player-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #e8edf8;
+  font-size: 13px;
+  background: rgba(8, 11, 18, 0.62);
+  pointer-events: none;
+}
+
+.vm-seg-player-error {
+  color: #ffb4b4;
+  background: rgba(60, 12, 18, 0.78);
+}
+
+.vm-seg-player-corner {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: rgba(232, 237, 248, 0.72);
+  text-shadow: 0 1px 3px #000;
+  pointer-events: none;
+}
+
+.vm-seg-controls {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  background: #0f1420;
+  color: #e8edf8;
+}
+
+.vm-seg-timeline-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vm-seg-time,
+.vm-seg-count {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(232, 237, 248, 0.76);
+}
+
+.vm-seg-track {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.vm-seg-track::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.vm-seg-track-fill {
+  position: absolute;
+  left: 0;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--vm-accent, #4da3ff);
+  pointer-events: none;
+}
+
+.vm-seg-chapter {
+  position: absolute;
+  width: 3px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.45);
+  transform: translateX(-1px);
+  cursor: pointer;
+}
+
+.vm-seg-chapter:hover,
+.vm-seg-chapter.is-active {
+  background: #fff;
+}
+
+.vm-seg-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vm-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e8edf8;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.vm-seg-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.vm-seg-btn.is-main {
+  background: var(--vm-accent, #4da3ff);
+  border-color: transparent;
+  color: #08101e;
+  font-weight: 700;
+}
+
+.vm-seg-btn.is-rate {
+  min-width: 48px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-seg-volume {
+  width: 72px;
+  accent-color: var(--vm-accent, #4da3ff);
+}
+
+.vm-seg-spacer {
+  flex: 1;
+}
+
+/* ---------- 回放页固定视口布局 ---------- */
+/* 预览与工具栏固定在原位，只有卡片列表在 .vm-rv-scroll 内部滚动；
+   .vm-rec-content 不再滚动，整页不会出现滚动条也不会被列表带着上下滑 */
+
+.vm-rec-content:has(.vm-rv-panel) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vm-rv-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.vm-rv-panel > .vm-rec-preview:not(.is-expanded) {
+  flex: none;
+  /* 预览高度随可用高度收缩：窗口较矮时给下面的列表留出至少约 300px 的滚动区 */
+  height: min(43vh, 430px, calc(100% - 300px));
+  min-height: 170px;
+}
+
+.vm-rv-panel > .vm-rec-preview:not(.is-expanded) .vm-rec-preview-body {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.vm-rv-layout {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.vm-rv-sidebar {
+  position: static;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.vm-rv-main {
+  align-self: stretch;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vm-rv-main > .vm-rec-toolbar,
+.vm-rv-main > .vm-rec-library-line,
+.vm-rv-main > .vm-rec-inline-alert {
+  flex: none;
+}
+
+.vm-rv-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 135, 165, 0.35) transparent;
+}
+
+@media (max-width: 1040px) {
+  .vm-rv-sidebar {
+    max-height: none;
+  }
+}
+
+/* 折叠预览：只留标题栏，把高度还给下方列表 */
+.vm-rv-panel > .vm-rec-preview.is-collapsed {
+  height: auto;
+  min-height: 0;
+}
+
+.vm-rec-preview.is-collapsed .vm-rec-preview-body {
+  display: none;
+}
+
+/* ---------- 小窗口紧凑模式（回放页） ---------- */
+@media (max-width: 1180px), (max-height: 820px) {
+  .vm-rv-panel {
+    gap: 8px;
+  }
+
+  .vm-rec-panel .vm-rec-library-line {
+    display: none;
+  }
+
+  .vm-rec-panel .vm-rec-preview-head {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .vm-rec-panel .vm-rec-preview-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+
+  .vm-rec-panel .vm-rec-preview-title {
+    font-size: 12.5px;
+  }
+
+  .vm-rec-panel .vm-rec-preview-sub {
+    display: none;
+  }
+
+  .vm-rec-panel .vm-rec-preview-tools .ant-btn {
+    height: 24px;
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+
+  .vm-rv-panel > .vm-rec-preview:not(.is-expanded):not(.is-collapsed) {
+    /* 小窗口也保住视频可看：优先把高度给预览，列表保留至少 ~150px 可滚动（不满意可拖动分隔条或收起画面） */
+    height: min(46vh, 380px, calc(100% - 150px));
+    min-height: 150px;
+  }
+
+  .vm-seg-controls {
+    padding: 5px 8px 6px;
+    gap: 4px;
+  }
+
+  .vm-seg-btn {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+
+  .vm-seg-volume {
+    width: 52px;
+  }
+
+  .vm-seg-timeline-row {
+    gap: 6px;
+  }
+
+  .vm-rv-scroll {
+    gap: 10px;
+  }
+
+  .vm-rv-dir-item {
+    padding: 6px 8px;
+    gap: 8px;
+  }
+
+  .vm-rv-dir-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+}
+
+@media (max-height: 680px) {
+  .vm-rv-panel > .vm-rec-preview:not(.is-expanded):not(.is-collapsed) {
+    height: min(40vh, 320px, calc(100% - 130px));
+    min-height: 140px;
+  }
+}
+
+/* 预览与列表之间的拖拽分隔条：拖动调整预览高度，双击恢复默认 */
+.vm-rec-preview-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  height: 9px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.vm-rec-preview-resizer::after {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 46px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+  transform: translateX(-50%);
+  content: '';
+  transition: background 0.15s ease;
+}
+
+.vm-rec-preview-resizer:hover::after,
+.vm-rec-preview-resizer:active::after {
+  background: var(--vm-accent, #4da3ff);
+}
+
+@media (max-width: 1040px) {
+  /* 窄窗下侧栏变为横向目录条：只留头像+名字+录制标记，压缩整行高度 */
+  .vm-rv-sidebar .vm-rv-dir-item {
+    align-items: center;
+  }
+
+  .vm-rv-sidebar .vm-rv-dir-meta,
+  .vm-rv-sidebar .vm-rv-dir-latest {
+    display: none;
+  }
+}

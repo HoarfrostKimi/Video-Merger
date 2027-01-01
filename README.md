@@ -28,7 +28,7 @@
 
 - **Aurora Glass 视觉系统**：玻璃拟态侧栏、聚焦式 Hero 合并控制台、底部悬浮 Dock，浅色 / 深色主题一键切换；窗口缩小时侧栏、Hero 与 Dock 自动适配，弹窗始终完整落在视口内。
 - **多输入目录**：同时管理 B 站、抖音等任意多个录制目录，扫描结果自动合并去重；路径与输出目录收进「N 个目录」面板，不再占据主页面。
-- **更稳的合并与投稿**：FFmpeg 无损合并、并发预留、覆盖回滚、定时合并、CDP / 浏览器扩展双投稿引擎，以及可见范围未确认不投稿等安全约束。
+- **更稳的合并与投稿**：FFmpeg 无损合并、并发预留、覆盖回滚、定时合并、原生 CDP 投稿引擎，以及可见范围未确认不投稿等安全约束。
 - **可维护性**：每日故障报告自动脱敏落盘，应用异常 / 卡顿 / 未正常退出会在首页出现健康通知，可一键复制报告交给 AI 排查；仓库内置 `AGENTS.md`、`CODEMAP.md`、MCP 只读探针与定向测试脚本。
 - **设置习惯不变**：原有设置面板与配置项保持原样，旧版单目录 / 双目录配置自动兼容迁移。
 
@@ -42,7 +42,7 @@
 | **视频合并** | FFmpeg `stream copy` 不重编码；多分组并行（1–4，默认 3）；磁盘空间预检与并发预留；覆盖已有文件走原子替换 + 失败回滚；支持取消任务与重名确认 |
 | **自动清理** | **默认关闭**，需显式开启；每 24 小时把超过保留天数（默认 7 天）的分段 / 合并产物**移到回收站**（可还原），录制中与合并中的文件绝不清理 |
 | **定时自动合并** | 默认关闭，设定 `HH:mm` 后每天只合并**昨天**的场次；支持关机错过时间后补跑、忙碌重试与执行记录防重复 |
-| **B 站投稿** | **CDP**（主进程接管 Chrome/Edge 自动填表、双比例封面、按序投稿，推荐）与 **extension**（Chrome MV3 扩展，兼容方案）两种引擎；可见范围未确认选中不投 |
+| **B 站投稿** | 原生 **CDP**（主进程接管 Chrome/Edge 自动填表、双比例封面、按序投稿，黑屏/最小化可继续运行）；可见范围未确认选中不投 |
 | **手机控制面板** | 同一 WiFi 下手机浏览器访问（默认端口 9820）；密码 scrypt 哈希存储、随机会话 Cookie 鉴权；远程改配置仅放行白名单项；发起合并有二次确认 |
 | **内置录播工作区** | 左侧「录播」页（原生界面）：房间管理（录制/停止/切割/监控开关、筛选、页内直播与跟录预览）、录像回放（按主播分类、页内预览、分页）、录播设置（服务与临时推流会话）；「监控室」为独立窗口，支持 2×2 / 3×3 / 4×4 网格与每房间 1×2、1×3 等跨度；快捷添加直播间可粘贴分享文案或批量房间号。录制引擎为内置无头服务（随 App 后台常驻，无需另开 biliLive-tools），关闭 App 不结束录制 |
 | **健康通知与诊断** | 首页自动提示当天异常数量与最近一次摘要，支持复制脱敏报告给 AI 或导出 Markdown；覆盖未捕获异常、窗口无响应、渲染卡顿、进程崩溃、异常退出 |
@@ -90,22 +90,13 @@ npm run dev          # 开发模式（electron-vite HMR）
 2. 点击「扫描视频」，应用按场次归组并过滤正在录制的分组。
 3. 勾选需要合并的场次，点击右下角 Dock 的 **合并** 按钮；合并过程显示实时进度，可随时取消。
 
-### B 站投稿
+### B 站投稿（原生 CDP）
 
-**引擎一：CDP（推荐）**
-
-1. 设置里把「投稿引擎」选为 **CDP**，可填 Chrome/Edge 路径（留空自动探测）和调试端口（默认 9333）。
+1. 设置里确认「合并后自动投稿」与「投稿可见范围」（默认「仅自己可见」）；可填 Chrome/Edge 路径（留空自动探测）和调试端口（默认 9333）。
 2. 首次会在 App 自己的 `bili-profile` 里打开浏览器，扫码登录一次 B 站即可（登录态保留在独立 profile）。
 3. 在「已合并且可投稿」列表勾选文件并点击「投稿」；主进程通过真实 file chooser 传入视频，填写标题 / 创作声明 / 可见范围 / 4:3 与 16:9 封面后提交。
 
-**引擎二：浏览器扩展（extension）**
-
-1. 构建扩展：`npm run build:extension`。
-2. 打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `bilibili-extension` 目录。
-   以后每次更新扩展代码或 `dist/content.js`，都要回到这里点「重新加载」，并确认页面右上角面板标题显示最新版本。
-3. 应用内选择扩展引擎并开启「插件联动」；投稿时启动本地文件服务并打开带 `autoFiles` 参数的投稿页，扩展校验来源令牌后逐文件下载上传，全部成功才回传一次性完成信号。
-
-> 扩展权限仅 `storage`、`clipboardWrite` 与 `http://127.0.0.1/*`；配置存隔离的 `chrome.storage.local`。若出现 B 站风控验证码，脚本会暂停等待手动验证（最多 10 分钟）。投稿页建议保持可见，后台 / 最小化标签页会被浏览器节流。
+> 全程由主进程接管浏览器，无需安装浏览器扩展，黑屏 / 最小化窗口也可继续投稿。若出现 B 站风控验证码，脚本会暂停等待手动验证（最多 10 分钟）。
 
 ### 录播工作区（内置）
 
@@ -121,7 +112,7 @@ npm run dev          # 开发模式（electron-vite HMR）
 设置 → 手机控制面板 → 打开并设置密码（默认端口 9820），手机连同一 WiFi 打开应用显示的 `http://<电脑IP>:9820`。
 
 - 密码以 scrypt 哈希落盘，登录后用随机会话 Cookie 鉴权（App 重启后需重登一次）。
-- 手机端可改配置仅限安全白名单 7 项；发起合并有确认弹窗。
+- 手机端可改配置仅限安全白名单 6 项；发起合并有确认弹窗。
 
 ### 主要设置项
 
@@ -131,9 +122,9 @@ npm run dev          # 开发模式（electron-vite HMR）
 | 合并时间间隔阈值 `maxIntervalHours` | 2.5 小时（0.5–12） | 同组分段最大间隔 |
 | 并行合并数 `concurrency` | 3（1–4） | 并行合并组数 |
 | 自动打开输出文件夹 `autoOpenFolder` | 开 | 合并完成后弹出目录 |
-| 自动打开投稿页 `autoOpenWebsite` | 开 | 合并完成后打开投稿页 |
-| 投稿后自动关闭浏览器 `autoCloseBrowser` | 关 | 仅扩展方案生效（CDP 下禁用） |
-| 插件联动 `pluginLinkage` | 关 | 仅扩展方案生效（CDP 下禁用） |
+| 合并后自动投稿 `autoOpenWebsite` | 开 | 合并完成后由主进程执行 CDP 投稿 |
+| 投稿可见范围 `uploadVisibility` | 仅自己可见 | 仅自己可见 / 仅互关可见 / 公开可见；选错直接中止投稿 |
+| 投稿完成后关闭 App `autoCloseApp` | 开 | 仅 CDP 投稿成功后才退出 |
 | 后台运行 `runInBackground` | 关 | 关窗最小化到托盘 |
 | 自动清理 `autoCleanEnabled` | **关** | 开启后超期文件移入回收站，保留天数 `autoCleanDays` 默认 7 |
 | 定时自动合并 `autoMergeEnabled` | 关 | 默认时间 `03:00`，只处理昨天的场次 |
@@ -170,11 +161,10 @@ npm run dev          # 开发模式（electron-vite HMR）
 | 命令 | 作用 |
 |---|---|
 | `npm run dev` | 开发模式（热更新） |
-| `npm run check:all` | 一站式本地自检：扩展 dist、文档、依赖边界、双 strict tsc、全量 Vitest、生产构建 7 道门禁 |
-| `npm test` | 全量 Vitest + 扩展 `dist/content.js` 一致性 + 文档检查 + 架构边界检查 |
+| `npm run check:all` | 一站式本地自检：文档、依赖边界、ESLint、双 strict tsc、全量 Vitest、录播回归、生产构建 9 道门禁 |
+| `npm test` | 全量 Vitest + 录播/引擎回归 + 文档检查 + 架构边界检查 |
 | `npm run typecheck` | 两套 `strict: true` `tsc --noEmit` |
 | `npm run build` | electron-vite 构建（`out/main`、`out/preload`、`out/renderer`，生产构建注入严格 CSP） |
-| `npm run build:extension` / `npm run check:extension` | 构建 / 校验扩展单文件产物 |
 | `npm run pack` / `npm run dist` | 打免安装目录 / NSIS 安装程序 |
 | `npm run verify:pack` | 校验安装包 asar 白名单、外部依赖与注入的构建 commit |
 | `npm run update:local` | 本地构建 → 关闭旧 App → 静默安装 → 重启新版 |
@@ -192,7 +182,7 @@ npm run dev          # 开发模式（electron-vite HMR）
 
 ```text
 src/
-├── main/                 # Electron 主进程：扫描/合并/清理/自动合并/文件服务/手机控制服务
+├── main/                 # Electron 主进程：扫描/合并/清理/自动合并/手机控制服务
 │   ├── diagnosticsStore.ts   # 每日故障报告、脱敏、异常退出检测
 │   ├── appLogger.ts          # 主进程运行日志：console 镜像落盘、脱敏、按天/大小轮转
 │   ├── ipc/diagnosticsIpc.ts # 诊断相关 IPC
@@ -200,7 +190,6 @@ src/
 ├── preload/              # contextBridge 仅暴露受控 window.api
 ├── renderer/src/         # React 界面（Aurora Glass 工作台、设置抽屉、健康通知等）
 └── shared/               # 主进程与渲染进程共享的纯逻辑
-bilibili-extension/       # Chrome MV3 扩展（独立 bundle，源码 + dist/content.js）
 scripts/                  # 门禁、打包、发版、MCP、AI 交接包、每日报告脚本
 tests/                    # Vitest 单元 / 集成 / DOM 快照回放测试
 docs/                     # AI-ONBOARDING、界面截图

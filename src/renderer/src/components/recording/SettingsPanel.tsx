@@ -1,11 +1,12 @@
 // SettingsPanel.tsx - 原生录播设置：录制引擎可编辑设置、引擎实时指标、活动 HLS 会话、录制目录、转码工具与当前服务端口
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Button, Input, InputNumber, Select, Spin, Switch, message } from 'antd'
+import { Button, Input, Modal, Select, Spin, Switch, message } from 'antd'
 import {
   CloseCircleOutlined,
   DashboardOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
+  QrcodeOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
@@ -16,17 +17,35 @@ import {
 } from '@ant-design/icons'
 import {
   RECORDER_DEFAULTS,
-  RECORDER_LIMITS,
   sanitizeRecorderConfig,
   type RecorderConfig,
   type RecorderEngineType,
   type RecorderPlatformConfig,
 } from '../../../../shared/recorderConfig'
 import {
+  BILI_FORMAT_OPTIONS,
+  BILI_QUALITY_OPTIONS,
+  CHECK_INTERVAL_OPTIONS,
+  DOUYIN_QUALITY_OPTIONS,
+  DOUYU_QUALITY_OPTIONS,
+  HUYA_FORMAT_OPTIONS,
+  HUYA_QUALITY_OPTIONS,
+  MAX_CONCURRENT_OPTIONS,
+  MAX_THREAD_OPTIONS,
+  MIN_FREE_DISK_OPTIONS,
+  QUALITY_RETRY_OPTIONS,
+  SEGMENT_OPTIONS,
+  TIKTOK_QUALITY_OPTIONS,
+  withCurrentOption,
+  type PresetOption,
+} from './recorderSettingOptions'
+import {
   formatApiError,
+  formatBytes,
   formatDateTime,
   formatDuration,
   recRequest,
+  type RecordingCacheInfo,
   type RecordingConfig,
   type RecordingEngineMetrics,
   type RecordingHlsSession,
@@ -133,12 +152,6 @@ function updatePlatform(prev: RecorderConfig, key: PlatformKey, patch: Partial<R
   }
 }
 
-function toNum(value: unknown, fallback: number): number {
-  if (value === null || value === undefined || value === '') return fallback
-  const n = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(n) ? n : fallback
-}
-
 function formatMB(value?: number): string {
   return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)} MB` : '—'
 }
@@ -186,6 +199,68 @@ function SetField({ label, wide, children }: SetFieldProps): JSX.Element {
   )
 }
 
+interface PresetSelectProps {
+  label: string
+  value: string | number
+  options: Array<PresetOption<string | number>>
+  onChange: (value: string | number) => void
+  /** 当前值不在预设里时，「当前设置：…」里展示的文字 */
+  describe?: (value: string | number) => string
+}
+
+/** 下拉选择的设置项：只给人类可读的选项，当前值不在预设里时补一项「当前设置」避免旧配置被吞 */
+function PresetSelect({ label, value, options, onChange, describe }: PresetSelectProps): JSX.Element {
+  return (
+    <Select
+      aria-label={label}
+      value={value}
+      options={withCurrentOption(options, value, describe)}
+      onChange={(v: string | number) => onChange(v)}
+      style={{ width: '100%' }}
+    />
+  )
+}
+
+const PLATFORM_LABELS: Record<PlatformKey, string> = {
+  bilibili: '哔哩哔哩',
+  douyin: '抖音',
+  huya: '虎牙',
+  douyu: '斗鱼',
+  xhs: '小红书',
+  tiktok: 'TikTok',
+}
+
+interface CookieFieldProps {
+  ariaLabel: string
+  platformLabel: string
+  value: string
+  onChange: (value: string) => void
+  onScan: () => void
+}
+
+/** 平台登录 Cookie：手填或点「扫码登录」在内置登录窗口登录后自动回填 */
+function CookieField({ ariaLabel, platformLabel, value, onChange, onScan }: CookieFieldProps): JSX.Element {
+  return (
+    <div className="vm-rec-cookie-row">
+      <Input.Password
+        aria-label={ariaLabel}
+        autoComplete="off"
+        value={value}
+        placeholder="未配置；粘贴浏览器里的 Cookie，或点右侧扫码登录"
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <Button
+        icon={<QrcodeOutlined />}
+        aria-label={`${platformLabel} 扫码登录`}
+        title={`打开${platformLabel}登录页，用手机 App 扫码自动获取 Cookie`}
+        onClick={onScan}
+      >
+        扫码登录
+      </Button>
+    </div>
+  )
+}
+
 function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
   const [config, setConfig] = useState<RecordingConfig | null>(null)
   const [sessions, setSessions] = useState<RecordingHlsSession[]>([])
@@ -201,18 +276,31 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
   const [recorderLoading, setRecorderLoading] = useState(true)
   const [recorderError, setRecorderError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [cacheInfo, setCacheInfo] = useState<RecordingCacheInfo | null>(null)
+  const [cacheForm, setCacheForm] = useState<RecordingCacheInfo['settings'] | null>(null)
+  const [cacheBaseline, setCacheBaseline] = useState<RecordingCacheInfo['settings'] | null>(null)
+  const [savingCache, setSavingCache] = useState(false)
+  const [clearingScope, setClearingScope] = useState<string | null>(null)
+  const [loginTarget, setLoginTarget] = useState<PlatformKey | null>(null)
+  const [loginBusy, setLoginBusy] = useState(false)
 
   const load = useCallback(async (silent = false): Promise<void> => {
     if (!silent) setLoading(true)
     try {
-      const [cfg, hls, engine] = await Promise.all([
+      const [cfg, hls, engine, cache] = await Promise.all([
         recRequest<RecordingConfig>('/api/config'),
         recRequest<{ list: RecordingHlsSession[] }>('/api/hls').catch(() => ({ list: [] })),
         recRequest<{ metrics: RecordingEngineMetrics | null }>('/api/engine/metrics').catch(() => ({ metrics: null })),
+        recRequest<RecordingCacheInfo>('/api/cache').catch(() => null),
       ])
       setConfig(cfg)
       setSessions(hls.list || [])
       setMetrics(engine && engine.metrics ? engine.metrics : null)
+      if (cache && cache.usage && cache.settings) {
+        setCacheInfo(cache)
+        setCacheForm((prev) => prev ?? cache.settings)
+        setCacheBaseline((prev) => prev ?? cache.settings)
+      }
       setError('')
     } catch (e) {
       if (!silent) setError(formatApiError(e, '读取录播设置失败'))
@@ -278,6 +366,92 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
 
   const resetRecorderForm = (): void => {
     if (baseline) setForm(baseline)
+  }
+
+  const cacheDirty = !!cacheForm && !!cacheBaseline && JSON.stringify(cacheForm) !== JSON.stringify(cacheBaseline)
+
+  const updateCacheForm = (patch: Partial<RecordingCacheInfo['settings']>): void => {
+    setCacheForm((prev) => (prev ? { ...prev, ...patch } : prev))
+  }
+
+  const saveCacheSettings = async (): Promise<void> => {
+    if (!cacheForm || savingCache) return
+    setSavingCache(true)
+    try {
+      const res = await recRequest<{ ok: boolean; settings: RecordingCacheInfo['settings'] }>('/api/cache', {
+        method: 'PUT',
+        body: cacheForm,
+      })
+      setCacheForm(res.settings)
+      setCacheBaseline(res.settings)
+      void load(true)
+      message.success('回放与缓存设置已保存')
+    } catch (e) {
+      message.error(formatApiError(e, '保存回放设置失败'))
+    } finally {
+      setSavingCache(false)
+    }
+  }
+
+  const clearPreviewCache = async (scope: 'mp4' | 'thumbs' | 'hls' | 'all'): Promise<void> => {
+    if (clearingScope) return
+    setClearingScope(scope)
+    try {
+      const res = await recRequest<{ ok: boolean; removedCount: number; removedBytes: number }>('/api/cache/clear', {
+        method: 'POST',
+        body: { scope },
+      })
+      void load(true)
+      message.success(`已清理 ${res.removedCount} 个预览缓存文件（${formatBytes(res.removedBytes)}）`)
+    } catch (e) {
+      message.error(formatApiError(e, '清理预览缓存失败'))
+    } finally {
+      setClearingScope(null)
+    }
+  }
+
+  // 扫码登录：在独立登录窗口登录后，把该平台的 Cookie 回填到表单（保存设置后才写入配置）
+  const openScanLogin = async (key: PlatformKey): Promise<void> => {
+    if (!window.api?.startPlatformLogin) {
+      message.warning('当前版本不支持扫码登录')
+      return
+    }
+    try {
+      await window.api.startPlatformLogin(key)
+      setLoginTarget(key)
+    } catch (e) {
+      message.error(formatApiError(e, '打开登录窗口失败'))
+    }
+  }
+
+  const cancelScanLogin = (): void => {
+    const key = loginTarget
+    setLoginTarget(null)
+    if (key) void window.api?.cancelPlatformLogin?.(key).catch(() => undefined)
+  }
+
+  const collectScanCookie = async (): Promise<void> => {
+    const key = loginTarget
+    if (!key || loginBusy) return
+    setLoginBusy(true)
+    try {
+      const res = await window.api.finishPlatformLogin(key)
+      if (!res || res.ok === false || !res.cookie) {
+        message.warning(res?.message || '还没有读到登录 Cookie，请先在登录窗口完成扫码登录')
+        return
+      }
+      patchPlatform(key, { cookie: res.cookie })
+      setLoginTarget(null)
+      if (res.missing && res.missing.length > 0) {
+        message.warning('已获取 Cookie，但没检测到常见登录标记，请确认登录成功并保存后验证；无效可再扫一次')
+      } else {
+        message.success(`已获取${PLATFORM_LABELS[key]}登录 Cookie，点「保存设置」后生效`)
+      }
+    } catch (e) {
+      message.error(formatApiError(e, '获取登录 Cookie 失败'))
+    } finally {
+      setLoginBusy(false)
+    }
   }
 
   const chooseSaveFolder = async (): Promise<void> => {
@@ -386,74 +560,62 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
             <span className="vm-rec-settings-icon"><SafetyCertificateOutlined /></span>
             <div>
               <h3>录制参数与保护</h3>
-              <p>检查节奏、分段、并发与磁盘保护阈值；越界数值会在保存时自动钳制到安全范围</p>
+              <p>全部用下拉选项选择，不用记数字；保存后立即通知录制引擎热加载</p>
             </div>
           </div>
           <div className="vm-rec-set-grid">
-            <SetRow label="检查间隔（秒）" hint="多久检查一次开播状态">
-              <InputNumber
-                aria-label="检查间隔"
-                min={RECORDER_LIMITS.checkInterval.min}
-                max={RECORDER_LIMITS.checkInterval.max}
-                precision={0}
+            <SetRow label="检查间隔" hint="多久检查一次主播是否开播；越短发现开播越快，但请求次数越多">
+              <PresetSelect
+                label="检查间隔"
                 value={form.checkInterval}
-                onChange={(v) => patchForm({ checkInterval: toNum(v, RECORDER_DEFAULTS.checkInterval) })}
-                style={{ width: '100%' }}
+                options={CHECK_INTERVAL_OPTIONS}
+                onChange={(v) => patchForm({ checkInterval: Number(v) })}
+                describe={(v) => `${v} 秒`}
               />
             </SetRow>
-            <SetRow label="同时检查线程" hint="并发检查开播状态的线程数">
-              <InputNumber
-                aria-label="同时检查线程"
-                min={RECORDER_LIMITS.maxThreadCount.min}
-                max={RECORDER_LIMITS.maxThreadCount.max}
-                precision={0}
+            <SetRow label="同时检查线程" hint="同时检查多少个直播间的开播状态；直播间很多时可以选大一些">
+              <PresetSelect
+                label="同时检查线程"
                 value={form.maxThreadCount}
-                onChange={(v) => patchForm({ maxThreadCount: toNum(v, RECORDER_DEFAULTS.maxThreadCount) })}
-                style={{ width: '100%' }}
+                options={MAX_THREAD_OPTIONS}
+                onChange={(v) => patchForm({ maxThreadCount: Number(v) })}
+                describe={(v) => `${v} 个`}
               />
             </SetRow>
-            <SetRow label="分段时长（分钟）" hint="0=不分段">
-              <InputNumber
-                aria-label="分段时长"
-                min={RECORDER_LIMITS.segment.min}
-                max={RECORDER_LIMITS.segment.max}
-                precision={0}
+            <SetRow label="分段时长" hint="录多久切一个新文件；切得越短，录制中断时丢的内容越少">
+              <PresetSelect
+                label="分段时长"
                 value={form.segment}
-                onChange={(v) => patchForm({ segment: toNum(v, RECORDER_DEFAULTS.segment) })}
-                style={{ width: '100%' }}
+                options={SEGMENT_OPTIONS}
+                onChange={(v) => patchForm({ segment: Number(v) })}
+                describe={(v) => Number(v) === 0 ? '不分段' : `${v} 分钟`}
               />
             </SetRow>
-            <SetRow label="画质重试" hint="-1=始终严格画质">
-              <InputNumber
-                aria-label="画质重试"
-                min={RECORDER_LIMITS.qualityRetry.min}
-                max={RECORDER_LIMITS.qualityRetry.max}
-                precision={0}
+            <SetRow label="画质重试" hint="刚开播时平台可能只给低画质；重试若干次仍没有，就改录当前可用的画质">
+              <PresetSelect
+                label="画质重试"
                 value={form.qualityRetry}
-                onChange={(v) => patchForm({ qualityRetry: toNum(v, RECORDER_DEFAULTS.qualityRetry) })}
-                style={{ width: '100%' }}
+                options={QUALITY_RETRY_OPTIONS}
+                onChange={(v) => patchForm({ qualityRetry: Number(v) })}
+                describe={(v) => (Number(v) < 0 ? '一直重试' : `${v} 次`)}
               />
             </SetRow>
-            <SetRow label="最大同时录制数" hint="0=不限">
-              <InputNumber
-                aria-label="最大同时录制数"
-                min={RECORDER_LIMITS.maxConcurrentRecordings.min}
-                max={RECORDER_LIMITS.maxConcurrentRecordings.max}
-                precision={0}
+            <SetRow label="最大同时录制数" hint="同时最多录多少个直播间；0 表示不限制">
+              <PresetSelect
+                label="最大同时录制数"
                 value={form.maxConcurrentRecordings}
-                onChange={(v) => patchForm({ maxConcurrentRecordings: toNum(v, RECORDER_DEFAULTS.maxConcurrentRecordings) })}
-                style={{ width: '100%' }}
+                options={MAX_CONCURRENT_OPTIONS}
+                onChange={(v) => patchForm({ maxConcurrentRecordings: Number(v) })}
+                describe={(v) => (Number(v) === 0 ? '不限制' : `${v} 路`)}
               />
             </SetRow>
-            <SetRow label="最小磁盘余量（GB）" hint="低于阈值拒绝开录并自动停录；0=关闭">
-              <InputNumber
-                aria-label="最小磁盘余量"
-                min={RECORDER_LIMITS.minFreeDiskGb.min}
-                max={RECORDER_LIMITS.minFreeDiskGb.max}
-                precision={0}
+            <SetRow label="磁盘保护" hint="剩余磁盘空间低于所选值时不再开新录制，避免把磁盘写满">
+              <PresetSelect
+                label="磁盘保护"
                 value={form.minFreeDiskGb}
-                onChange={(v) => patchForm({ minFreeDiskGb: toNum(v, RECORDER_DEFAULTS.minFreeDiskGb) })}
-                style={{ width: '100%' }}
+                options={MIN_FREE_DISK_OPTIONS}
+                onChange={(v) => patchForm({ minFreeDiskGb: Number(v) })}
+                describe={(v) => (Number(v) === 0 ? '不保护' : `${v} GB`)}
               />
             </SetRow>
             <SetRow label="录制容器格式" hint="auto 会按平台自动挑选容器">
@@ -482,7 +644,7 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
             <span className="vm-rec-settings-icon"><GlobalOutlined /></span>
             <div>
               <h3>平台画质与登录</h3>
-              <p>按平台指定画质、格式、编码与登录 Cookie；不填则沿用平台默认策略</p>
+              <p>按平台选择画质、格式、编码与登录 Cookie；下拉里带「推荐（默认）」的直接用即可</p>
             </div>
           </div>
           <div className="vm-rec-set-platforms">
@@ -492,26 +654,25 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                 <span>画质 / 格式 / 编码 / 登录 Cookie</span>
               </div>
               <div className="vm-rec-set-platform-fields">
-                <SetField label="画质（quality）">
-                  <InputNumber
-                    aria-label="哔哩哔哩画质"
-                    min={0}
-                    max={100000}
-                    precision={0}
-                    value={toNum(form.bilibili.quality, 20000)}
-                    onChange={(v) => patchPlatform('bilibili', { quality: toNum(v, 20000) })}
-                    style={{ width: '100%' }}
+                <SetField label="画质">
+                  <PresetSelect
+                    label="哔哩哔哩画质"
+                    value={Number(form.bilibili.quality ?? 20000)}
+                    options={BILI_QUALITY_OPTIONS}
+                    onChange={(v) => patchPlatform('bilibili', { quality: Number(v) })}
+                    describe={(v) => `画质代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="格式（formatName）">
-                  <Input
-                    aria-label="哔哩哔哩格式"
-                    value={String(form.bilibili.formatName ?? '')}
-                    placeholder="auto / flv_only / hls / hls_only"
-                    onChange={(e) => patchPlatform('bilibili', { formatName: e.target.value })}
+                <SetField label="格式">
+                  <PresetSelect
+                    label="哔哩哔哩格式"
+                    value={String(form.bilibili.formatName || 'auto')}
+                    options={BILI_FORMAT_OPTIONS}
+                    onChange={(v) => patchPlatform('bilibili', { formatName: String(v) })}
+                    describe={(v) => `格式代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="编码（codecName）">
+                <SetField label="编码">
                   <Select
                     aria-label="哔哩哔哩编码"
                     value={form.bilibili.codecName || 'auto'}
@@ -521,12 +682,12 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                   />
                 </SetField>
                 <SetField label="登录 Cookie" wide>
-                  <Input.Password
-                    aria-label="哔哩哔哩 Cookie"
-                    autoComplete="off"
+                  <CookieField
+                    ariaLabel="哔哩哔哩 Cookie"
+                    platformLabel="哔哩哔哩"
                     value={String(form.bilibili.cookie ?? '')}
-                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
-                    onChange={(e) => patchPlatform('bilibili', { cookie: e.target.value })}
+                    onChange={(cookie) => patchPlatform('bilibili', { cookie })}
+                    onScan={() => { void openScanLogin('bilibili') }}
                   />
                 </SetField>
               </div>
@@ -535,26 +696,19 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
             <div className="vm-rec-set-platform">
               <div className="vm-rec-set-platform-head">
                 <strong>抖音</strong>
-                <span>画质 / 格式 / 双屏 / 登录 Cookie</span>
+                <span>画质 / 双屏 / 登录 Cookie</span>
               </div>
               <div className="vm-rec-set-platform-fields">
-                <SetField label="画质（quality）">
-                  <Input
-                    aria-label="抖音画质"
-                    value={String(form.douyin.quality ?? '')}
-                    placeholder="origin"
-                    onChange={(e) => patchPlatform('douyin', { quality: e.target.value })}
+                <SetField label="画质">
+                  <PresetSelect
+                    label="抖音画质"
+                    value={String(form.douyin.quality ?? 'origin')}
+                    options={DOUYIN_QUALITY_OPTIONS}
+                    onChange={(v) => patchPlatform('douyin', { quality: String(v) })}
+                    describe={(v) => `画质代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="格式（formatName）">
-                  <Input
-                    aria-label="抖音格式"
-                    value={String(form.douyin.formatName ?? '')}
-                    placeholder="auto"
-                    onChange={(e) => patchPlatform('douyin', { formatName: e.target.value })}
-                  />
-                </SetField>
-                <SetField label="双屏（doubleScreen）">
+                <SetField label="双屏">
                   <div className="vm-rec-set-switch-line">
                     <Switch
                       aria-label="抖音双屏"
@@ -565,12 +719,12 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                   </div>
                 </SetField>
                 <SetField label="登录 Cookie" wide>
-                  <Input.Password
-                    aria-label="抖音 Cookie"
-                    autoComplete="off"
+                  <CookieField
+                    ariaLabel="抖音 Cookie"
+                    platformLabel="抖音"
                     value={String(form.douyin.cookie ?? '')}
-                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
-                    onChange={(e) => patchPlatform('douyin', { cookie: e.target.value })}
+                    onChange={(cookie) => patchPlatform('douyin', { cookie })}
+                    onScan={() => { void openScanLogin('douyin') }}
                   />
                 </SetField>
               </div>
@@ -579,34 +733,25 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
             <div className="vm-rec-set-platform">
               <div className="vm-rec-set-platform-head">
                 <strong>虎牙</strong>
-                <span>画质 / 格式 / 线路</span>
+                <span>画质 / 格式</span>
               </div>
               <div className="vm-rec-set-platform-fields">
-                <SetField label="画质（quality）">
-                  <InputNumber
-                    aria-label="虎牙画质"
-                    min={0}
-                    max={100000}
-                    precision={0}
-                    value={toNum(form.huya.quality, 0)}
-                    onChange={(v) => patchPlatform('huya', { quality: toNum(v, 0) })}
-                    style={{ width: '100%' }}
+                <SetField label="画质">
+                  <PresetSelect
+                    label="虎牙画质"
+                    value={Number(form.huya.quality ?? 0)}
+                    options={HUYA_QUALITY_OPTIONS}
+                    onChange={(v) => patchPlatform('huya', { quality: Number(v) })}
+                    describe={(v) => `画质代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="格式（formatName）">
-                  <Input
-                    aria-label="虎牙格式"
-                    value={String(form.huya.formatName ?? '')}
-                    placeholder="auto"
-                    onChange={(e) => patchPlatform('huya', { formatName: e.target.value })}
-                  />
-                </SetField>
-                <SetField label="线路（source）">
-                  <Input
-                    aria-label="虎牙线路"
-                    value={String(form.huya.source ?? '')}
-                    placeholder="auto"
-                    onChange={(e) => patchPlatform('huya', { source: e.target.value })}
+                <SetField label="格式">
+                  <PresetSelect
+                    label="虎牙格式"
+                    value={String(form.huya.formatName || 'auto')}
+                    options={HUYA_FORMAT_OPTIONS}
+                    onChange={(v) => patchPlatform('huya', { formatName: String(v) })}
+                    describe={(v) => `格式代码 ${v}`}
                   />
                 </SetField>
               </div>
@@ -618,18 +763,16 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                 <span>画质 / 编码 / 登录 Cookie</span>
               </div>
               <div className="vm-rec-set-platform-fields">
-                <SetField label="画质（quality）">
-                  <InputNumber
-                    aria-label="斗鱼画质"
-                    min={0}
-                    max={100000}
-                    precision={0}
-                    value={toNum(form.douyu.quality, 0)}
-                    onChange={(v) => patchPlatform('douyu', { quality: toNum(v, 0) })}
-                    style={{ width: '100%' }}
+                <SetField label="画质">
+                  <PresetSelect
+                    label="斗鱼画质"
+                    value={Number(form.douyu.quality ?? 0)}
+                    options={DOUYU_QUALITY_OPTIONS}
+                    onChange={(v) => patchPlatform('douyu', { quality: Number(v) })}
+                    describe={(v) => `画质代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="编码（codecName）">
+                <SetField label="编码">
                   <Select
                     aria-label="斗鱼编码"
                     value={form.douyu.codecName || 'auto'}
@@ -639,12 +782,12 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                   />
                 </SetField>
                 <SetField label="登录 Cookie" wide>
-                  <Input.Password
-                    aria-label="斗鱼 Cookie"
-                    autoComplete="off"
+                  <CookieField
+                    ariaLabel="斗鱼 Cookie"
+                    platformLabel="斗鱼"
                     value={String(form.douyu.cookie ?? '')}
-                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
-                    onChange={(e) => patchPlatform('douyu', { cookie: e.target.value })}
+                    onChange={(cookie) => patchPlatform('douyu', { cookie })}
+                    onScan={() => { void openScanLogin('douyu') }}
                   />
                 </SetField>
               </div>
@@ -657,12 +800,12 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
               </div>
               <div className="vm-rec-set-platform-fields">
                 <SetField label="登录 Cookie" wide>
-                  <Input.Password
-                    aria-label="小红书 Cookie"
-                    autoComplete="off"
+                  <CookieField
+                    ariaLabel="小红书 Cookie"
+                    platformLabel="小红书"
                     value={String(form.xhs.cookie ?? '')}
-                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
-                    onChange={(e) => patchPlatform('xhs', { cookie: e.target.value })}
+                    onChange={(cookie) => patchPlatform('xhs', { cookie })}
+                    onScan={() => { void openScanLogin('xhs') }}
                   />
                 </SetField>
               </div>
@@ -674,15 +817,16 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                 <span>画质 / 编码 / 代理 / 登录 Cookie</span>
               </div>
               <div className="vm-rec-set-platform-fields">
-                <SetField label="画质（quality）">
-                  <Input
-                    aria-label="TikTok 画质"
-                    value={String(form.tiktok.quality ?? '')}
-                    placeholder="origin"
-                    onChange={(e) => patchPlatform('tiktok', { quality: e.target.value })}
+                <SetField label="画质">
+                  <PresetSelect
+                    label="TikTok 画质"
+                    value={String(form.tiktok.quality ?? 'origin')}
+                    options={TIKTOK_QUALITY_OPTIONS}
+                    onChange={(v) => patchPlatform('tiktok', { quality: String(v) })}
+                    describe={(v) => `画质代码 ${v}`}
                   />
                 </SetField>
-                <SetField label="编码（codecName）">
+                <SetField label="编码">
                   <Select
                     aria-label="TikTok 编码"
                     value={form.tiktok.codecName || 'auto'}
@@ -691,7 +835,7 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                     style={{ width: '100%' }}
                   />
                 </SetField>
-                <SetField label="代理（proxy，可选）">
+                <SetField label="代理（可选）">
                   <Input
                     aria-label="TikTok 代理"
                     value={String(form.tiktok.proxy ?? '')}
@@ -700,12 +844,12 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
                   />
                 </SetField>
                 <SetField label="登录 Cookie" wide>
-                  <Input.Password
-                    aria-label="TikTok Cookie"
-                    autoComplete="off"
+                  <CookieField
+                    ariaLabel="TikTok Cookie"
+                    platformLabel="TikTok"
                     value={String(form.tiktok.cookie ?? '')}
-                    placeholder="未配置；粘贴浏览器里的 Cookie 后保存"
-                    onChange={(e) => patchPlatform('tiktok', { cookie: e.target.value })}
+                    onChange={(cookie) => patchPlatform('tiktok', { cookie })}
+                    onScan={() => { void openScanLogin('tiktok') }}
                   />
                 </SetField>
               </div>
@@ -733,6 +877,93 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
               保存设置
             </Button>
           </div>
+        </section>
+
+        <section className="vm-rec-settings-card">
+          <div className="vm-rec-settings-head">
+            <span className="vm-rec-settings-icon"><DashboardOutlined /></span>
+            <div>
+              <h3>回放与缓存</h3>
+              <p>预览走分段秒开；转封装成品按容量 LRU 回收，清理只删缓存不动录制原片</p>
+            </div>
+            {cacheInfo && (
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => { void load() }}>刷新</Button>
+            )}
+          </div>
+          {cacheInfo ? (
+            <>
+              <div className="vm-rec-kv-list">
+                <div><span>预览缓存占用</span><code>{formatBytes(cacheInfo.usage.totalBytes)}（MP4 {formatBytes(cacheInfo.usage.mp4.bytes)} / 封面 {formatBytes(cacheInfo.usage.thumbs.bytes)} / 临时流 {formatBytes(cacheInfo.usage.hls.bytes)}）</code></div>
+                <div><span>缓存位置</span><code title={cacheInfo.cacheDir}>{cacheInfo.cacheDir}</code></div>
+              </div>
+              {cacheForm && (
+                <div className="vm-rec-set-platform-fields" style={{ marginTop: 12 }}>
+                  <SetField label="MP4 缓存上限">
+                    <PresetSelect
+                      label="MP4 缓存上限"
+                      value={cacheForm.mp4MaxBytes}
+                      options={[
+                        { value: 0, label: '不限制' },
+                        { value: 5 * 1024 ** 3, label: '5 GB' },
+                        { value: 10 * 1024 ** 3, label: '10 GB' },
+                        { value: 20 * 1024 ** 3, label: '20 GB（默认）' },
+                        { value: 50 * 1024 ** 3, label: '50 GB' },
+                        { value: 100 * 1024 ** 3, label: '100 GB' },
+                      ]}
+                      onChange={(v) => updateCacheForm({ mp4MaxBytes: Number(v) })}
+                      describe={(v) => formatBytes(Number(v))}
+                    />
+                  </SetField>
+                  <SetField label="转封装并发">
+                    <PresetSelect
+                      label="转封装并发"
+                      value={cacheForm.remuxConcurrency}
+                      options={[1, 2, 3, 4].map((n) => ({ value: n, label: `${n} 路${n === 2 ? '（默认）' : ''}` }))}
+                      onChange={(v) => updateCacheForm({ remuxConcurrency: Number(v) })}
+                    />
+                  </SetField>
+                  <SetField label="并行推流上限">
+                    <PresetSelect
+                      label="并行推流上限"
+                      value={cacheForm.hlsMaxSessions}
+                      options={[4, 8, 12, 16, 24].map((n) => ({ value: n, label: `${n} 路${n === 12 ? '（默认）' : ''}` }))}
+                      onChange={(v) => updateCacheForm({ hlsMaxSessions: Number(v) })}
+                    />
+                  </SetField>
+                </div>
+              )}
+              <div className="vm-rec-set-actions-btns" style={{ marginTop: 12 }}>
+                <Button
+                  type="primary"
+                  icon={<SaveOutlined />}
+                  disabled={!cacheDirty || savingCache}
+                  loading={savingCache}
+                  onClick={() => { void saveCacheSettings() }}
+                >
+                  保存回放设置
+                </Button>
+                <Button
+                  danger
+                  icon={<UndoOutlined />}
+                  loading={clearingScope === 'all'}
+                  disabled={!!clearingScope || cacheInfo.usage.totalBytes === 0}
+                  onClick={() => { void clearPreviewCache('all') }}
+                >
+                  一键清理预览缓存
+                </Button>
+                <Button
+                  size="small"
+                  loading={clearingScope === 'mp4'}
+                  disabled={!!clearingScope || cacheInfo.usage.mp4.count === 0}
+                  onClick={() => { void clearPreviewCache('mp4') }}
+                >
+                  仅清 MP4 成品
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="vm-rec-settings-empty">暂未读取到回放缓存信息</div>
+          )}
         </section>
 
         <section className="vm-rec-settings-card">
@@ -862,6 +1093,33 @@ function SettingsPanel({ baseUrl, port }: SettingsPanelProps): JSX.Element {
           )}
         </section>
       </div>
+
+      <Modal
+        open={!!loginTarget}
+        title={loginTarget ? `${PLATFORM_LABELS[loginTarget]} 扫码登录` : ''}
+        onCancel={cancelScanLogin}
+        width={440}
+        footer={[
+          <Button key="cancel" onClick={cancelScanLogin}>取消</Button>,
+          <Button
+            key="ok"
+            type="primary"
+            loading={loginBusy}
+            onClick={() => { void collectScanCookie() }}
+          >
+            我已登录，获取 Cookie
+          </Button>,
+        ]}
+      >
+        <div className="vm-rec-login-modal">
+          <p>
+            已打开 <strong>{loginTarget ? PLATFORM_LABELS[loginTarget] : ''}</strong> 的登录窗口。请在窗口中用手机 App 扫码并确认登录，完成后点下方「我已登录，获取 Cookie」。
+          </p>
+          <p className="vm-rec-login-modal-tip">
+            Cookie 只保存在本机录制配置里，获取后记得点「保存设置」才会生效；登录窗口使用独立会话，不会影响你平时浏览器的登录状态。
+          </p>
+        </div>
+      </Modal>
     </div>
   )
 }

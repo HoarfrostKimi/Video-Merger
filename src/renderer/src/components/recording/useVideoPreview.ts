@@ -8,6 +8,7 @@ import {
   resolveMediaUrl,
   type RecordingPlayResult,
   type RecordingRoom,
+  type RecordingSegmentPlaylist,
   type RecordingVideo,
 } from './recordingApi'
 import { requestRoomLiveSource } from './liveStream'
@@ -22,6 +23,10 @@ export interface VideoPreviewState {
   isHls: boolean
   /** 直播模式：true 表示 FLV 原始直播流（mpegts.js 直连播放） */
   isFlv?: boolean
+  /** 分段秒开清单：存在时播放器走逐段直读，不等待整场转封装 */
+  playlist?: RecordingSegmentPlaylist | null
+  /** 整场 MP4 下载地址（仅转封装就绪后可用） */
+  downloadUrl?: string | null
   loading: boolean
   loadingText: string
   error: string
@@ -97,6 +102,8 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
       url: null,
       isHls: false,
       isFlv: false,
+      playlist: null,
+      downloadUrl: null,
       loading: true,
       loadingText: '正在准备视频…',
       error: '',
@@ -105,6 +112,28 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
       stopKey: null,
       remuxFailed: false,
     } : prev)
+    // 优先走分段秒开：逐段 Range 直读，不等整场转封装、不额外占 GB 级缓存。
+    try {
+      const segRes = await recRequest<RecordingSegmentPlaylist>(`/api/videos/${encodeURIComponent(video.id)}/segments`)
+      if (seq !== seqRef.current) return
+      if (segRes && Array.isArray(segRes.segments) && segRes.segments.length > 0) {
+        setPreview((prev) => prev ? {
+          ...prev,
+          mediaKey: `segments-${video.id}-${segRes.segments.length}`,
+          url: null,
+          isHls: false,
+          isFlv: false,
+          playlist: segRes,
+          downloadUrl: null,
+          loading: false,
+          loadingText: '',
+          error: '',
+        } : prev)
+        return
+      }
+    } catch {
+      // 旧后端或分段接口不可用时回退整场转封装
+    }
     const started = Date.now()
     for (;;) {
       if (seq !== seqRef.current) return
@@ -118,6 +147,8 @@ export function useVideoPreview({ baseUrl, rooms }: UseVideoPreviewOptions): Vid
             url: resolveMediaUrl(baseUrl, r.url),
             isHls: false,
             isFlv: false,
+            playlist: null,
+            downloadUrl: resolveMediaUrl(baseUrl, r.url),
             loading: false,
             loadingText: '',
             error: '',

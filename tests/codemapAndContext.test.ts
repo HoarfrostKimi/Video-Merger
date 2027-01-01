@@ -23,7 +23,7 @@ describe('自动代码地图 CODEMAP', () => {
     expect(a).toBe(b)
     expect(a).toContain('`src/main/biliUploader/uploader.ts`')
     expect(a).toContain('`parseTitle`')
-    expect(a).toContain('bilibili-extension/src/content/flow.js')
+    expect(a).toContain('`src/main/biliUploader/config.ts`')
     // 与磁盘上的 CODEMAP.md 一致（check:docs 一致性已在此单测锁定）
     expect(readFileSync(resolve(root, 'CODEMAP.md'), 'utf-8').replace(/\r\n/g, '\n')).toBe(a.replace(/\r\n/g, '\n'))
   })
@@ -32,10 +32,10 @@ describe('自动代码地图 CODEMAP', () => {
 describe('ai-context 白名单防泄密与打包', () => {
   it('isAllowedExtraPath 只允许源码与根目录白名单文件，拒绝密钥/.env/本地配置/仓库外路径', () => {
     expect(isAllowedExtraPath(root, 'src/shared/naming.ts')).toBe(true)
-    expect(isAllowedExtraPath(root, 'bilibili-extension/src/content/flow.js')).toBe(true)
+    expect(isAllowedExtraPath(root, 'src/main/biliUploader/config.ts')).toBe(true)
     expect(isAllowedExtraPath(root, 'package.json')).toBe(true)
 
-    for (const bad of ['.env', '.env.local', 'bilibili-extension.pem', 'bilibili-extension.crx', 'user-data/config.json', '../outside.ts', 'node_modules/ws/index.js', 'config.json']) {
+    for (const bad of ['.env', '.env.local', 'video-merger.pem', 'video-merger.crx', 'user-data/config.json', '../outside.ts', 'node_modules/ws/index.js', 'config.json']) {
       expect(isAllowedExtraPath(root, bad), `不应放行: ${bad}`).toBe(false)
     }
   })

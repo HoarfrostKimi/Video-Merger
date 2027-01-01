@@ -83,6 +83,18 @@ test('P0-2 CORS 通配已移除（旧：*）', async () => {
   assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
 });
 
+test('P0-2 媒体流只对本地来源回显 CORS（dev server / 打包 file://），外部 Origin 不回显', async () => {
+  const host = `127.0.0.1:${dashOpen.port}`;
+  const dev = await h.req(dashOpen.port, '/media/raw/not-exist', { host, headers: { Origin: 'http://localhost:5173' } });
+  assert.strictEqual(dev.headers['access-control-allow-origin'], 'http://localhost:5173');
+  const fileOrigin = await h.req(dashOpen.port, '/media/raw/not-exist', { host, headers: { Origin: 'null' } });
+  assert.strictEqual(fileOrigin.headers['access-control-allow-origin'], 'null');
+  const evil = await h.req(dashOpen.port, '/media/raw/not-exist', { host, headers: { Origin: 'http://evil.example' } });
+  assert.strictEqual(evil.headers['access-control-allow-origin'], undefined);
+  const api = await h.req(dashOpen.port, '/api/health', { host, headers: { Origin: 'http://localhost:5173' } });
+  assert.strictEqual(api.headers['access-control-allow-origin'], undefined, '/api 不应放开跨域');
+});
+
 test('P0-1 合并面板反代已移除：配置里开启 mergerProxy 也不监听反代端口', async () => {
   await assert.rejects(
     h.req(dash.proxyPort, '/'),

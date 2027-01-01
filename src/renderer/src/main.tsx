@@ -2,10 +2,12 @@ import React, { Component, ErrorInfo, ReactNode } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import MonitorWallWindow from './components/MonitorWallWindow'
+import RecordingPlayerWindow from './components/recording/RecordingPlayerWindow'
 import './assets/styles/global.css'
 
-// 监控室独立窗口：URL hash 命中 #monitor-wall 时只渲染监播墙，不挂载主应用壳
+// 独立窗口：URL hash 命中 #monitor-wall / #recording-player 时只渲染对应窗口，不挂载主应用壳
 const isMonitorWallWindow = window.location.hash === '#monitor-wall'
+const isRecordingPlayerWindow = window.location.hash === '#recording-player'
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null }
@@ -34,7 +36,9 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      {isMonitorWallWindow ? <MonitorWallWindow /> : <App />}
+      {isRecordingPlayerWindow
+        ? <RecordingPlayerWindow />
+        : isMonitorWallWindow ? <MonitorWallWindow /> : <App />}
     </ErrorBoundary>
   </React.StrictMode>
 )

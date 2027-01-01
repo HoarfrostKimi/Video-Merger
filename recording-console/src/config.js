@@ -113,6 +113,40 @@ function reload() {
   return get();
 }
 
+// 回放/缓存设置白名单与范围钳制：只开放这几个可调参数，杜绝借配置接口改端口、目录或可执行路径。
+const clampNumber = (v, min, max, fallback) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+};
+
+function sanitizePlaybackSettings(input) {
+  const cur = get();
+  const src = input && typeof input === 'object' ? input : {};
+  const cache = src.cache && typeof src.cache === 'object' ? src.cache : {};
+  const hls = src.hls && typeof src.hls === 'object' ? src.hls : {};
+  return {
+    // 0 表示不限制（由 LRU 关闭）；单位字节，UI 以 GB 呈现
+    cache: {
+      mp4MaxBytes: cache.mp4MaxBytes === 0 ? 0 : clampNumber(cache.mp4MaxBytes, 1024 * 1024 * 1024, 200 * 1024 * 1024 * 1024, (cur.cache && cur.cache.mp4MaxBytes) || DEFAULTS.cache.mp4MaxBytes),
+    },
+    remuxConcurrency: clampNumber(src.remuxConcurrency, 1, 6, cur.remuxConcurrency || DEFAULTS.remuxConcurrency),
+    hls: {
+      maxSessions: clampNumber(hls.maxSessions, 2, 32, (cur.hls && cur.hls.maxSessions) || DEFAULTS.hls.maxSessions),
+      segmentSeconds: clampNumber(hls.segmentSeconds, 1, 10, (cur.hls && cur.hls.segmentSeconds) || DEFAULTS.hls.segmentSeconds),
+      listSize: clampNumber(hls.listSize, 6, 30, (cur.hls && cur.hls.listSize) || DEFAULTS.hls.listSize),
+    },
+  };
+}
+
+function updatePlaybackSettings(input) {
+  const patch = sanitizePlaybackSettings(input);
+  const next = mergeDeep(get(), patch);
+  writeJson(CONFIG_PATH, next);
+  cfg = next;
+  return patch;
+}
+
 // 内置录制引擎的访问 token 由主进程写在运行时配置 engine.token 里
 function passKey() {
   const rt = get();
@@ -157,4 +191,4 @@ function mergerConfig(force = false) {
   return data;
 }
 
-module.exports = { get, reload, ROOT, CONFIG_PATH, passKey, ffmpegPath, ffprobePath, mergerConfig };
+module.exports = { get, reload, ROOT, CONFIG_PATH, passKey, ffmpegPath, ffprobePath, mergerConfig, updateSettings: updatePlaybackSettings, sanitizePlaybackSettings };

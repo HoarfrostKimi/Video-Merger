@@ -69,10 +69,10 @@ describe('check:all 错误摘要与 JSON 模式', () => {
     expect(badR.summary).toContain('FAIL  A')
   })
 
-  it('buildCheckSteps 默认 10 步；--pack 增加裸打包与 verify 两步，且裸打包直调 build-dist.mjs（禁止回环 dist/pack）', () => {
-    expect(buildCheckSteps().length).toBe(10)
+  it('buildCheckSteps 默认 9 步；--pack 增加裸打包与 verify 两步，且裸打包直调 build-dist.mjs（禁止回环 dist/pack）', () => {
+    expect(buildCheckSteps().length).toBe(9)
     const packed = buildCheckSteps({ pack: true })
-    expect(packed.length).toBe(12)
+    expect(packed.length).toBe(11)
     const packStep = packed.find((s) => s.name.includes('安装包'))
     expect(packStep?.command).toBe(process.execPath)
     expect(packStep?.args).toContain('scripts/build-dist.mjs')
@@ -86,7 +86,7 @@ describe('check:all 错误摘要与 JSON 模式', () => {
     const r = spawnSync(process.execPath, ['scripts/check-all.mjs', '--json', '--list'], { cwd: root, encoding: 'utf-8' })
     expect(r.status).toBe(0)
     const data = JSON.parse(r.stdout)
-    expect(data.steps.length).toBe(10)
+    expect(data.steps.length).toBe(9)
     expect(data.steps.join(',')).toContain('strict 类型检查')
   })
 })

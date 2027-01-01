@@ -54,8 +54,7 @@ export function useMergeController({
   genMergeFileName, loadMergedFiles, runCdpTracked, folderOpenedRef, websiteOpenedRef,
 }: MergeControllerDeps) {
   const {
-    outputFolder, concurrency, uploadEngine, autoOpenFolder, autoOpenWebsite,
-    pluginLinkage, autoCloseBrowser, autoCloseApp,
+    outputFolder, concurrency, autoOpenFolder, autoOpenWebsite, autoCloseApp,
   } = config
 
   const [processing, setProcessing] = useState(false)
@@ -66,18 +65,16 @@ export function useMergeController({
   const [lastMergeSummary, setLastMergeSummary] = useState<MergeSummary | null>(loadCachedSummary)
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const pluginPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const isMergingRef = useRef(false)
 
   const clearMergeTimer = useCallback(() => {
     if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null }
   }, [])
 
-  // 卸载时清理定时器（不能在 handleMerge 结束时清插件完成轮询）
+  // 卸载时清理定时器
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current)
-      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
     }
   }, [])
 
@@ -166,12 +163,9 @@ export function useMergeController({
         try {
           const plan = computePostMergePlan({
             context: 'manual',
-            uploadEngine,
             autoOpenFolder,
             outputFolder,
             autoOpenWebsite,
-            pluginLinkage,
-            autoCloseBrowser,
             autoCloseApp,
             successCount,
           })
@@ -179,74 +173,25 @@ export function useMergeController({
             await window.api.openDirectory(outputFolder)
             folderOpenedRef.current = true
           }
-          if (plan.mode !== 'none' && !websiteOpenedRef.current) {
+          if (plan.mode === 'cdpUpload' && !websiteOpenedRef.current) {
             const successTasks = tasks.filter((t) => successKeys.includes(t.taskId))
-            if (plan.mode === 'cdpUpload') {
-              const paths = successTasks.map((t) => t.outputPath)
-              // 立即结束“合并中”展示，切换为独立 CDP 投稿状态条
-              clearMergeTimer()
-              setProcessing(false)
-              setStatusText('')
-              message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
-              const cdpRes = await runCdpTracked(paths)
-              if (cdpRes.ok) {
-                websiteOpenedRef.current = true
-                message.success(`CDP 投稿完成（${paths.length} 个文件已提交）`)
-                if (plan.closeAppOnDone) await window.api.forceQuit()
-              } else {
-                message.error(`CDP 投稿失败：${cdpRes.error || '未知错误'}（不会自动关闭 App）`)
-              }
-            } else if (plan.openWebsite) {
-              let fileUrls: string[] = []
-              if (plan.passFilesToExtension) {
-                fileUrls = await window.api.registerFilesForServe(successTasks.map((t) => t.outputPath))
-              }
-              const linked = plan.passFilesToExtension && fileUrls.length > 0
-              let bilibiliUrl = 'https://member.bilibili.com/platform/upload/video/frame'
-              if (fileUrls.length > 0) {
-                bilibiliUrl += '?autoFiles=' + fileUrls.map((u) => encodeURIComponent(u)).join(',')
-              }
-
-              let prevHwnd = 0
-              if (linked && plan.minimizeBrowser) {
-                prevHwnd = await window.api.getForegroundWindow()
-              }
-
-              await window.api.openExternal(bilibiliUrl)
+            const paths = successTasks.map((t) => t.outputPath)
+            // 立即结束“合并中”展示，切换为独立 CDP 投稿状态条
+            clearMergeTimer()
+            setProcessing(false)
+            setStatusText('')
+            message.info(`开始 CDP 投稿（${paths.length} 个视频），可最小化窗口或黑屏`)
+            const cdpRes = await runCdpTracked(paths)
+            if (cdpRes.ok) {
               websiteOpenedRef.current = true
-              if (linked && plan.minimizeBrowser) {
-                window.api.minimizeBrowser(prevHwnd)
-              }
-
-              if (linked && plan.pollPluginDone) {
-                let pollCount = 0
-                const maxPoll = 600 // 10 分钟（与 fileServer 10 分钟超时对齐）
-                if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-                pluginPollTimerRef.current = setInterval(async () => {
-                  pollCount++
-                  try {
-                    const done = await window.api!.checkUploadDone()
-                    if (done) {
-                      if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-                      pluginPollTimerRef.current = null
-                      if (plan.closeAppOnDone) {
-                        await window.api!.forceQuit()
-                      }
-                    }
-                  } catch {
-                    /* ignore */
-                  }
-                  if (pollCount >= maxPoll) {
-                    if (pluginPollTimerRef.current) clearInterval(pluginPollTimerRef.current)
-                    pluginPollTimerRef.current = null
-                    message.info('等待插件完成信号超时（10 分钟），已停止自动关闭检测，请手动确认投稿状态')
-                  }
-                }, 1000)
-              }
+              message.success(`CDP 投稿完成（${paths.length} 个文件已提交）`)
+              if (plan.closeAppOnDone) await window.api.forceQuit()
+            } else {
+              message.error(`CDP 投稿失败：${cdpRes.error || '未知错误'}（不会自动关闭 App）`)
             }
           }
         } catch (err) {
-          message.error(`自动打开投稿/上传失败：${getErrorMessage(err, '未知错误')}`)
+          message.error(`自动投稿失败：${getErrorMessage(err, '未知错误')}`)
         }
       }
 
@@ -262,7 +207,7 @@ export function useMergeController({
     }
   }, [
     selectedRowKeys, folders, outputFolder, genMergeFileName, concurrency, loadMergedFiles,
-    uploadEngine, autoCloseApp, autoOpenWebsite, autoOpenFolder, pluginLinkage, autoCloseBrowser,
+    autoCloseApp, autoOpenWebsite, autoOpenFolder,
     clearMergeTimer, runCdpTracked, setFolders, setSelectedRowKeys, folderOpenedRef, websiteOpenedRef,
   ])
 

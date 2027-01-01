@@ -30,8 +30,6 @@ const baseConfig: any = {
   concurrency: 3,
   autoOpenFolder: true,
   autoOpenWebsite: true,
-  pluginLinkage: true,
-  autoCloseBrowser: true,
   autoCloseApp: false,
   runInBackground: false,
   controlEnabled: true,
@@ -43,7 +41,6 @@ const baseConfig: any = {
   autoMergeEnabled: false,
   autoMergeTime: '03:00',
   autoMergeUpload: false,
-  uploadEngine: 'extension',
   uploadVisibility: '仅自己可见',
 }
 
@@ -55,19 +52,15 @@ beforeEach(() => {
 })
 
 describe('SettingsDrawer 真实交互（jsdom 挂载）', () => {
-  it('CDP 引擎下「插件联动」与「自动关闭浏览器」开关禁用，扩展引擎下可用', () => {
-    const { unmount } = render(
-      <SettingsDrawer visible={true} onClose={() => {}} config={{ ...baseConfig, uploadEngine: 'cdp' }} onSave={() => {}} darkMode={false} />
-    )
-    const switches = Array.from(document.querySelectorAll('button[role="switch"]')) as HTMLButtonElement[]
-    // 初始设置行：按 switch 的 aria-checked/disabled 检查至少存在禁用态的开关（插件联动与自动关闭浏览器共 2 个因 CDP 禁用）
-    const disabledSwitches = switches.filter((s) => s.disabled || s.classList.contains('ant-switch-disabled'))
-    expect(disabledSwitches.length).toBeGreaterThanOrEqual(2)
-    expect(document.body.textContent).toContain('当前为 CDP 引擎')
-    unmount()
-
+  it('不再展示浏览器扩展投稿旧开关，投稿可见范围与自动投稿开关始终可用', () => {
     render(<SettingsDrawer visible={true} onClose={() => {}} config={baseConfig} onSave={() => {}} darkMode={false} />)
-    expect(document.body.textContent).not.toContain('当前为 CDP 引擎，由主进程直接投稿，此项仅扩展引擎生效')
+    const text = document.body.textContent || ''
+    expect(text).not.toContain('B站插件联动')
+    expect(text).not.toContain('投稿引擎')
+    expect(text).not.toContain('打开B站后最小化浏览器')
+    expect(text).toContain('合并后自动投稿')
+    expect(text).toContain('投稿可见范围')
+    expect(text).toContain('仅自己可见')
   })
 
   it('无修改点取消直接关闭；修改开关后点取消弹出「放弃未保存的修改？」确认框，确认后才 onClose', async () => {

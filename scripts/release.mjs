@@ -56,20 +56,13 @@ function main() {
   // 2. 更新版本号（package.json + package-lock.json）
   runCommand('npm', ['version', plan.nextVersion, '--no-git-tag-version'], { cwd: ROOT })
 
-  // 3. 同步扩展 manifest.json 版本并校验 dist 与源码一致
-  const manifestPath = join(ROOT, 'bilibili-extension', 'manifest.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
-  manifest.version = plan.nextVersion
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8')
-  runCommand('node', ['scripts/check-extension-dist.mjs'], { cwd: ROOT })
-
-  // 4. 落盘归档后的 CHANGELOG 并只提交版本相关文件（保留默认 git 钩子）
+  // 3. 落盘归档后的 CHANGELOG 并只提交版本相关文件（保留默认 git 钩子）
   writeFileSync(changelogPath, nextChangelog, 'utf-8')
-  runCommand('git', ['add', 'package.json', 'package-lock.json', 'bilibili-extension/manifest.json', 'CHANGELOG.md'], { cwd: ROOT })
+  runCommand('git', ['add', 'package.json', 'package-lock.json', 'CHANGELOG.md'], { cwd: ROOT })
   runCommand('git', ['commit', '-m', `chore(release): ${plan.tag}`], { cwd: ROOT })
   runCommand('git', ['tag', '-a', plan.tag, '-m', `Release ${plan.tag}`], { cwd: ROOT })
 
-  // 5. 推送（默认完全不上传，只有显式 --push 才执行）
+  // 4. 推送（默认完全不上传，只有显式 --push 才执行）
   if (doPush) {
     runCommand('git', ['push', 'origin', 'master'], { cwd: ROOT })
     runCommand('git', ['push', 'origin', plan.tag], { cwd: ROOT })

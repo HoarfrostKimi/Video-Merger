@@ -1,6 +1,6 @@
 // configUtils.ts - 配置写入校验：键白名单 + 类型校验 + 数值钳制
 // IPC config:save 与手机端 POST /api/config 共用。
-// HTTP 模式采用严格正向白名单：只放行移动端设置页实际使用的 7 个键，其余一律丢弃。
+// HTTP 模式采用严格正向白名单：只放行移动端设置页实际使用的 6 个键，其余一律丢弃。
 
 import { PASSWORD_MASK } from './authUtils'
 import { CONFIG_LIMITS } from '../shared/configRules'
@@ -12,8 +12,8 @@ export interface SanitizeOptions {
 }
 
 const BOOL_KEYS = new Set([
-  'darkMode', 'autoOpenWebsite', 'autoOpenFolder', 'autoCloseBrowser', 'autoCloseApp',
-  'runInBackground', 'controlEnabled', 'pluginLinkage',
+  'darkMode', 'autoOpenWebsite', 'autoOpenFolder', 'autoCloseApp',
+  'runInBackground', 'controlEnabled',
   'autoCleanEnabled', 'autoMergeEnabled', 'autoMergeUpload', 'autoMergeAfterRecord'
 ])
 
@@ -31,9 +31,9 @@ const NUMBER_RULES: Record<string, [number, number, boolean]> = {
   biliDebugPort: [CONFIG_LIMITS.biliDebugPort.min, CONFIG_LIMITS.biliDebugPort.max, true]
 }
 
-/** 手机端设置页（controlServer getMobileHtml saveSettings）实际发送的 7 个键 */
+/** 手机端设置页（controlServer getMobileHtml saveSettings）实际发送的 6 个键 */
 export const HTTP_ALLOWED_KEYS = new Set([
-  'maxIntervalHours', 'concurrency', 'pluginLinkage',
+  'maxIntervalHours', 'concurrency',
   'autoOpenFolder', 'autoOpenWebsite', 'autoCloseApp', 'runInBackground'
 ])
 
@@ -53,7 +53,6 @@ function isValidSession(s: unknown): boolean {
  * - 数值越界：钳制到边界
  * - controlPassword：脱敏占位符 *** 忽略不覆盖旧值
  * - autoMergeTime：仅接受 HH:mm（24 小时制）
- * - uploadEngine：仅接受 'extension' | 'cdp'
  */
 export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -82,10 +81,6 @@ export function sanitizeConfigPatch(input: unknown, opts: SanitizeOptions = {}):
     }
     if (key === 'autoMergeTime') {
       if (typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) out[key] = value
-      continue
-    }
-    if (key === 'uploadEngine') {
-      if (value === 'extension' || value === 'cdp') out[key] = value
       continue
     }
     if (key === 'inputFolders') {

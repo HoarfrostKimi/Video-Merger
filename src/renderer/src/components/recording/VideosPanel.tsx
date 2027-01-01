@@ -1,8 +1,9 @@
 // VideosPanel.tsx - 原生录像回放：左侧主播分类目录 + 右侧按主播分组的片段区，页内预览、转码进度、分页加载更多
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Input, Spin } from 'antd'
+import { Button, Input, Spin, message } from 'antd'
 import {
   CloudDownloadOutlined,
+  DesktopOutlined,
   FileTextOutlined,
   PlayCircleFilled,
   ReloadOutlined,
@@ -22,6 +23,7 @@ import {
   recRequest,
   resolveMediaUrl,
   type RecordingOwnerSummary,
+  type RecordingPlayResult,
   type RecordingRoom,
   type RecordingVideo,
   type RecordingVideoList,
@@ -44,6 +46,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
+  const [mergingId, setMergingId] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [owner, setOwner] = useState('')
   const [kind, setKind] = useState<VideoKindFilter>('all')
@@ -51,6 +54,8 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   const hasLoadedRef = useRef(false)
   // 进行中的 load 计数：静默轮询发现上一次还没回来就跳过，避免弱网堆积请求
   const loadInFlightRef = useRef(0)
+  const loadedCountRef = useRef(0)
+  const videosRef = useRef<RecordingVideo[]>([])
 
   const {
     preview,
@@ -75,7 +80,10 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
 
   const load = useCallback(async (options: { offset?: number; append?: boolean; silent?: boolean } = {}): Promise<void> => {
     const offset = options.offset ?? 0
-    const limit = 60
+    // 静默轮询按当前已加载条数补齐第一页，避免点过「加载更多」后一刷新就被砍回 60 条
+    const limit = options.silent && !options.append && loadedCountRef.current > 60
+      ? Math.min(1000, loadedCountRef.current)
+      : 60
     loadInFlightRef.current += 1
     if (options.append) setLoadingMore(true)
     else if (!options.silent) setLoading(true)
@@ -83,7 +91,12 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
     try {
       const data = await recRequest<RecordingVideoList>(buildQuery(offset, limit, q, owner, kind))
       if (!hasLoadedRef.current) hasLoadedRef.current = true
-      setVideos((prev) => (options.append ? [...prev, ...(data.list || [])] : (data.list || [])))
+      const next = options.append
+        ? [...videosRef.current, ...(data.list || [])]
+        : (data.list || [])
+      videosRef.current = next
+      loadedCountRef.current = next.length
+      setVideos(next)
       setOwners(data.owners || [])
       setTotal(data.total || 0)
       const st = data.stats as { totalSize?: number } | undefined
@@ -162,7 +175,70 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
   }
 
   const previewVideo = preview?.video || null
-  const thumbFor = (id: string): string => resolveMediaUrl(baseUrl, `/api/videos/${encodeURIComponent(id)}/thumb`)
+  const thumbFor = useCallback((id: string, version?: number): string => {
+    const url = resolveMediaUrl(baseUrl, `/api/videos/${encodeURIComponent(id)}/thumb`)
+    return version != null ? `${url}?v=${version}` : url
+  }, [baseUrl])
+  const thumbOf = useCallback((video: RecordingVideo): string => thumbFor(video.id, video.recording ? video.totalSize : undefined), [thumbFor])
+
+  const handleOpenStandalone = useCallback(async (video: RecordingVideo): Promise<void> => {
+    if (!window.api?.openRecordingPlayer) {
+      message.warning('当前版本不支持独立播放器窗口')
+      return
+    }
+    try {
+      const res = await window.api.openRecordingPlayer({
+        videoId: video.id,
+        baseUrl,
+        title: `${video.owner} · ${video.title || '无标题'}`,
+        poster: thumbOf(video),
+      })
+      if (res && res.success === false) {
+        message.error(res.message || '打开独立播放器失败')
+        return
+      }
+      // 独立窗口接管播放：关闭主窗口页内预览，避免两路同时播放
+      closePreview()
+    } catch (e) {
+      message.error(formatApiError(e, '打开独立播放器失败'))
+    }
+  }, [baseUrl, closePreview, thumbOf])
+
+  const handleDownloadMerged = useCallback(async (video: RecordingVideo): Promise<void> => {
+    try {
+      const r = await recRequest<RecordingPlayResult>(`/api/videos/${encodeURIComponent(video.id)}/play`)
+      if (!r.ready || !r.url) {
+        message.info('完整 MP4 正在转封装，请稍后再点下载')
+        return
+      }
+      const a = document.createElement('a')
+      a.href = resolveMediaUrl(baseUrl, r.url)
+      a.download = `${video.owner}-${video.title || video.id}.mp4`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } catch (e) {
+      message.error(formatApiError(e, '准备完整 MP4 失败'))
+    }
+  }, [baseUrl])
+
+  const handleMergeVideo = useCallback(async (video: RecordingVideo): Promise<void> => {
+    if (!window.api?.mergeRecordingVideo || mergingId) return
+    setMergingId(video.id)
+    try {
+      const res = await window.api.mergeRecordingVideo(video.id)
+      if (res && res.success === false) message.error(res.message || '合并这一场失败')
+      else {
+        const name = res?.data?.outputPath?.split(/[\\/]/).pop()
+        message.success(name ? `已合并为 ${name}` : '已合并为 MP4')
+        void load({ offset: 0 })
+      }
+    } catch (e) {
+      message.error(formatApiError(e, '合并这一场失败'))
+    } finally {
+      setMergingId(null)
+    }
+  }, [load, mergingId])
 
   const showEmpty = !loading && videos.length === 0
 
@@ -170,13 +246,15 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
     <div className="vm-rec-panel vm-rv-panel">
       {preview && previewVideo && (
         <PreviewDock
+          baseUrl={baseUrl}
           mediaKey={preview.mediaKey}
           title={`${previewVideo.owner} · ${previewVideo.title || '无标题'}`}
           subtitle={`${formatDateTime(previewVideo.startMs, true)} 开播 · 时长 ${formatDuration(previewVideo.durationSec)} · ${previewVideo.fileCount} 个文件 · ${formatBytes(previewVideo.totalSize)}`}
-          poster={thumbFor(previewVideo.id)}
+          poster={thumbOf(previewVideo)}
           url={preview.url}
           isHls={preview.isHls}
           isFlv={preview.isFlv}
+          playlist={preview.playlist}
           loading={preview.loading}
           loadingText={preview.loadingText}
           error={preview.error}
@@ -206,13 +284,41 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
                 type={preview.mode === 'vod' ? 'primary' : 'text'}
                 onClick={() => { void playMode(previewVideo, 'vod') }}
               >{previewVideo.recording ? '已录部分' : '播放'}</Button>
+              <Button
+                size="small"
+                type="text"
+                icon={<DesktopOutlined />}
+                onClick={() => { void handleOpenStandalone(previewVideo) }}
+                title="在独立窗口播放（可置顶或拖到副屏）"
+              >
+                独立窗口
+              </Button>
+              {!previewVideo.recording && previewVideo.kind !== 'merged' && (
+                <Button
+                  size="small"
+                  type="text"
+                  loading={mergingId === previewVideo.id}
+                  onClick={() => { void handleMergeVideo(previewVideo) }}
+                  title="无损合并这一场到合并输出目录"
+                >
+                  合并这一场
+                </Button>
+              )}
+              <Button
+                size="small"
+                type="text"
+                onClick={() => { void handleDownloadMerged(previewVideo) }}
+                title="转封装为完整 MP4 并下载"
+              >
+                下载完整 MP4
+              </Button>
               <a
                 className="vm-rec-download-link"
                 href={resolveMediaUrl(baseUrl, `/media/raw/${encodeURIComponent(previewVideo.id)}?download=1`)}
                 download
                 title="下载第一段原片"
               >
-                <CloudDownloadOutlined /> 下载
+                <CloudDownloadOutlined /> 下载首段
               </a>
             </>
           )}
@@ -293,6 +399,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
             </div>
           )}
 
+          <div className="vm-rv-scroll">
           {loading && videos.length === 0 ? (
             <div className="vm-rec-loading"><Spin /><span>正在扫描录像库…</span></div>
           ) : showEmpty ? (
@@ -341,7 +448,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
                       key={video.id}
                       video={video}
                       active={activeId === video.id}
-                      thumbUrl={thumbFor(video.id)}
+                      thumbUrl={thumbOf(video)}
                       onOpen={openVideo}
                     />
                   ))}
@@ -362,7 +469,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
                           key={video.id}
                           video={video}
                           active={activeId === video.id}
-                          thumbUrl={thumbFor(video.id)}
+                          thumbUrl={thumbOf(video)}
                           onOpen={openVideo}
                         />
                       ))}
@@ -383,6 +490,7 @@ function VideosPanel({ baseUrl, rooms, ownerPreset }: VideosPanelProps): JSX.Ele
               )}
             </>
           )}
+          </div>
         </section>
       </div>
     </div>

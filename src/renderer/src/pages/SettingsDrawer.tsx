@@ -18,8 +18,6 @@ interface DraftConfig {
   concurrency: number
   autoOpenFolder: boolean
   autoOpenWebsite: boolean
-  pluginLinkage: boolean
-  autoCloseBrowser: boolean
   autoCloseApp: boolean
   runInBackground: boolean
   controlEnabled: boolean
@@ -32,7 +30,6 @@ interface DraftConfig {
   autoMergeEnabled: boolean
   autoMergeTime: string
   autoMergeUpload: boolean
-  uploadEngine: 'extension' | 'cdp'
   uploadVisibility: string
 }
 
@@ -54,8 +51,6 @@ const initialDraft: DraftConfig = {
   concurrency: 3,
   autoOpenFolder: true,
   autoOpenWebsite: true,
-  pluginLinkage: false,
-  autoCloseBrowser: false,
   autoCloseApp: true,
   runInBackground: false,
   controlEnabled: true,
@@ -68,7 +63,6 @@ const initialDraft: DraftConfig = {
   autoMergeEnabled: false,
   autoMergeTime: '03:00',
   autoMergeUpload: false,
-  uploadEngine: 'extension',
   uploadVisibility: '仅自己可见'
 }
 
@@ -78,8 +72,6 @@ function buildDraftFromConfig(cfg: AppConfig): DraftConfig {
     concurrency: cfg.concurrency ?? 3,
     autoOpenFolder: cfg.autoOpenFolder ?? true,
     autoOpenWebsite: cfg.autoOpenWebsite ?? true,
-    pluginLinkage: cfg.pluginLinkage ?? false,
-    autoCloseBrowser: cfg.autoCloseBrowser ?? false,
     autoCloseApp: cfg.autoCloseApp ?? true,
     runInBackground: cfg.runInBackground ?? false,
     controlEnabled: cfg.controlEnabled ?? true,
@@ -92,7 +84,6 @@ function buildDraftFromConfig(cfg: AppConfig): DraftConfig {
     autoMergeEnabled: cfg.autoMergeEnabled ?? false,
     autoMergeTime: cfg.autoMergeTime || '03:00',
     autoMergeUpload: cfg.autoMergeUpload ?? false,
-    uploadEngine: cfg.uploadEngine === 'cdp' ? 'cdp' : 'extension',
     uploadVisibility: cfg.uploadVisibility || '仅自己可见'
   }
 }
@@ -192,7 +183,6 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
   }
 
   const isNetworkAvailable = !!networkIp && networkIp !== '0.0.0.0' && networkIp !== '127.0.0.1'
-  const isCdp = draft.uploadEngine === 'cdp'
 
   const descStyle: React.CSSProperties = { fontSize: 12, marginTop: 2 }
   const sectionTitleStyle: React.CSSProperties = { fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }
@@ -312,59 +302,26 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
         <Text type="secondary" style={descStyle}>仅首次合并后打开（整个运行周期内一次）</Text>
 
         <div style={settingRowStyle}>
-          <Text style={labelStyle}>合并后自动打开B站投稿页</Text>
+          <Text style={labelStyle}>合并后自动投稿</Text>
           <Switch checked={draft.autoOpenWebsite} onChange={(checked) => dispatchDraft({ type: 'update', key: 'autoOpenWebsite', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" />
         </div>
-        <Text type="secondary" style={descStyle}>仅首次合并后触发（CDP 模式下同时决定合并后是否自动投稿）</Text>
+        <Text type="secondary" style={descStyle}>手动合并成功后由主进程直接接管浏览器投稿（CDP，黑屏/最小化可继续运行；首次需在打开的浏览器里登录一次 B站）</Text>
 
         <div style={settingRowStyle}>
-          <Text style={labelStyle}>B站插件联动</Text>
-          <Switch checked={draft.pluginLinkage} disabled={isCdp} onChange={(checked) => dispatchDraft({ type: 'update', key: 'pluginLinkage', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" />
-        </div>
-        <Text type="secondary" style={descStyle}>{isCdp ? '当前为 CDP 引擎，由主进程直接投稿，此项仅扩展引擎生效' : '开启后自动传递视频给扩展进行投稿'}</Text>
-
-        <div style={settingRowStyle}>
-          <Text style={labelStyle}>投稿引擎</Text>
+          <Text style={labelStyle}>投稿可见范围</Text>
           <Select
             size="small"
-            style={{ width: 190 }}
-            value={draft.uploadEngine}
-            onChange={(v) => dispatchDraft({ type: 'update', key: 'uploadEngine', value: v })}
+            style={{ width: 180 }}
+            value={draft.uploadVisibility}
+            onChange={(v) => dispatchDraft({ type: 'update', key: 'uploadVisibility', value: v })}
             options={[
-              { value: 'extension', label: '浏览器扩展（兼容方案）' },
-              { value: 'cdp', label: 'CDP 接管（新）' }
+              { value: '仅自己可见', label: '仅自己可见' },
+              { value: '仅互关可见', label: '仅互关可见' },
+              { value: '公开可见', label: '公开可见' }
             ]}
           />
         </div>
-        <Text type="secondary" style={descStyle}>
-          CDP：主进程直接接管已登录浏览器，黑屏/最小化可继续运行；首次使用需在自动打开的浏览器里登录一次 B站（默认独立 profile）。
-        </Text>
-
-        {isCdp && (
-          <>
-            <div style={settingRowStyle}>
-              <Text style={labelStyle}>投稿可见范围</Text>
-              <Select
-                size="small"
-                style={{ width: 180 }}
-                value={draft.uploadVisibility}
-                onChange={(v) => dispatchDraft({ type: 'update', key: 'uploadVisibility', value: v })}
-                options={[
-                  { value: '仅自己可见', label: '仅自己可见' },
-                  { value: '仅互关可见', label: '仅互关可见' },
-                  { value: '公开可见', label: '公开可见' }
-                ]}
-              />
-            </div>
-            <Text type="secondary" style={descStyle}>选错会直接中止投稿而不会静默跳过，避免稿件意外公开</Text>
-          </>
-        )}
-
-        <div style={settingRowStyle}>
-          <Text style={labelStyle}>打开B站后最小化浏览器</Text>
-          <Switch checked={draft.autoCloseBrowser} disabled={isCdp} onChange={(checked) => dispatchDraft({ type: 'update', key: 'autoCloseBrowser', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" />
-        </div>
-        <Text type="secondary" style={descStyle}>{isCdp ? '仅扩展引擎生效（CDP 方案支持后台/黑屏运行，无需最小化）' : '自动最小化浏览器窗口，不影响其他工作'}</Text>
+        <Text type="secondary" style={descStyle}>选错会直接中止投稿而不会静默跳过，避免稿件意外公开</Text>
 
         <div style={settingRowStyle}>
           <Text style={labelStyle}>投稿完成后关闭App</Text>
@@ -426,9 +383,7 @@ function SettingsDrawer({ visible, onClose, config, onSave, darkMode: _darkMode 
           <Text style={labelStyle}>合并后自动投稿</Text>
           <Switch checked={draft.autoMergeUpload} onChange={(checked) => dispatchDraft({ type: 'update', key: 'autoMergeUpload', value: checked })} checkedChildren="开" unCheckedChildren="关" size="small" disabled={!draft.autoMergeEnabled} />
         </div>
-        <Text type="secondary" style={descStyle}>
-          {isCdp ? '开启后定时合并完成自动执行 CDP 投稿（按当前设置的可见范围）；关闭则只合并' : '开启后定时合并完成自动打开 B站投稿页，由扩展接着上传；关闭则只合并'}
-        </Text>
+        <Text type="secondary" style={descStyle}>开启后定时合并完成自动执行 CDP 投稿（按当前设置的可见范围）；关闭则只合并</Text>
 
         <Divider orientation="left" plain style={sectionTitleStyle}>远程控制</Divider>
 

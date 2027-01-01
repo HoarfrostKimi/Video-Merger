@@ -66,6 +66,16 @@ interface Window {
     getRecordingConsoleStatus: () => Promise<RecordingConsoleStatus>
     retryRecordingConsole: () => Promise<RecordingConsoleStatus>
     openRecordingMonitorWall: () => Promise<{ success?: boolean; message?: string }>
+    startPlatformLogin: (platform: string) => Promise<{ ok?: boolean }>
+    finishPlatformLogin: (platform: string) => Promise<{ ok?: boolean; cookie?: string; missing?: string[]; message?: string }>
+    cancelPlatformLogin: (platform: string) => Promise<{ ok?: boolean }>
+    openRecordingPlayer: (payload: { videoId: string; baseUrl: string; title?: string; poster?: string }) => Promise<{ success?: boolean; message?: string }>
+    mergeRecordingVideo: (videoId: string) => Promise<{ success?: boolean; message?: string; data?: { outputPath?: string } }>
+    resizeRecordingPlayer: (size: { width: number; height: number }) => Promise<{ success?: boolean }>
+    togglePlayerAlwaysOnTop: () => Promise<{ success?: boolean; alwaysOnTop?: boolean }>
+    getRecordingPlayerPayload: () => Promise<{ videoId: string; baseUrl: string; title?: string; poster?: string } | null>
+    onRecordingPlayerLoad: (callback: (payload: { videoId: string; baseUrl: string; title?: string; poster?: string }) => void) => () => void
+    onRecordingPlayerControl: (callback: (action: string) => void) => () => void
     syncLiveDanmaku: (rooms: Array<{ roomId: string; channelId: string; liveId?: string }>) => Promise<void>
     onLiveDanmaku: (callback: (msg: LiveDanmakuMessage) => void) => () => void
     requestRecordingApi: (payload: { method?: RecordingApiMethod; path: string; body?: unknown }) => Promise<RecordingApiResult>
@@ -83,13 +93,6 @@ interface Window {
     // 进度（轮询获取）
     getProgress: () => Promise<{ mergeProgress: number; convertProgress: number }>
     getBatchProgress: () => Promise<Record<string, number>>
-    // 本地文件服务器（给 Chrome 插件提供视频文件）
-    registerFileForServe: (filePath: string) => Promise<string>
-    registerFilesForServe: (filePaths: string[]) => Promise<string[]>
-    checkUploadDone: () => Promise<boolean>
-    // 最小化外部浏览器窗口
-    getForegroundWindow: () => Promise<number>
-    minimizeBrowser: (prevHwnd: number) => Promise<void>
     // 手机控制面板
     getControlUrl: () => Promise<string>
     getLocalIP: () => Promise<string>
@@ -97,8 +100,8 @@ interface Window {
     getNetworkInfo: () => Promise<{ ip: string; port: number; listening?: boolean }>
     // 已合并文件（投稿页）
     getMergedFiles: () => Promise<Array<{ index: number; name: string; path: string; mtime: number }>>
-    uploadMergedFiles: (filePaths: string[]) => Promise<{ fileUrls: string[] }>
-    // CDP 投稿（uploadEngine === 'cdp' 时可用）
+    uploadMergedFiles: (filePaths: string[]) => Promise<{ success: boolean; message?: string }>
+    // CDP 投稿（唯一投稿引擎）
     biliUploadByCdp: (filePaths: string[]) => Promise<BiliBatchResult>
     /** 监听 CDP 投稿日志 */
     onBiliLog: (callback: (msg: string) => void) => () => void
@@ -126,10 +129,9 @@ interface AppConfig {
   darkMode?: boolean
   concurrency?: number
   maxIntervalHours?: number
+  /** 合并后是否自动投稿（CDP 引擎） */
   autoOpenWebsite?: boolean
   autoOpenFolder?: boolean
-  pluginLinkage?: boolean
-  autoCloseBrowser?: boolean
   autoCloseApp?: boolean
   runInBackground?: boolean
   controlEnabled?: boolean
@@ -146,11 +148,9 @@ interface AppConfig {
   autoMergeEnabled?: boolean
   /** 定时自动合并时间，格式 HH:mm（24 小时制） */
   autoMergeTime?: string
-  /** 定时合并完成后自动打开 B站投稿页 */
+  /** 定时合并完成后自动投稿（CDP 引擎） */
   autoMergeUpload?: boolean
-  /** 投稿引擎：extension（旧扩展）| cdp（主进程接管浏览器） */
-  uploadEngine?: 'extension' | 'cdp'
-  /** 投稿可见范围（CDP 方案用），默认「仅自己可见」 */
+  /** 投稿可见范围，默认「仅自己可见」 */
   uploadVisibility?: string
   /** CDP 方案：浏览器可执行文件（留空自动探测 Chrome → Edge） */
   biliBrowserPath?: string

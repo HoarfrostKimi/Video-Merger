@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { RecordingOwnerSummary, RecordingRoom, RecordingVideo } from '../src/renderer/src/components/recording/recordingApi'
 import { buildOwnerDirectory, groupVideosByOwner } from '../src/renderer/src/components/recording/videoLibraryModel'
-import { countRooms, filterRooms } from '../src/renderer/src/components/recording/roomsModel'
+import { countRooms, filterRooms, roomSortRank, sortRooms } from '../src/renderer/src/components/recording/roomsModel'
 
 function video(partial: Partial<RecordingVideo> & { id: string; owner: string }): RecordingVideo {
   return { title: '', kind: 'record', fileCount: 1, totalSize: 0, ...partial }
@@ -85,6 +85,27 @@ describe('roomsModel：直播间筛选与分类计数', () => {
     expect(filterRooms(rooms, 'all', 'bilibili').map((r) => r.id)).toEqual(['1', '3'])
     expect(filterRooms(rooms, 'off', 'bilibili').map((r) => r.id)).toEqual(['3'])
     expect(filterRooms(rooms, 'recording', '小红')).toEqual([])
+  })
+
+  it('排序：开播优先（录制中→直播中），其次监控中，未监控排最后；同组保持原顺序', () => {
+    const mixed: RecordingRoom[] = [
+      room({ id: 'off-1', name: '未监控A', autoCheck: false }),
+      room({ id: 'mon-1', name: '监控中A', autoCheck: true }),
+      room({ id: 'live-1', name: '直播中A', living: true, autoCheck: true }),
+      room({ id: 'mon-2', name: '监控中B', autoCheck: true }),
+      room({ id: 'rec-1', name: '录制中A', living: true, recording: true, autoCheck: true }),
+      room({ id: 'off-2', name: '未监控B', autoCheck: false }),
+      room({ id: 'live-2', name: '直播中B', living: true, autoCheck: true }),
+    ]
+    expect(sortRooms(mixed).map((r) => r.id)).toEqual(['rec-1', 'live-1', 'live-2', 'mon-1', 'mon-2', 'off-1', 'off-2'])
+    expect(filterRooms(mixed, 'all', '').map((r) => r.id)).toEqual(['rec-1', 'live-1', 'live-2', 'mon-1', 'mon-2', 'off-1', 'off-2'])
+    // 过滤后仍保持同一排序规则
+    expect(filterRooms(mixed, 'living', '').map((r) => r.id)).toEqual(['rec-1', 'live-1', 'live-2'])
+    expect(filterRooms(mixed, 'off', '').map((r) => r.id)).toEqual(['off-1', 'off-2'])
+    expect(roomSortRank(mixed[4])).toBe(0)
+    expect(roomSortRank(mixed[2])).toBe(1)
+    expect(roomSortRank(mixed[1])).toBe(2)
+    expect(roomSortRank(mixed[0])).toBe(3)
   })
 
   it('countRooms 按四项口径计数', () => {

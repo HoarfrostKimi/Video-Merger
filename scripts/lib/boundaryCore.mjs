@@ -1,4 +1,4 @@
-// scripts/lib/boundaryCore.mjs - 架构依赖方向检查纯逻辑（防 AI 为省事破坏 shared/renderer/extension 边界）
+// scripts/lib/boundaryCore.mjs - 架构依赖方向检查纯逻辑（防 AI 为省事破坏 shared/renderer 边界）
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { posix } from 'node:path'
@@ -36,16 +36,6 @@ export function checkImportBoundaries(relFilePath, specs) {
       }
     }
 
-    if (file.startsWith('bilibili-extension/src/')) {
-      if (spec.startsWith('.')) {
-        const resolved = posix.normalize(posix.join(posix.dirname(file), spec))
-        if (!resolved.startsWith('bilibili-extension/src/')) {
-          errors.push(`${file} 违规跨包引用 ${spec}：扩展构建必须自包含在 bilibili-extension/src 内`)
-        }
-      } else {
-        errors.push(`${file} 违规引入 npm 裸包 ${spec}：MV3 扩展 content script 保持零 npm 运行时依赖（纯相对路径模块）`)
-      }
-    }
   }
   return errors
 }
@@ -66,7 +56,7 @@ function collectSourceFiles(rootDir, dirRel) {
 }
 
 export function scanBoundaryViolations(rootDir) {
-  const roots = ['src/shared', 'src/renderer', 'bilibili-extension/src']
+  const roots = ['src/shared', 'src/renderer']
   const files = roots.flatMap((r) => collectSourceFiles(rootDir, r))
   const violations = []
   for (const abs of files) {

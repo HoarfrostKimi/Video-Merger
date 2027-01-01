@@ -56,8 +56,17 @@ describe('R5 播放列表停更自愈（需要本机 ffmpeg）', () => {
       const dir = path.join(d.tmp, 'cache', 'hls', `follow-${id}`);
       const pl = path.join(dir, 'index.m3u8');
       await h.waitFor(async () => fs.existsSync(pl) && fs.statSync(pl).isFile(), 15000, 200);
-      // 顶住替换 rename：同名目录让 ffmpeg 的替换必失败
-      fs.renameSync(pl, pl + '.orig');
+      // 顶住替换 rename：同名目录让 ffmpeg 的替换必失败。
+      // Windows 上 ffmpeg 可能正短暂占用 index.m3u8，rename 偶发 EBUSY，重试几次再制造「顶住」
+      for (let attempt = 0; ; attempt++) {
+        try {
+          fs.renameSync(pl, pl + '.orig');
+          break;
+        } catch (e) {
+          if (attempt >= 15) throw e;
+          await h.sleep(100);
+        }
+      }
       fs.mkdirSync(pl);
       const stuckAt = Date.now();
       await h.waitFor(async () => fs.existsSync(pl) && fs.statSync(pl).isFile() && Date.now() - fs.statSync(pl).mtimeMs < 8000, 45000, 500);
