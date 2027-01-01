@@ -207,6 +207,32 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
     }
   })
 
+  it('已合并预览改为页内卡片：不遮挡顶部/底部导航、不锁页面滚动，可正常关闭', async () => {
+    const state: MockState = { status: 'idle', mergedFilesCount: 0 }
+    const { dom, w, wait } = await createPanel(state)
+    const wAny = w as unknown as Record<string, any>
+    try {
+      wAny.switchTab('upload')
+      await wait(40)
+      expect(w.document.getElementById('videoPlayerOverlay')).toBeNull()
+      wAny.openVideoPreview('A_2026-12-31_120000.mp4')
+      await wait(50)
+      const card = w.document.getElementById('uploadPreviewCard')!
+      expect(card.classList.contains('hidden')).toBe(false)
+      expect(w.document.getElementById('videoPlayerTitle')!.textContent).toBe('A (2026-12-31 12:00)')
+      expect(w.document.getElementById('videoPlayer')!.getAttribute('src')).toBe(
+        '/api/video-stream?name=A_2026-12-31_120000.mp4&mt=TK'
+      )
+      // 不再锁页面滚动（旧版全屏浮层会设 body overflow hidden 挡住整页）
+      expect(w.document.body.style.overflow).not.toBe('hidden')
+      wAny.closeVideoPreview()
+      expect(card.classList.contains('hidden')).toBe(true)
+      expect(w.document.getElementById('videoPlayer')!.hasAttribute('src')).toBe(false)
+    } finally {
+      dom.window.close()
+    }
+  })
+
   it('录像回放优先走分段秒开：加载 segments → 直连第 1 段 → 下一段 / 倍速；关闭后复位', async () => {
     const state: MockState = { status: 'idle', mergedFilesCount: 0 }
     const { dom, w, wait } = await createPanel(state)

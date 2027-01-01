@@ -681,24 +681,29 @@ var videoPreviewSeq = 0;
 function openVideoPreview(name) {
   var url = '/api/video-stream?name=' + encodeURIComponent(name || '');
   var resource = '/api/video-stream?name=' + String(name || '');
-  var overlay = document.getElementById('videoPlayerOverlay');
+  var card = document.getElementById('uploadPreviewCard');
+  var titleEl = document.getElementById('videoPlayerTitle');
   var video = document.getElementById('videoPlayer');
-  if (!overlay || !video) return;
+  if (!card || !video) return;
   var seq = ++videoPreviewSeq;
+  // 页内卡片预览：不再全屏遮罩，不锁页面滚动，顶部标题 / 底部导航 / 列表仍可见可操作
+  if (titleEl) titleEl.textContent = formatUploadName(name || '') || '视频预览';
+  card.classList.remove('hidden');
+  try { card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* 旧浏览器无 options 时忽略 */ }
   setVideoPreviewMsg('正在加载视频…');
   video.onwaiting = function() { if (!video.currentTime) setVideoPreviewMsg('正在缓冲视频…'); };
   video.onplaying = function() { setVideoPreviewMsg(''); };
   video.onloadedmetadata = function() { setVideoPreviewMsg(''); };
   video.onerror = function() {
-    var code = video.error ? video.error.code : 0;
+    var code = 0;
+    try { code = video.error ? video.error.code : 0; } catch (e) { /* 忽略 */ }
     reportClientDiag('preview error name=' + name + ' code=' + code + ' ready=' + video.readyState + ' net=' + video.networkState);
     if (code === 4) setVideoPreviewMsg('无法播放该视频（文件不存在或编码不被手机支持）');
     else if (code === 3) setVideoPreviewMsg('视频解码失败，请重试');
     else if (code === 2) setVideoPreviewMsg('网络中断，视频加载失败，请重试');
     else setVideoPreviewMsg('视频加载失败，请重试');
   };
-  overlay.style.display = 'flex';
-  document.body.style.overflow = 'hidden';
+  try { video.pause(); } catch (e) { /* 切换预览时先停掉上一个 */ }
   getMediaTicket(resource).then(function(ticket) {
     if (seq !== videoPreviewSeq) return;
     video.src = appendMediaTicket(url, ticket);
@@ -714,17 +719,16 @@ function openVideoPreview(name) {
 }
 function closeVideoPreview() {
   videoPreviewSeq++;
-  var overlay = document.getElementById('videoPlayerOverlay');
+  var card = document.getElementById('uploadPreviewCard');
   var video = document.getElementById('videoPlayer');
   if (video) {
     try { video.pause(); } catch (e) { /* 未开始播放时忽略 */ }
     video.onwaiting = video.onplaying = video.onloadedmetadata = video.onerror = null;
     video.removeAttribute('src');
-    try { video.load(); } catch (e) { /* 释放旧流失败不影响关闭浮层 */ }
+    try { video.load(); } catch (e) { /* 释放旧流失败不影响关闭预览 */ }
   }
-  if (overlay) overlay.style.display = 'none';
+  if (card) card.classList.add('hidden');
   setVideoPreviewMsg('');
-  document.body.style.overflow = (recAddIsOpen() || recPlayerOpen) ? 'hidden' : '';
 }
 
 function toggleUploadSelect(index, checked) {
@@ -1239,8 +1243,8 @@ function recAddIsOpen() {
   return !!(modal && modal.classList.contains('open'));
 }
 function recLegacyOverlayOpen() {
-  var vo = document.getElementById('videoPlayerOverlay');
-  return !!(vo && vo.style.display === 'flex');
+  // 合并视频预览已改为页内卡片（不再全屏遮罩/锁滚动），这里恒为 false
+  return false;
 }
 function openRecAdd() {
   var modal = document.getElementById('recAddModal');

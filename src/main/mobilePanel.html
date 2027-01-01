@@ -68,9 +68,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .upload-expand{text-align:center;padding:14px 0;color:var(--primary);font-size:13px;font-weight:500;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
 .upload-expand:active{opacity:.7}
 /* 视频预览浮层 */
-.video-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.92);z-index:999;flex-direction:column;align-items:center;justify-content:center}
-.video-overlay video{max-width:100%;max-height:80vh;border-radius:4px}
-.video-close{position:absolute;top:16px;right:16px;width:40px;height:40px;background:rgba(255,255,255,.2);border:none;border-radius:50%;color:#fff;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center}
 /* Toast */
 .toast{position:fixed;top:20px;left:50%;transform:translateX(-50%) translateY(-20px);background:rgba(0,0,0,.8);color:#fff;padding:12px 24px;border-radius:var(--radius-sm);font-size:14px;z-index:100;opacity:0;transition:all .3s ease;pointer-events:none;white-space:nowrap;backdrop-filter:blur(8px)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -284,9 +281,13 @@ body.has-actions{padding-bottom:calc(176px + env(safe-area-inset-bottom,0))}
 .group-actions .btn{min-height:36px;padding:7px 16px;font-size:12.5px}
 /* 已合并：上传进度区 */
 #uploadStatusArea .upload-status{margin-top:0;margin-bottom:12px;border-radius:18px;padding:12px 14px}
-/* 视频预览浮层：加载/错误提示 */
-.video-overlay video{width:100%}
-.video-msg{color:rgba(255,255,255,.86);font-size:13px;line-height:1.6;padding:6px 18px 12px;text-align:center;max-width:420px;display:none}
+/* 已合并预览：页内卡片（不遮挡顶部标题、底部导航与列表，页面可继续滚动操作） */
+.upload-preview-card{padding:12px;margin-bottom:14px}
+.upload-preview-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.upload-preview-title{flex:1;min-width:0;font-size:13px;font-weight:700;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.upload-preview-close{width:32px;height:32px;border-radius:50%;border:none;background:rgba(15,23,42,.07);color:var(--text-secondary);font-size:14px;flex-shrink:0;display:flex;align-items:center;justify-content:center;cursor:pointer;font-family:inherit}
+.upload-preview-card video{display:block;width:100%;max-height:52vh;background:#000;border-radius:14px;object-fit:contain;outline:none}
+.video-msg{color:var(--text-secondary);font-size:12.5px;line-height:1.6;padding:8px 4px 0;text-align:center;display:none}
 /* 录像回放：分段控制条（倍速 / 上下段 / ±10s） */
 .rec-player-bar{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;padding-top:8px;flex-shrink:0}
 .vp-btn{min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.12);color:#fff;font-size:12px;font-weight:600;cursor:pointer;-webkit-user-select:none;user-select:none;font-family:inherit}
@@ -383,6 +384,15 @@ body.has-actions{padding-bottom:calc(176px + env(safe-area-inset-bottom,0))}
 
   <!-- 已合并（对齐桌面端「已合并」） -->
   <div id="tabUpload" class="page hidden">
+    <!-- 合并成品预览：页内卡片（不再用全屏遮罩，不挡顶部标题 / 底部导航 / 列表） -->
+    <div class="card upload-preview-card hidden" id="uploadPreviewCard">
+      <div class="upload-preview-head">
+        <div class="upload-preview-title" id="videoPlayerTitle"></div>
+        <button class="upload-preview-close" type="button" onclick="closeVideoPreview()" aria-label="关闭预览">✕</button>
+      </div>
+      <video id="videoPlayer" controls playsinline webkit-playsinline preload="metadata"></video>
+      <div class="video-msg" id="videoPlayerMsg"></div>
+    </div>
     <div id="uploadStatusArea"></div>
     <div class="card">
       <h3>已合并文件 <span id="uploadSelectAllWrap" style="float:right;font-size:12px;color:#1890ff;cursor:pointer" onclick="toggleUploadSelectAll()">全选</span></h3>
@@ -421,13 +431,6 @@ body.has-actions{padding-bottom:calc(176px + env(safe-area-inset-bottom,0))}
       <span>设置</span>
     </div>
   </nav>
-</div>
-
-<!-- 视频预览浮层 -->
-<div class="video-overlay" id="videoPlayerOverlay" onclick="closeVideoPreview()">
-  <button class="video-close" onclick="event.stopPropagation();closeVideoPreview()">✕</button>
-  <video id="videoPlayer" controls playsinline webkit-playsinline preload="metadata" onclick="event.stopPropagation()"></video>
-  <div class="video-msg" id="videoPlayerMsg"></div>
 </div>
 
 <!-- 添加直播间面板 -->

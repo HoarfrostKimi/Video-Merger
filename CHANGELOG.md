@@ -70,6 +70,7 @@
 - "手机录像回放分段加载失败（mpegts NetworkError）：分段地址改为绝对 URL（new URL(url, location.href)），避免 blob: Worker 内无法解析相对路径 /api/... 导致 fetch 立刻失败且服务端收不到请求"
 - "手机录像回放显示 1000 多个小时：mpegts.js 播 FLV 时 MediaSource 时长是 0xFFFFFFFF（实测 video.duration≈4294971s≈1193小时）且不会触发 ended；回放播放器改自绘控制条（播放/进度/时间/倍速，不用原生 controls），进度与时长一律取分段清单真实时长，并以 350ms 看门狗按真实段长自动切下一段"
 - "合并成品录像/已合并预览在手机端 401 播不了（未合并可看）：原生 <video> 请求不带 Cookie/无法加 X-Token；新增 /api/media-ticket 资源绑定短时票据（?mt=，10 分钟过期、清会话同步失效、只限两类媒体路径），/api/video-stream 与 /api/recorder/media/* 验票放行，手机端视频与分段播放统一附带票据"
+- "已合并视频预览从全屏遮罩浮层改为页内卡片：不再盖住顶部标题/底部导航/列表，也不锁页面滚动；卡片带文件名标题与关闭按钮，切文件原地更新，预览时可继续勾选和切换页面"
 
 ## [v2.0.0] - 2026-12-30
 
