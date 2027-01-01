@@ -106,6 +106,7 @@ function enterPanel(token) {
 
 // === Tab 切换（工作台 / 录播 / 已合并 / 设置，对齐桌面端侧边导航） ===
 var PAGE_TITLES = { groups: '工作台', recording: '录播', upload: '已合并', settings: '设置' };
+var PAGE_SUBS = { groups: '扫描 · 合并 · 投稿', recording: '房间管理 · 录像回放', upload: '预览并投稿已合并视频', settings: '手机端偏好设置' };
 var recSubTab = 'rooms';
 function currentPage() {
   return (currentTab === 'rooms' || currentTab === 'videos') ? 'recording' : currentTab;
@@ -136,7 +137,11 @@ function switchTab(tab) {
   document.body.classList.toggle('has-actions', page === 'groups');
   var titleEl = document.getElementById('appTitle');
   if (titleEl) titleEl.textContent = PAGE_TITLES[page] || '视频合并';
+  var subEl = document.getElementById('appSub');
+  if (subEl) subEl.textContent = PAGE_SUBS[page] || '手机控制面板';
   setNavActive(page);
+  // 回放卡片是页内元素：切走「录播 → 录像回放」时自动收起，避免看不见画面却还在放声音
+  if (recPlayerOpen && !(page === 'recording' && recSubTab === 'videos')) closeRecPlayer();
   if (page === 'recording') {
     document.getElementById('tabRooms').classList.toggle('hidden', recSubTab !== 'rooms');
     document.getElementById('tabVideos').classList.toggle('hidden', recSubTab !== 'videos');
@@ -638,7 +643,7 @@ function renderUploadList() {
     return '<div class="group-item">' +
       '<input type="checkbox" class="group-check" data-idx="' + i + '" ' + checked + '>' +
       '<div class="group-info"><div class="group-name">' + escHtml(formatUploadName(f.name)) + '</div><div class="group-meta">' + formatMtime(f.mtime) + '</div></div>' +
-      '<span class="preview-btn" data-name="' + escHtml(f.name) + '" style="font-size:18px;padding:8px;cursor:pointer;flex-shrink:0" title="预览">▶️</span>' +
+      '<span class="preview-btn" data-name="' + escHtml(f.name) + '" title="预览">▶</span>' +
     '</div>';
   }).join('');
 
@@ -1261,7 +1266,8 @@ function openRecAdd() {
 function closeRecAdd() {
   var modal = document.getElementById('recAddModal');
   if (modal) modal.classList.remove('open');
-  if (!recPlayerOpen && !recLegacyOverlayOpen()) document.body.style.overflow = '';
+  // 回放播放器已改为页内卡片不再锁滚动；这里只负责解除添加直播间面板自己的滚动锁
+  document.body.style.overflow = '';
 }
 function setRecAddPlatform(platform) {
   if (!REC_PROVIDER_URLS[platform]) return;
@@ -1590,7 +1596,7 @@ function openRecPlayer(id) {
   var video = document.getElementById('recPlayer');
   if (video) { try { video.playbackRate = 1; } catch (e) { /* 默认速率不可设时忽略 */ } }
   overlay.classList.add('open');
-  document.body.style.overflow = 'hidden';
+  try { overlay.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* 旧浏览器无 options 时忽略 */ }
   recPlayerBindEvents();
   recPlayerLoad();
 }
@@ -1607,7 +1613,7 @@ function closeRecPlayer() {
   recPlayerSetInfo('—');
   var overlay = document.getElementById('recPlayerOverlay');
   if (overlay) overlay.classList.remove('open');
-  document.body.style.overflow = (recAddIsOpen() || recLegacyOverlayOpen()) ? 'hidden' : '';
+  document.body.style.overflow = recAddIsOpen() ? 'hidden' : '';
 }
 function recPlayerShowError(msg) {
   reportClientDiag('recPlayer error id=' + (recPlayerCurrent && recPlayerCurrent.id) + ' msg=' + msg);
