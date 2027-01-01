@@ -20,6 +20,8 @@ function main() {
     'out/main/index.js',
     'out/preload/index.js',
     'out/renderer/index.html',
+    // 手机端分段回放用的 FLV/TS 解码库：主进程运行时从 asar 内 node_modules 读取并下发
+    'node_modules/mpegts.js/dist/mpegts.js',
   ]
   const missing = requiredInAsar.filter((s) => !has(s))
   if (missing.length) throw new Error(`app.asar 缺少运行时必需文件: ${missing.join(', ')}`)
@@ -27,6 +29,9 @@ function main() {
   // 按 out/main/index.js 真实的外部 require 动态核对生产依赖（devDependency 已被内联 bundle 的不强求 node_modules）
   const builtin = new Set(require('node:module').builtinModules)
   const mainCode = readFileSync(join(ROOT, 'out/main/index.js'), 'utf-8')
+  // ?raw 依赖若被 externalize 成运行时 require 必崩（Cannot find module '...?raw'）：打包前必须已被内联
+  const rawRequires = [...mainCode.matchAll(/require\(["']([^"']+\?raw)["']\)/g)].map((m) => m[1])
+  if (rawRequires.length) throw new Error(`out/main/index.js 残留未内联的 ?raw 依赖（运行时必崩）: ${rawRequires.join(', ')}`)
   const externalPkgs = new Set()
   for (const m of mainCode.matchAll(/require\(["']([^"']+)["']\)/g)) {
     const spec = m[1]

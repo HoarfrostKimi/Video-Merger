@@ -64,6 +64,7 @@
 - 录播工作区小窗口适配：页头/标签栏/内边距自动压缩、回放预览高度随窗口收缩并支持一键「收起画面」折叠成标题栏、窄窗主播目录隐藏次要信息，小窗口下卡片列表可用高度大幅提升
 - 回放预览小窗口下高度调大（46vh/380px，较矮窗口 40vh/320px），预览底边新增可拖拽分隔条调整预览/列表比例（双击恢复默认，比例记在本地）
 - "手机端视频预览打不开/播放断流：/api/video-stream 改用 res.on('close') 释放读流（req.on('close') 在 Node 16+ 请求体收完即触发，会立刻销毁流），并补全 Range 206 回归测试；修正已合并文件名解析被吞掉的反斜杠正则"
+- "主进程启动崩溃修复：mpegts.js 改为运行时读取 node_modules 文件，不再用 ?raw 导入（electron-vite 会把 node_modules 的 ?raw 依赖 externalize 成 require('mpegts.js/dist/mpegts.js?raw')）；verify:pack 增加 ?raw 残留与 mpegts.js 随包校验"
 
 ## [v2.0.0] - 2026-12-30
 

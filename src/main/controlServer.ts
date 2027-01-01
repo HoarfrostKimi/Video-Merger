@@ -4,7 +4,7 @@
 import { createServer, Server, IncomingMessage, ServerResponse } from 'http'
 import { networkInterfaces, freemem } from 'os'
 import { join, basename } from 'path'
-import { createReadStream, statSync } from 'fs'
+import { createReadStream, existsSync, readFileSync, statSync } from 'fs'
 import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
@@ -12,7 +12,6 @@ import { mergeScanGroups, isFullMergeComplete } from './scanUtils'
 import { genSessionBaseName } from '../shared/naming'
 import { getInputFolders } from '../shared/inputFolders'
 import { getMobileHtml } from './mobilePanelHtml'
-import mpegtsLibSource from 'mpegts.js/dist/mpegts.js?raw'
 export { getMobileHtml } from './mobilePanelHtml'
 import { parseRange } from './httpUtils'
 import { sanitizeConfigPatch } from './configUtils'
@@ -58,6 +57,38 @@ interface AppConfig {
   hiddenFolderKeys?: string[]
   /** 已合并的直播场次清单（精确匹配用，方案 A） */
   mergedSessions?: MergedSession[]
+}
+
+// 手机端分段回放用的 mpegts.js 源码（FLV/TS 解码）。
+// 不能用 `?raw` 导入：electron-vite 会把 node_modules 的 ?raw 依赖 externalize 成运行时的
+// require('mpegts.js/dist/mpegts.js?raw')，主进程启动即抛 Cannot find module 崩溃。
+// 改为运行时按实际安装位置读文件：开发/vitest 在项目根 node_modules，安装版在 resources/app.asar 内（Electron 已补丁 fs）。
+let mpegtsLibCache: string | null = null
+function loadMpegtsLibSource(): string {
+  if (mpegtsLibCache !== null) return mpegtsLibCache
+  const rel = join('node_modules', 'mpegts.js', 'dist', 'mpegts.js')
+  const roots: string[] = []
+  if (process.resourcesPath) roots.push(join(process.resourcesPath, 'app.asar'))
+  roots.push(process.cwd())
+  try {
+    if (__dirname) roots.push(join(__dirname, '..', '..'))
+  } catch {
+    /* 个别 ESM 运行环境没有 __dirname，忽略该候选路径 */
+  }
+  for (const root of roots) {
+    try {
+      const p = join(root, rel)
+      if (existsSync(p)) {
+        mpegtsLibCache = readFileSync(p, 'utf-8')
+        return mpegtsLibCache
+      }
+    } catch {
+      /* 当前候选路径不可读时继续尝试下一个 */
+    }
+  }
+  console.error('[ControlServer] 未找到 node_modules/mpegts.js/dist/mpegts.js，手机端 FLV/TS 分段回放将不可用')
+  mpegtsLibCache = ''
+  return ''
 }
 
 // ============ 状态管理 ============
@@ -723,12 +754,18 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   // 手机端分段回放的 mpegts.js（与桌面端同一份构建产物，供 FLV/TS 分段在手机浏览器里解码）
   if (path === '/mobile-assets/mpegts.js' && method === 'GET') {
+    const src = loadMpegtsLibSource()
+    if (!src) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('mpegts.js not available')
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'application/javascript; charset=utf-8',
       'Cache-Control': 'public, max-age=86400',
       'X-Content-Type-Options': 'nosniff'
     })
-    res.end(mpegtsLibSource)
+    res.end(src)
     return
   }
 

@@ -6,6 +6,14 @@ import { JSDOM } from 'jsdom'
 const htmlTemplate = readFileSync(resolve(process.cwd(), 'src/main/mobilePanel.html'), 'utf-8')
 const clientScript = readFileSync(resolve(process.cwd(), 'src/main/mobilePanel.client.js'), 'utf-8')
 
+describe('主进程构建约束', () => {
+  it('不通过 ?raw 导入 node_modules 依赖（electron-vite 会 externalize 成运行时 require 导致启动崩溃）', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/main/controlServer.ts'), 'utf-8')
+    expect(src).not.toMatch(/from\s+['"][^'"]*\?raw['"]/)
+    expect(src).toContain("join('node_modules', 'mpegts.js', 'dist', 'mpegts.js')")
+  })
+})
+
 function buildHtml(): string {
   return htmlTemplate.replace('__MOBILE_PANEL_SCRIPT__', clientScript)
 }
