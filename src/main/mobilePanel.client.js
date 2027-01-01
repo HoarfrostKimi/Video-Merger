@@ -289,6 +289,34 @@ function reportClientDiag(msg) {
   } catch (e) { /* 忽略上报异常 */ }
 }
 
+// 媒体播放票据：部分手机浏览器/内置 WebView 的原生 <video> 请求不带 Cookie，且无法加 X-Token 头，
+// 所以由已登录页面用 X-Token 换取资源绑定、10 分钟过期的 ?mt= 票据附加到媒体 URL（不是会话令牌）。
+var mediaTicketCache = {};
+function mediaResourceOf(url) {
+  try { return new URL(url, location.href).pathname; } catch (e) { return String(url || ''); }
+}
+function appendMediaTicket(url, ticket) {
+  return url + (url.indexOf('?') === -1 ? '?' : '&') + 'mt=' + encodeURIComponent(ticket);
+}
+function getMediaTicket(resource) {
+  var now = Date.now();
+  var hit = mediaTicketCache[resource];
+  if (hit && hit.expiresAt > now + 30000) return Promise.resolve(hit.ticket);
+  var headers = { 'Content-Type': 'application/json' };
+  if (authToken) headers['X-Token'] = authToken;
+  return fetch('/api/media-ticket', {
+    method: 'POST',
+    headers: headers,
+    credentials: 'same-origin',
+    body: JSON.stringify({ resource: resource })
+  }).then(function(res) { return res.json(); }).then(function(data) {
+    if (!data || !data.ticket) throw new Error('media ticket missing');
+    var ttl = Number(data.ttlMs) || 600000;
+    mediaTicketCache[resource] = { ticket: data.ticket, expiresAt: Date.now() + ttl };
+    return data.ticket;
+  });
+}
+
 // === 扫描 ===
 async function doScan() {
   document.getElementById('scanBtn').disabled = true;
@@ -649,33 +677,43 @@ function setVideoPreviewMsg(text) {
   msg.textContent = text || '';
   msg.style.display = text ? 'block' : 'none';
 }
+var videoPreviewSeq = 0;
 function openVideoPreview(name) {
-  // 同源 video 标签自动携带 HttpOnly Cookie，不把 token 放进 URL
   var url = '/api/video-stream?name=' + encodeURIComponent(name || '');
+  var resource = '/api/video-stream?name=' + String(name || '');
   var overlay = document.getElementById('videoPlayerOverlay');
   var video = document.getElementById('videoPlayer');
   if (!overlay || !video) return;
+  var seq = ++videoPreviewSeq;
   setVideoPreviewMsg('正在加载视频…');
   video.onwaiting = function() { if (!video.currentTime) setVideoPreviewMsg('正在缓冲视频…'); };
   video.onplaying = function() { setVideoPreviewMsg(''); };
   video.onloadedmetadata = function() { setVideoPreviewMsg(''); };
   video.onerror = function() {
     var code = video.error ? video.error.code : 0;
-    reportClientDiag('preview error name=' + name + ' code=' + code + ' ready=' + video.readyState + ' net=' + video.networkState + ' src=' + String(url).slice(0, 120));
+    reportClientDiag('preview error name=' + name + ' code=' + code + ' ready=' + video.readyState + ' net=' + video.networkState);
     if (code === 4) setVideoPreviewMsg('无法播放该视频（文件不存在或编码不被手机支持）');
     else if (code === 3) setVideoPreviewMsg('视频解码失败，请重试');
     else if (code === 2) setVideoPreviewMsg('网络中断，视频加载失败，请重试');
     else setVideoPreviewMsg('视频加载失败，请重试');
   };
-  video.src = url;
-  try { video.load(); } catch (e) { /* 旧浏览器没有 load 时直接由 src 触发 */ }
   overlay.style.display = 'flex';
   document.body.style.overflow = 'hidden';
-  var p = null;
-  try { p = video.play(); } catch (e) { p = null; }
-  if (p && typeof p.catch === 'function') p.catch(function() { /* 移动端拦截自动播放时保留原生控件，用户点播放即可 */ });
+  getMediaTicket(resource).then(function(ticket) {
+    if (seq !== videoPreviewSeq) return;
+    video.src = appendMediaTicket(url, ticket);
+    try { video.load(); } catch (e) { /* 旧浏览器没有 load 时直接由 src 触发 */ }
+    var p = null;
+    try { p = video.play(); } catch (e) { p = null; }
+    if (p && typeof p.catch === 'function') p.catch(function() { /* 移动端拦截自动播放时保留原生控件，用户点播放即可 */ });
+  }).catch(function() {
+    if (seq !== videoPreviewSeq) return;
+    reportClientDiag('preview ticket failed name=' + name);
+    setVideoPreviewMsg('无法获取播放凭据，请刷新页面后重试');
+  });
 }
 function closeVideoPreview() {
+  videoPreviewSeq++;
   var overlay = document.getElementById('videoPlayerOverlay');
   var video = document.getElementById('videoPlayer');
   if (video) {
@@ -1580,14 +1618,16 @@ function recPlayerAttach(url) {
   var video = document.getElementById('recPlayer');
   if (!video || !recPlayerOpen) return;
   recPlayerSetStatus('');
-  video.classList.add('ready');
-  video.setAttribute('src', url);
-  try { video.load(); } catch (e) {}
-  var p = null;
-  try { p = video.play(); } catch (e) { p = null; }
-  if (p && typeof p.catch === 'function') {
-    p.catch(function() { /* 自动播放被浏览器拒绝时保留原生控件手动播放 */ });
-  }
+  getMediaTicket(mediaResourceOf(url)).then(function(ticket) {
+    if (!video || !recPlayerOpen) return;
+    recPlayerSetStatus('');
+    video.classList.add('ready');
+    video.setAttribute('src', appendMediaTicket(url, ticket));
+    try { video.load(); } catch (e) { /* 忽略 */ }
+    recPlayerTryPlay();
+  }).catch(function() {
+    if (recPlayerOpen) recPlayerShowError('无法获取播放凭据，请刷新页面重试');
+  });
 }
 function retryRecPlayer() {
   if (!recPlayerOpen || !recPlayerCurrent) return;
@@ -1944,6 +1984,17 @@ function recPlayerPlaySegment(index, seekSec, autoPlay) {
   video.classList.add('ready');
   try { video.playbackRate = recSeg.rate || 1; } catch (e) { /* 个别浏览器限制播放速率时忽略 */ }
   recPlayerStartSegGuard();
+  // 媒体地址附带短时票据：原生 <video>/mpegts fetch 不带 Cookie 或无法加 X-Token 头时也能通过鉴权
+  var resource = mediaResourceOf(url);
+  getMediaTicket(resource).then(function(ticket) {
+    if (!recSeg || seq !== recSeg.loadSeq || !recPlayerOpen) return;
+    recPlayerAttachSegmentSource(seg, appendMediaTicket(url, ticket), seq, video);
+  }).catch(function() {
+    if (!recSeg || seq !== recSeg.loadSeq || !recPlayerOpen) return;
+    recPlayerSegmentFailed('无法获取播放凭据，请刷新页面重试');
+  });
+}
+function recPlayerAttachSegmentSource(seg, url, seq, video) {
   if (seg.container === 'mp4') {
     video.src = url;
     try { video.load(); } catch (e) { /* 旧浏览器忽略 */ }

@@ -57,6 +57,7 @@ async function createPanel(state: MockState) {
       window.fetch = ((input: unknown) => {
         const url = String(input)
         if (url.startsWith('/api/auth-status')) return json({ needPassword: false, valid: true })
+        if (url.startsWith('/api/media-ticket')) return json({ ticket: 'TK', ttlMs: 600000 })
         if (url.startsWith('/api/status')) {
           return json({
             status: state.status,
@@ -216,7 +217,7 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       const video = w.document.getElementById('recPlayer') as HTMLVideoElement
       expect(w.document.getElementById('recPlayerOverlay')!.classList.contains('open')).toBe(true)
       // 分段地址必须是绝对地址（mpegts Worker 内无法用相对路径解析 blob: 基址）
-      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0')
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0&mt=TK')
       expect(video.classList.contains('ready')).toBe(true)
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 1/2 段 · 总时长 2:00')
       // 自绘控制条：整场统一时间轴（两段各 60s → 总 2:00），不依赖坏掉的 video.duration
@@ -227,14 +228,14 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('1:30 / 2:00')
       wAny.recPlayerSeekCommit('750')
       await wait(40)
-      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1&mt=TK')
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 2/2 段 · 总时长 2:00')
       const wRec = w as unknown as { recSeg: { loaded: boolean; index: number; segments: Array<{ durationSec: number }> } }
       expect(wRec.recSeg.index).toBe(1)
       // 回到整场 10%（12s）→ 落在第 1 段 12s 处（跨段回跳）
       wAny.recPlayerSeekCommit('100')
       await wait(40)
-      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0')
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0&mt=TK')
       expect(wRec.recSeg.index).toBe(0)
 
       // 分段清单时长是权威值：即便 video.duration 被写成 1193 小时也不影响整场进度
@@ -243,7 +244,7 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
 
       wAny.recPlayerNext()
       await wait(40)
-      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1&mt=TK')
       wRec.recSeg.loaded = true
       wAny.recPlayerAdvanceSegment() // 最后一段到点结束：置 finished、清理进度
       await wait(20)

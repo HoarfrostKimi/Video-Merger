@@ -5,6 +5,7 @@ import { createServer, Server, IncomingMessage, ServerResponse } from 'http'
 import { networkInterfaces, freemem } from 'os'
 import { join, basename } from 'path'
 import { createReadStream, existsSync, readFileSync, statSync } from 'fs'
+import { randomBytes } from 'crypto'
 import { mergeVideos, getVideoInfo } from './ffmpeg'
 import * as mergedFiles from './mergedFiles'
 import { invalidateCache, type MergedSession, parseSessionFromFilePaths, upsertMergedSessions } from './mergedFiles'
@@ -133,9 +134,62 @@ const loginAttempts = new Map<string, { count: number; lastTime: number }>()
 // 会话令牌存储：随机 token 与密码本身完全分离（HttpOnly Cookie / X-Token 均可携带）
 const sessionStore = new SessionStore()
 
+// 媒体短时播放票据：部分手机浏览器/内置 WebView 的原生 <video> 请求不带 Cookie 也不带 X-Token，
+// 导致已合并 MP4 预览与整场 MP4 回放 401。由已登录页面用 X-Token 调 /api/media-ticket 换取
+// 与资源绑定、10 分钟过期的随机票据（不等于会话令牌，也不能用于 /api/* 其它接口），
+// 媒体 URL 仅附带 ?mt=<ticket>；服务端验票通过即放行对应媒体资源。
+const MEDIA_TICKET_TTL_MS = 10 * 60 * 1000
+const MEDIA_TICKET_MAX = 500
+const mediaTickets = new Map<string, { resource: string; expiresAt: number }>()
+let lastMediaTicketPrune = 0
+
+function pruneMediaTickets(now: number): void {
+  if (now - lastMediaTicketPrune < 60000 && mediaTickets.size < MEDIA_TICKET_MAX) return
+  lastMediaTicketPrune = now
+  for (const [ticket, info] of mediaTickets) {
+    if (info.expiresAt <= now) mediaTickets.delete(ticket)
+  }
+  // 超上限时按插入顺序淘汰最早的票据，防止无限增长
+  while (mediaTickets.size >= MEDIA_TICKET_MAX) {
+    const first = mediaTickets.keys().next()
+    if (first.done) break
+    mediaTickets.delete(first.value)
+  }
+}
+
+function issueMediaTicket(resource: string): string {
+  const now = Date.now()
+  pruneMediaTickets(now)
+  const ticket = randomBytes(24).toString('hex')
+  mediaTickets.set(ticket, { resource, expiresAt: now + MEDIA_TICKET_TTL_MS })
+  return ticket
+}
+
+function mediaTicketValid(ticket: string, resource: string): boolean {
+  if (!ticket || !resource) return false
+  const info = mediaTickets.get(ticket)
+  if (!info) return false
+  if (info.expiresAt <= Date.now()) {
+    mediaTickets.delete(ticket)
+    return false
+  }
+  return info.resource === resource
+}
+
+/** 校验收到的媒体资源标识白名单（只允许两类媒体路径，禁止把票据当通用接口凭证） */
+function normalizeMediaTicketResource(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.trim()
+  if (s.length === 0 || s.length > 2048) return null
+  if (s.startsWith('/api/video-stream?name=')) return s
+  if (s.startsWith('/api/recorder/media/') && !/[\\\s]/.test(s) && !s.includes('..')) return s
+  return null
+}
+
 /** 密码变更时调用，吊销全部已有会话 */
 export function clearControlSessions(): void {
   sessionStore.clear()
+  mediaTickets.clear()
 }
 
 function getCurrentControlPassword(): string {
@@ -616,9 +670,11 @@ async function handleRecorderProxy(
   method: string
 ): Promise<void> {
   const pwd = getCurrentControlPassword()
-  if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
-    if (path.startsWith('/api/recorder/media/') || /\/(segments|play)$/.test(path)) {
-      console.warn(`[RecorderProxy] 401 ${method} ${path} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'}`)
+  const isMediaReq = path.startsWith('/api/recorder/media/')
+  const ticketOk = isMediaReq && mediaTicketValid(String(url.searchParams.get('mt') || ''), path)
+  if (pwd && !sessionStore.validate(getRequestSessionToken(req)) && !ticketOk) {
+    if (isMediaReq || /\/(segments|play)$/.test(path)) {
+      console.warn(`[RecorderProxy] 401 ${method} ${path} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'} mt=${url.searchParams.get('mt') ? 'y' : 'n'}`)
     }
     // 媒体流给 text 401（同 /api/video-stream），JSON 接口给 JSON 401（同其它 /api/*）
     if (path.startsWith('/api/recorder/media/')) {
@@ -860,8 +916,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     try {
       const pwd = getCurrentControlPassword()
       const reqName = String(url.searchParams.get('name') || url.searchParams.get('index') || '')
-      if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
-        console.warn(`[VideoStream] 401 未授权 name=${reqName.slice(0, 80)} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'}`)
+      const ticketOk = mediaTicketValid(
+        String(url.searchParams.get('mt') || ''),
+        '/api/video-stream?name=' + reqName
+      )
+      if (pwd && !sessionStore.validate(getRequestSessionToken(req)) && !ticketOk) {
+        console.warn(`[VideoStream] 401 未授权 name=${reqName.slice(0, 80)} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'} mt=${url.searchParams.get('mt') ? 'y' : 'n'}`)
         res.writeHead(401); res.end('Unauthorized'); return
       }
       const nameParam = reqName
@@ -941,6 +1001,26 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, 401, { error: '未授权，请先登录' })
       return
     }
+  }
+
+  // 媒体播放票据：已登录页面（X-Token）为 <video> / mpegts.js 换取短时、资源绑定的 ?mt= 票据
+  if (path === '/api/media-ticket' && method === 'POST') {
+    try {
+      const raw = await readBody(req)
+      let resource = ''
+      try {
+        const parsed = JSON.parse(raw) as { resource?: unknown }
+        resource = normalizeMediaTicketResource(parsed && parsed.resource) || ''
+      } catch { resource = '' }
+      if (!resource) {
+        sendJson(res, 400, { error: '不支持的媒体资源' })
+        return
+      }
+      sendJson(res, 200, { ticket: issueMediaTicket(resource), ttlMs: MEDIA_TICKET_TTL_MS })
+    } catch {
+      sendJson(res, 400, { error: '请求格式错误' })
+    }
+    return
   }
 
   // 手机端诊断上报：把播放器/页面里的真实失败原因写进主进程运行日志（不含凭据）

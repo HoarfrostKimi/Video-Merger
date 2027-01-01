@@ -209,6 +209,45 @@ describe('控制服务器认证、CORS 与白名单集成合同', () => {
     expect(chunk.equals(payload.subarray(1024, 2048))).toBe(true)
   })
 
+  it('媒体票据：登录后换取资源绑定票据，原生 video 无 Cookie 也能拉流；未登录/错配资源/清会话后均拒绝', async () => {
+    const mergedDir = `${testEnv.dir}/merged-ticket`
+    mkdirSync(mergedDir, { recursive: true })
+    const payload = Buffer.alloc(64 * 1024, 7)
+    writeFileSync(`${mergedDir}/ticket.mp4`, payload)
+    writeFileSync(getConfigPath(), JSON.stringify({ controlPassword: 'mySecret123', outputFolder: mergedDir }), 'utf-8')
+    invalidateConfigCache()
+    clearVideoFileCache()
+    await ensureServer()
+    const { token } = await login('mySecret123')
+
+    // 未登录不能换票；只允许媒体资源
+    expect((await http('POST', '/api/media-ticket', { body: { resource: '/api/video-stream?name=ticket.mp4' } })).status).toBe(401)
+    expect((await http('POST', '/api/media-ticket', { headers: { 'X-Token': token }, body: { resource: '/api/status' } })).status).toBe(400)
+
+    const tkRes = await http('POST', '/api/media-ticket', {
+      headers: { 'X-Token': token },
+      body: { resource: '/api/video-stream?name=ticket.mp4' }
+    })
+    expect(tkRes.status).toBe(200)
+    const { ticket, ttlMs } = await tkRes.json() as { ticket: string; ttlMs: number }
+    expect(ticket).toMatch(/^[0-9a-f]{48}$/)
+    expect(ttlMs).toBeGreaterThan(0)
+
+    // 不带 Cookie、不带 X-Token，仅凭 mt 票据即可拉流（部分手机浏览器原生 video 的真实场景）
+    const viaTicket = await http('GET', `/api/video-stream?name=ticket.mp4&mt=${ticket}`)
+    expect(viaTicket.status).toBe(200)
+    const body = Buffer.from(await viaTicket.arrayBuffer())
+    expect(body.length).toBe(payload.length)
+    expect(body.equals(payload)).toBe(true)
+
+    // 票据与资源绑定：换文件名不能复用
+    expect((await http('GET', `/api/video-stream?name=other.mp4&mt=${ticket}`)).status).toBe(401)
+
+    // 密码变更/会话清空时票据同步失效
+    clearControlSessions()
+    expect((await http('GET', `/api/video-stream?name=ticket.mp4&mt=${ticket}`)).status).toBe(401)
+  })
+
   it('移动端 HTML 不含内联拼接 key/name 的处理器与 URL token 存储', () => {
     const html = getMobileHtml()
     expect(html).not.toContain("onclick=\"doMergeByKey(")

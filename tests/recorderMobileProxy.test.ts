@@ -170,6 +170,27 @@ describe('手机端录播控制代理 /api/recorder/*', () => {
     expect(text).toContain('createPlayer')
   })
 
+  it('媒体票据可替代 Cookie/X-Token 访问录播媒体（原生 video 不带 Cookie 场景）；错配路径拒绝', async () => {
+    writePlaintextConfig('mobilePass123')
+    await ensureServer()
+    const token = await login('mobilePass123')
+
+    expect((await http('POST', '/api/media-ticket', { body: { resource: '/api/recorder/media/hls/nokey/seg.ts' } })).status).toBe(401)
+    const r = await http('POST', '/api/media-ticket', {
+      headers: { 'X-Token': token },
+      body: { resource: '/api/recorder/media/hls/nokey/seg.ts' }
+    })
+    expect(r.status).toBe(200)
+    const { ticket } = await r.json() as { ticket: string }
+    expect(ticket).toMatch(/^[0-9a-f]{48}$/)
+
+    // 放行到控制台（文件不存在由控制台回 404，而不是被鉴权拦成 401）
+    const media = await http('GET', `/api/recorder/media/hls/nokey/seg.ts?mt=${ticket}`)
+    expect(media.status).toBe(404)
+    // 票据绑定媒体路径：换别的路径/换别的分段不能复用
+    expect((await http('GET', `/api/recorder/media/hls/other/seg.ts?mt=${ticket}`)).status).toBe(401)
+  })
+
   it('设置密码后未登录一律 401；登录后 X-Token / Cookie 均可访问，媒体未授权返回 text 401', async () => {
     writePlaintextConfig('mobilePass123')
     await ensureServer()
