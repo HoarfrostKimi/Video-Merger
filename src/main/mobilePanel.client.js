@@ -277,6 +277,18 @@ async function updateStatus() {
 }
 
 
+// 把手机端真实播放失败原因回传到电脑日志（不含密码/token，仅用于排查）
+function reportClientDiag(msg) {
+  try {
+    if (!authToken) return;
+    fetch('/api/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Token': authToken },
+      body: JSON.stringify({ message: String(msg || '') })
+    }).catch(function() { /* 诊断上报失败不影响主流程 */ });
+  } catch (e) { /* 忽略上报异常 */ }
+}
+
 // === 扫描 ===
 async function doScan() {
   document.getElementById('scanBtn').disabled = true;
@@ -649,6 +661,7 @@ function openVideoPreview(name) {
   video.onloadedmetadata = function() { setVideoPreviewMsg(''); };
   video.onerror = function() {
     var code = video.error ? video.error.code : 0;
+    reportClientDiag('preview error name=' + name + ' code=' + code + ' ready=' + video.readyState + ' net=' + video.networkState + ' src=' + String(url).slice(0, 120));
     if (code === 4) setVideoPreviewMsg('无法播放该视频（文件不存在或编码不被手机支持）');
     else if (code === 3) setVideoPreviewMsg('视频解码失败，请重试');
     else if (code === 2) setVideoPreviewMsg('网络中断，视频加载失败，请重试');
@@ -1542,6 +1555,7 @@ function closeRecPlayer() {
   document.body.style.overflow = (recAddIsOpen() || recLegacyOverlayOpen()) ? 'hidden' : '';
 }
 function recPlayerShowError(msg) {
+  reportClientDiag('recPlayer error id=' + (recPlayerCurrent && recPlayerCurrent.id) + ' msg=' + msg);
   recPlayerStopPoll();
   recPlayerDestroyEngine();
   recSeg = null;
@@ -1604,6 +1618,7 @@ async function recPlayerLoad() {
     return;
   }
   // 2) 分段清单不可用（旧版控制台 / 该场次无分段）：回退整场转封装 MP4（轮询等待）
+  reportClientDiag('segments unavailable id=' + cur.id + ' resp=' + JSON.stringify(segData || null).slice(0, 160))
   recPlayerLoadRemux(cur, seq);
 }
 async function recPlayerLoadRemux(cur, seq) {
@@ -1684,9 +1699,9 @@ function ensureMpegtsLib() {
     s.async = true;
     s.onload = function() {
       if (window.mpegts && typeof window.mpegts.createPlayer === 'function') resolve(window.mpegts);
-      else { recMpegtsPromise = null; reject(new Error('mpegts 加载失败')); }
+      else { recMpegtsPromise = null; reportClientDiag('mpegts script loaded but window.mpegts missing'); reject(new Error('mpegts 加载失败')); }
     };
-    s.onerror = function() { recMpegtsPromise = null; reject(new Error('mpegts 加载失败')); };
+    s.onerror = function() { recMpegtsPromise = null; reportClientDiag('mpegts script load failed: /mobile-assets/mpegts.js'); reject(new Error('mpegts 加载失败')); };
     document.head.appendChild(s);
   });
   return recMpegtsPromise;
@@ -1714,6 +1729,8 @@ function recPlayerRefreshInfo() {
 function recPlayerSegmentFailed(msg) {
   if (!recSeg) return;
   var next = recSeg.index + 1;
+  var segInfo = (recSeg.segments && recSeg.segments[recSeg.index]) || {};
+  reportClientDiag('segment fail id=' + recSeg.id + ' idx=' + recSeg.index + ' container=' + String(segInfo.container || '') + ' streak=' + recSeg.failStreak + ' msg=' + msg);
   if (recSeg.failStreak < 3 && next < recSeg.segments.length) {
     recSeg.failStreak++;
     toast('该分段无法播放，已自动跳到下一段');

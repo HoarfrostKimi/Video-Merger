@@ -51,6 +51,7 @@
 - 彻底脱离旧 biliLive-tools：移除旧配置导入迁移、旧端口/旧环境变量/旧目录兜底与 vendor 改名 recorder-core
 - FFmpeg 路径支持 VM_FFMPEG_PATH 或 resources/bin/ffmpeg.exe 覆盖（便于换新版静态构建）
 - playlist-heal 回归测试在 Windows 上对 index.m3u8 的 rename 偶发 EBUSY，改为带重试，保证本地门禁稳定
+- "手机端播放排查日志：主进程记录 /api/video-stream（200/206/401/404/Range/中断）与 /api/recorder 分段与媒体请求，新增 /api/client-log 接收手机端播放器错误上报"
 
 ### 修复
 

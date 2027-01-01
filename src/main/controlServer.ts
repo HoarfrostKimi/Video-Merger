@@ -617,6 +617,9 @@ async function handleRecorderProxy(
 ): Promise<void> {
   const pwd = getCurrentControlPassword()
   if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
+    if (path.startsWith('/api/recorder/media/') || /\/(segments|play)$/.test(path)) {
+      console.warn(`[RecorderProxy] 401 ${method} ${path} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'}`)
+    }
     // 媒体流给 text 401（同 /api/video-stream），JSON 接口给 JSON 401（同其它 /api/*）
     if (path.startsWith('/api/recorder/media/')) {
       res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -625,6 +628,9 @@ async function handleRecorderProxy(
       sendJson(res, 401, { error: '未授权，请先登录' })
     }
     return
+  }
+  if (path.startsWith('/api/recorder/media/')) {
+    console.log(`[RecorderProxy] media ${method} ${path.slice('/api/recorder'.length)} range=${String(req.headers.range || '-')}`)
   }
 
   const rest = path.slice('/api/recorder'.length)
@@ -728,7 +734,17 @@ async function handleRecorderProxy(
     }
     // 只读查询：整场转封装（play）、分段秒开清单（segments）、场次文件清单（files）
     if (method === 'GET' && (action === 'play' || action === 'segments' || action === 'files')) {
-      sendRecorderResult(res, await requestRecordingApi({ method: 'GET', path: `/api/videos/${id}/${action}${search}` }))
+      const result = await requestRecordingApi({ method: 'GET', path: `/api/videos/${id}/${action}${search}` })
+      if (action === 'segments' || action === 'play') {
+        const dataObj = result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null
+        const segCount = dataObj && Array.isArray(dataObj.segments) ? dataObj.segments.length : -1
+        console.log(
+          `[RecorderProxy] ${action} id=${id} -> ${result.status}` +
+            (action === 'segments' ? ` segments=${segCount}` : '') +
+            (result.ok ? '' : ` error=${String(result.error || (dataObj && dataObj.error) || '')}`)
+        )
+      }
+      sendRecorderResult(res, result)
       return
     }
     if (method === 'POST' && action !== 'play' && action !== 'segments' && action !== 'files') {
@@ -843,10 +859,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (path === '/api/video-stream' && method === 'GET') {
     try {
       const pwd = getCurrentControlPassword()
+      const reqName = String(url.searchParams.get('name') || url.searchParams.get('index') || '')
       if (pwd && !sessionStore.validate(getRequestSessionToken(req))) {
+        console.warn(`[VideoStream] 401 未授权 name=${reqName.slice(0, 80)} cookie=${req.headers.cookie ? 'y' : 'n'} x-token=${req.headers['x-token'] ? 'y' : 'n'}`)
         res.writeHead(401); res.end('Unauthorized'); return
       }
-      const nameParam = url.searchParams.get('name') || url.searchParams.get('index') || ''
+      const nameParam = reqName
       if (!nameParam) { res.writeHead(400); res.end('Missing name'); return }
       // 缓存文件路径和大小，避免每次 Range 请求都 statSync
       let cached = videoFileCache.get(nameParam)
@@ -854,7 +872,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!cached || Date.now() - cached.cachedAt > 5000) {
         const files = await mergedFiles.scanFolderAsync(configRef.outputFolder || '')
         const found = files.find((f) => f.name === nameParam) || files.find((f) => String(f.index) === nameParam)
-        if (!found) { res.writeHead(404); res.end('Not found'); return }
+        if (!found) {
+          console.warn(`[VideoStream] 404 找不到文件 name=${nameParam.slice(0, 80)} dir=${String(configRef.outputFolder || '')}`)
+          res.writeHead(404); res.end('Not found'); return
+        }
         const fp = found.path
         try { cached = { path: fp, size: statSync(fp).size, cachedAt: Date.now() }; videoFileCache.set(nameParam, cached) }
         catch { res.writeHead(404); res.end('Not found'); return }
@@ -872,6 +893,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const streamOpts = { highWaterMark: 1024 * 1024 }
       if (parsed) {
         const { start: s, end: e } = parsed
+        console.log(`[VideoStream] 206 name=${nameParam.slice(0, 60)} range=${s}-${e}/${fileSize}`)
         res.writeHead(206, {
           'Content-Range': `bytes ${s}-${e}/${fileSize}`,
           'Accept-Ranges': 'bytes',
@@ -880,6 +902,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         })
         stream = createReadStream(fp, { ...streamOpts, start: s, end: e })
       } else {
+        console.log(`[VideoStream] 200 name=${nameParam.slice(0, 60)} size=${fileSize}`)
         res.writeHead(200, {
           'Content-Length': fileSize,
           'Content-Type': 'video/mp4',
@@ -894,7 +917,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       })
       // 只用 res 的 close（响应结束或客户端中断）释放句柄。
       // 不能用 req.on('close')：Node 16+ 里请求体一收完它就触发，会立刻 destroy 读流导致手机端播放直接断流。
-      res.on('close', () => { if (stream) stream.destroy() })
+      res.on('close', () => {
+        if (!res.writableFinished) console.warn(`[VideoStream] 连接提前关闭 name=${nameParam.slice(0, 60)}`)
+        if (stream) stream.destroy()
+      })
       stream.pipe(res)
     } catch {
       if (!res.headersSent) { res.writeHead(500); res.end('Stream error') }
@@ -915,6 +941,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, 401, { error: '未授权，请先登录' })
       return
     }
+  }
+
+  // 手机端诊断上报：把播放器/页面里的真实失败原因写进主进程运行日志（不含凭据）
+  if (path === '/api/client-log' && method === 'POST') {
+    try {
+      const raw = await readBody(req)
+      let message = raw
+      try {
+        const parsed = JSON.parse(raw) as { message?: unknown }
+        if (parsed && typeof parsed.message === 'string') message = parsed.message
+      } catch { /* 非 JSON 时按纯文本记录 */ }
+      console.warn('[MobileClient] ' + String(message || '').slice(0, 800))
+    } catch { /* 日志上报失败不影响客户端 */ }
+    sendJson(res, 200, { ok: true })
+    return
   }
 
   // GET /api/status - 增强版状态接口
