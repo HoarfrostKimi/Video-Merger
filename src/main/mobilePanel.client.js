@@ -814,6 +814,8 @@ var recPlayerOpen = false, recPlayerCurrent = null, recPlayerReqSeq = 0, recPlay
 // 分段秒开播放器状态（recSeg 为空时表示走旧的整场转封装 MP4 流程）
 var recSeg = null;
 var recSegGuardTimer = null;
+var recSeekDragging = false;
+var recSeekPreviewTimer = null;
 var REC_PLAYER_RATES = [1, 1.25, 1.5, 2, 0.75, 0.5];
 var recPlayerRateIdx = 0;
 var recMpegtsPromise = null;
@@ -1520,6 +1522,8 @@ function recPlayerResetVideo() {
   }
   var seek = document.getElementById('recPlayerSeek');
   if (seek) seek.value = '0';
+  recSeekDragging = false;
+  if (recSeekPreviewTimer) { clearTimeout(recSeekPreviewTimer); recSeekPreviewTimer = null; }
   var timeEl = document.getElementById('recPlayerTime');
   if (timeEl) timeEl.textContent = '0:00 / 0:00';
   var playBtn = document.getElementById('recPlayerPlayBtn');
@@ -1618,12 +1622,12 @@ async function recPlayerLoad() {
     };
     recPlayerRateIdx = 0;
     var saved = recPlayerReadProgress(cur.id);
-    var startIndex = 0, startSec = 0;
-    if (saved && saved.index >= 0 && saved.index < recSeg.segments.length && saved.t > 5) {
-      startIndex = saved.index;
-      startSec = saved.t;
+    if (saved && saved.abs > 5) {
+      // 整场断点续播：按统一时间轴定位到对应分段与段内偏移
+      recPlayerSeekAbsolute(saved.abs, true);
+    } else {
+      recPlayerPlaySegment(0, 0, true);
     }
-    recPlayerPlaySegment(startIndex, startSec, true);
     return;
   }
   // 2) 分段清单不可用（旧版控制台 / 该场次无分段）：回退整场转封装 MP4（轮询等待）
@@ -1676,7 +1680,10 @@ function recPlayerReadProgress(id) {
     var p = JSON.parse(raw);
     if (!p || typeof p !== 'object') return null;
     if (!p.at || Date.now() - Number(p.at) > 30 * 24 * 3600 * 1000) return null;
-    return { index: Math.max(0, parseInt(p.index, 10) || 0), t: Math.max(0, Number(p.t) || 0) };
+    // 只认整场绝对秒数（旧版 index/t 格式直接忽略，避免把段内秒数当整场位置）
+    var abs = Number(p.abs);
+    if (!isFinite(abs) || abs <= 0) return null;
+    return { abs: abs };
   } catch (e) { return null; }
 }
 function recPlayerSaveProgress(clearAfterEnd) {
@@ -1685,9 +1692,9 @@ function recPlayerSaveProgress(clearAfterEnd) {
     var key = recProgressKeyPrefix + String(recSeg.id);
     if (clearAfterEnd) { localStorage.removeItem(key); return; }
     if (recSeg.finished) return; // 已播完整场：不再把进度写回末尾，避免下次一打开就是播完状态
-    var v = document.getElementById('recPlayer');
-    var t = v ? (Number(v.currentTime) || 0) : 0;
-    localStorage.setItem(key, JSON.stringify({ index: recSeg.index, t: t, at: Date.now() }));
+    var abs = recPlayerAbsoluteTime();
+    if (!(abs > 0)) return;
+    localStorage.setItem(key, JSON.stringify({ abs: Math.round(abs * 10) / 10, at: Date.now() }));
   } catch (e) { /* 隐私模式或禁用本地存储时忽略，不影响播放 */ }
 }
 function recPlayerDestroyEngine() {
@@ -1733,7 +1740,7 @@ function recPlayerRefreshInfo() {
     }
   }
   var parts = ['第 ' + (recSeg.index + 1) + '/' + list.length + ' 段'];
-  if (total > 0) parts.push(recFmtClock(total));
+  if (total > 0) parts.push('总时长 ' + recFmtClock(total));
   recPlayerSetInfo(parts.join(' · '));
   var rateEl = document.getElementById('recPlayerRate');
   if (rateEl) rateEl.textContent = (Number(recSeg.rate) || 1).toFixed(1) + '×';
@@ -1741,40 +1748,96 @@ function recPlayerRefreshInfo() {
 }
 // 当前可用的“可信时长”：优先用分段清单里 ffprobe 探测到的真实时长；
 // mpegts.js 播 FLV 时 MediaSource 时长会被写成 0xFFFFFFFF（实测 video.duration≈4294971s≈1193 小时），绝不能用它算进度。
-function recPlayerKnownDuration() {
-  var video = document.getElementById('recPlayer');
-  var sane = function(v) { var n = Number(v); return (isFinite(n) && n > 0 && n < 12 * 3600) ? n : 0; };
-  if (recSeg) {
-    var seg = recSeg.segments && recSeg.segments[recSeg.index];
-    var d = sane(seg && seg.durationSec);
-    if (d > 0) return d;
+function recPlayerSaneDur(v) {
+  var n = Number(v);
+  return (isFinite(n) && n > 0 && n < 12 * 3600) ? n : 0;
+}
+// 整场各段累计时长（cum[i] = 第 i 段开始前的总秒数，cum[list.length] = 整场总时长）
+function recPlayerSegCumulative() {
+  var list = (recSeg && recSeg.segments) || [];
+  var cum = [0];
+  for (var i = 0; i < list.length; i++) {
+    var d = recPlayerSaneDur(list[i] && list[i].durationSec);
+    cum.push(cum[i] + d);
   }
-  return video ? sane(video.duration) : 0;
+  return cum;
+}
+function recPlayerKnownDuration() {
+  if (recSeg) {
+    var cum = recPlayerSegCumulative();
+    var total = cum[cum.length - 1] || 0;
+    return total;
+  }
+  var video = document.getElementById('recPlayer');
+  return video ? recPlayerSaneDur(video.duration) : 0;
+}
+// 当前绝对播放位置（整场统一时间轴，跨段连续）
+function recPlayerAbsoluteTime() {
+  var video = document.getElementById('recPlayer');
+  if (!video) return 0;
+  var ct = Number(video.currentTime) || 0;
+  if (!recSeg) {
+    var d = recPlayerSaneDur(video.duration);
+    return d > 0 ? Math.max(0, Math.min(ct, d)) : Math.max(0, ct);
+  }
+  var cum = recPlayerSegCumulative();
+  var idx = recSeg.index || 0;
+  var base = cum[idx] || 0;
+  var seg = recSeg.segments && recSeg.segments[idx];
+  var segDur = recPlayerSaneDur(seg && seg.durationSec);
+  if (segDur > 0) ct = Math.min(Math.max(0, ct), segDur);
+  else ct = Math.max(0, ct);
+  return base + ct;
+}
+// 整场时间轴定位：点到哪一秒就切到对应分段并定位到段内偏移，跨段无缝续播
+function recPlayerSeekAbsolute(absSec, autoplay) {
+  var total = recPlayerKnownDuration();
+  if (!recSeg) {
+    var lv = document.getElementById('recPlayer');
+    if (!lv || !(total > 0)) return;
+    try { lv.currentTime = Math.max(0, Math.min(total - 0.05, Number(absSec) || 0)); } catch (e) { /* 忽略 */ }
+    recPlayerUpdateProgressUi();
+    return;
+  }
+  if (!(total > 0)) return;
+  var target = Math.max(0, Math.min(total - 0.05, Number(absSec) || 0));
+  var cum = recPlayerSegCumulative();
+  var list = recSeg.segments || [];
+  var idx = 0;
+  for (var i = list.length - 1; i >= 0; i--) {
+    if (target >= (cum[i] || 0)) { idx = i; break; }
+  }
+  // 跳过零时长的段，落到下一个真实有内容的段
+  while (idx < list.length - 1 && !(recPlayerSaneDur(list[idx] && list[idx].durationSec) > 0)) idx++;
+  var segDur = recPlayerSaneDur(list[idx] && list[idx].durationSec);
+  var offset = Math.max(0, target - (cum[idx] || 0));
+  if (segDur > 0) offset = Math.min(offset, Math.max(0, segDur - 0.05));
+  if (idx === recSeg.index && recSeg.loaded) {
+    var v = document.getElementById('recPlayer');
+    try { if (v) v.currentTime = offset; } catch (e) { /* 忽略 */ }
+    recPlayerUpdateProgressUi();
+    return;
+  }
+  recPlayerPlaySegment(idx, offset, autoplay !== false);
 }
 function recPlayerUpdateProgressUi() {
   var video = document.getElementById('recPlayer');
   if (!video) return;
+  if (recSeekDragging) return; // 正在拖进度条：由 recPlayerSeekPreview 负责显示预览时间
   var dur = recPlayerKnownDuration();
-  var cur = Number(video.currentTime) || 0;
+  var cur = recPlayerAbsoluteTime();
   if (dur > 0) cur = Math.min(cur, dur);
   if (!(cur > 0)) cur = 0;
   var seek = document.getElementById('recPlayerSeek');
-  if (seek && document.activeElement !== seek) seek.value = String(Math.round(Math.max(0, Math.min(1, dur > 0 ? cur / dur : 0)) * 1000));
+  if (seek) seek.value = String(Math.round(Math.max(0, Math.min(1, dur > 0 ? cur / dur : 0)) * 1000));
   var timeEl = document.getElementById('recPlayerTime');
-  if (timeEl) timeEl.textContent = recFmtClock(cur) + ' / ' + recFmtClock(dur);
+  if (timeEl) timeEl.textContent = recFmtClock(cur) + ' / ' + (dur > 0 ? recFmtClock(dur) : '0:00');
   var playBtn = document.getElementById('recPlayerPlayBtn');
   if (playBtn) playBtn.textContent = video.paused ? '▶' : '❚❚';
   var infoEl = document.getElementById('recPlayerInfo');
-  if (infoEl && recSeg && dur > 0) {
+  if (infoEl && recSeg) {
     var list = recSeg.segments || [];
-    var total = Number(recSeg.totalSec) || 0;
-    if (!total) {
-      for (var i = 0; i < list.length; i++) {
-        var sd = Number(list[i].durationSec) || 0;
-        if (sd > 0 && sd < 12 * 3600) total += sd;
-      }
-    }
-    infoEl.textContent = '第 ' + (recSeg.index + 1) + '/' + list.length + ' 段' + (total > 0 ? ' · ' + recFmtClock(total) : '');
+    infoEl.textContent = '第 ' + (recSeg.index + 1) + '/' + list.length + ' 段' + (dur > 0 ? ' · 总时长 ' + recFmtClock(dur) : '');
   }
 }
 function recPlayerTogglePlay() {
@@ -1784,14 +1847,28 @@ function recPlayerTogglePlay() {
   else { try { video.pause(); } catch (e) { /* 忽略 */ } }
   recPlayerUpdateProgressUi();
 }
-function recPlayerSeekInput(val) {
-  var video = document.getElementById('recPlayer');
-  if (!video) return;
-  var dur = recPlayerKnownDuration();
-  if (!(dur > 0)) return;
+// 拖动进度条时只预览时间文字，松手（change）才真正跳转，避免拖动过程中反复切换分段
+function recPlayerSeekPreview(val) {
+  var total = recPlayerKnownDuration();
+  if (!(total > 0)) return;
+  recSeekDragging = true;
+  if (recSeekPreviewTimer) clearTimeout(recSeekPreviewTimer);
+  // 个别浏览器拖动进度条不触发 change 时的兜底：2.5 秒后恢复正常刷新，避免进度条卡死在拖动状态
+  recSeekPreviewTimer = setTimeout(function() {
+    recSeekPreviewTimer = null;
+    if (recSeekDragging) { recSeekDragging = false; recPlayerUpdateProgressUi(); }
+  }, 2500);
   var ratio = Math.max(0, Math.min(1, (Number(val) || 0) / 1000));
-  try { video.currentTime = Math.max(0, Math.min(dur - 0.05, ratio * dur)); } catch (e) { /* 未就绪时忽略 */ }
-  recPlayerUpdateProgressUi();
+  var timeEl = document.getElementById('recPlayerTime');
+  if (timeEl) timeEl.textContent = recFmtClock(ratio * total) + ' / ' + recFmtClock(total);
+}
+function recPlayerSeekCommit(val) {
+  recSeekDragging = false;
+  if (recSeekPreviewTimer) { clearTimeout(recSeekPreviewTimer); recSeekPreviewTimer = null; }
+  var total = recPlayerKnownDuration();
+  if (!(total > 0)) return;
+  var ratio = Math.max(0, Math.min(1, (Number(val) || 0) / 1000));
+  recPlayerSeekAbsolute(ratio * total, true);
 }
 function recPlayerStopSegGuard() {
   if (recSegGuardTimer) { clearInterval(recSegGuardTimer); recSegGuardTimer = null; }
@@ -1965,14 +2042,8 @@ function recPlayerNext() {
   if (recSeg.index + 1 < recSeg.segments.length) recPlayerPlaySegment(recSeg.index + 1, 0, true);
 }
 function recPlayerSeekBy(delta) {
-  var v = document.getElementById('recPlayer');
-  if (!v) return;
-  var cur = Number(v.currentTime) || 0;
-  var dur = recPlayerKnownDuration();
-  var max = dur > 0 ? Math.max(0, dur - 0.1) : cur + Math.abs(delta) + 1;
-  var target = Math.max(0, Math.min(max, cur + delta));
-  try { v.currentTime = target; } catch (e) { /* 未就绪时忽略 */ }
-  recPlayerUpdateProgressUi();
+  if (!recPlayerKnownDuration()) return;
+  recPlayerSeekAbsolute(recPlayerAbsoluteTime() + delta, true);
 }
 function recPlayerCycleRate() {
   if (!recSeg) return;

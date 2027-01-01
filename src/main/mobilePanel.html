@@ -465,7 +465,7 @@ body.has-actions{padding-bottom:calc(176px + env(safe-area-inset-bottom,0))}
   <!-- 自绘控制条：不用原生 controls，mpegts.js 播 FLV 时 MediaSource 时长会被写成 0xFFFFFFFF（≈1193 小时），原生进度条会显示乱码时间 -->
   <div class="rec-player-controls">
     <button class="vp-btn vp-play" type="button" id="recPlayerPlayBtn" onclick="recPlayerTogglePlay()">▶</button>
-    <input type="range" class="vp-seek" id="recPlayerSeek" min="0" max="1000" step="1" value="0" aria-label="播放进度" oninput="recPlayerSeekInput(this.value)">
+    <input type="range" class="vp-seek" id="recPlayerSeek" min="0" max="1000" step="1" value="0" aria-label="整场播放进度" oninput="recPlayerSeekPreview(this.value)" onchange="recPlayerSeekCommit(this.value)">
     <span class="vp-time" id="recPlayerTime">0:00 / 0:00</span>
     <button class="vp-btn vp-rate" type="button" id="recPlayerRate" onclick="recPlayerCycleRate()">1.0×</button>
   </div>

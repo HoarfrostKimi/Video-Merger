@@ -218,15 +218,32 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       // 分段地址必须是绝对地址（mpegts Worker 内无法用相对路径解析 blob: 基址）
       expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0')
       expect(video.classList.contains('ready')).toBe(true)
-      expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 1/2 段 · 2:00')
+      expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 1/2 段 · 总时长 2:00')
+      // 自绘控制条：整场统一时间轴（两段各 60s → 总 2:00），不依赖坏掉的 video.duration
+      expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('0:00 / 2:00')
+
+      // 「点到哪里看哪里」：拖到整场 75%（90s）→ 落在第 2 段（60~120s）的 30s 处
+      wAny.recPlayerSeekPreview('750')
+      expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('1:30 / 2:00')
+      wAny.recPlayerSeekCommit('750')
+      await wait(40)
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
+      expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 2/2 段 · 总时长 2:00')
+      const wRec = w as unknown as { recSeg: { loaded: boolean; index: number; segments: Array<{ durationSec: number }> } }
+      expect(wRec.recSeg.index).toBe(1)
+      // 回到整场 10%（12s）→ 落在第 1 段 12s 处（跨段回跳）
+      wAny.recPlayerSeekCommit('100')
+      await wait(40)
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0')
+      expect(wRec.recSeg.index).toBe(0)
+
+      // 分段清单时长是权威值：即便 video.duration 被写成 1193 小时也不影响整场进度
+      Object.defineProperty(video, 'duration', { configurable: true, get: () => 4294971.7 })
+      expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('0:00 / 2:00')
 
       wAny.recPlayerNext()
       await wait(40)
       expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
-      expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 2/2 段 · 2:00')
-      // 自绘控制条：不依赖坏掉的 video.duration（mpegts FLV 会报 ~1193 小时），进度与时间用分段清单的真实时长
-      expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('0:00 / 1:00')
-      const wRec = w as unknown as { recSeg: { loaded: boolean } }
       wRec.recSeg.loaded = true
       wAny.recPlayerAdvanceSegment() // 最后一段到点结束：置 finished、清理进度
       await wait(20)
@@ -240,7 +257,6 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       expect(w.document.getElementById('recPlayerOverlay')!.classList.contains('open')).toBe(false)
       expect(video.hasAttribute('src')).toBe(false)
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('—')
-      expect(w.document.getElementById('recPlayerSeek')!.getAttribute('value')).toBe('0')
       expect((w.document.getElementById('recPlayerSeek') as HTMLInputElement).value).toBe('0')
     } finally {
       dom.window.close()
