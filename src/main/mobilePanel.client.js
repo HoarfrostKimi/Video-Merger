@@ -1730,7 +1730,7 @@ function recPlayerSegmentFailed(msg) {
   if (!recSeg) return;
   var next = recSeg.index + 1;
   var segInfo = (recSeg.segments && recSeg.segments[recSeg.index]) || {};
-  reportClientDiag('segment fail id=' + recSeg.id + ' idx=' + recSeg.index + ' container=' + String(segInfo.container || '') + ' streak=' + recSeg.failStreak + ' msg=' + msg);
+  reportClientDiag('segment fail id=' + recSeg.id + ' idx=' + recSeg.index + ' container=' + String(segInfo.container || '') + ' streak=' + recSeg.failStreak + ' url=' + String(segInfo.url || '').slice(0, 100) + ' msg=' + msg);
   if (recSeg.failStreak < 3 && next < recSeg.segments.length) {
     recSeg.failStreak++;
     toast('该分段无法播放，已自动跳到下一段');
@@ -1754,8 +1754,12 @@ function recPlayerPlaySegment(index, seekSec, autoPlay) {
   recSeg.finished = false;
   recSeg.loaded = false;
   var seg = list[index] || {};
-  var url = recSafeUrl(seg.url);
-  if (!url) { recPlayerSegmentFailed('分段地址无效'); return; }
+  var rawUrl = recSafeUrl(seg.url);
+  if (!rawUrl) { recPlayerSegmentFailed('分段地址无效'); return; }
+  // 必须转成绝对地址：mpegts.js 开启 enableWorker 后在 blob: Worker 里 fetch，
+  // 相对路径 /api/... 在部分手机浏览器里无法相对 blob: 基址解析，会立刻抛 NetworkError（服务端收不到任何请求）。
+  var url = rawUrl;
+  try { url = new URL(rawUrl, location.href).href; } catch (e) { /* 保留原始地址 */ }
   recPlayerSetStatus('');
   recPlayerRefreshInfo();
   video.classList.add('ready');

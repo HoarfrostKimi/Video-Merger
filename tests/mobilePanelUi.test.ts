@@ -215,13 +215,14 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       await wait(60)
       const video = w.document.getElementById('recPlayer') as HTMLVideoElement
       expect(w.document.getElementById('recPlayerOverlay')!.classList.contains('open')).toBe(true)
-      expect(video.getAttribute('src')).toBe('/api/recorder/media/raw/vid1?file=0')
+      // 分段地址必须是绝对地址（mpegts Worker 内无法用相对路径解析 blob: 基址）
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=0')
       expect(video.classList.contains('ready')).toBe(true)
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 1/2 段 · 2:00')
 
       wAny.recPlayerNext()
       await wait(40)
-      expect(video.getAttribute('src')).toBe('/api/recorder/media/raw/vid1?file=1')
+      expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 2/2 段 · 2:00')
 
       wAny.recPlayerCycleRate()
