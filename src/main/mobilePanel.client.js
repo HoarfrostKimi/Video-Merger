@@ -813,6 +813,7 @@ var recEventCtrl = null, recEventReconnectTimer = null, recEventDebounce = null,
 var recPlayerOpen = false, recPlayerCurrent = null, recPlayerReqSeq = 0, recPlayerPollTimer = null, recPlayerDeadline = 0;
 // 分段秒开播放器状态（recSeg 为空时表示走旧的整场转封装 MP4 流程）
 var recSeg = null;
+var recSegGuardTimer = null;
 var REC_PLAYER_RATES = [1, 1.25, 1.5, 2, 0.75, 0.5];
 var recPlayerRateIdx = 0;
 var recMpegtsPromise = null;
@@ -1511,10 +1512,18 @@ function recPlayerStopPoll() {
 }
 function recPlayerResetVideo() {
   var video = document.getElementById('recPlayer');
-  if (!video) return;
-  try { video.pause(); } catch (e) {}
-  video.classList.remove('ready');
-  try { video.removeAttribute('src'); video.load(); } catch (e) {}
+  recPlayerStopSegGuard();
+  if (video) {
+    try { video.pause(); } catch (e) {}
+    video.classList.remove('ready');
+    try { video.removeAttribute('src'); video.load(); } catch (e) {}
+  }
+  var seek = document.getElementById('recPlayerSeek');
+  if (seek) seek.value = '0';
+  var timeEl = document.getElementById('recPlayerTime');
+  if (timeEl) timeEl.textContent = '0:00 / 0:00';
+  var playBtn = document.getElementById('recPlayerPlayBtn');
+  if (playBtn) playBtn.textContent = '▶';
 }
 function openRecPlayer(id) {
   if (!id) return;
@@ -1718,13 +1727,104 @@ function recPlayerRefreshInfo() {
   var list = recSeg.segments || [];
   var total = Number(recSeg.totalSec) || 0;
   if (!total) {
-    for (var i = 0; i < list.length; i++) total += Number(list[i].durationSec) || 0;
+    for (var i = 0; i < list.length; i++) {
+      var d = Number(list[i].durationSec) || 0;
+      if (d > 0 && d < 12 * 3600) total += d;
+    }
   }
   var parts = ['第 ' + (recSeg.index + 1) + '/' + list.length + ' 段'];
   if (total > 0) parts.push(recFmtClock(total));
   recPlayerSetInfo(parts.join(' · '));
   var rateEl = document.getElementById('recPlayerRate');
   if (rateEl) rateEl.textContent = (Number(recSeg.rate) || 1).toFixed(1) + '×';
+  recPlayerUpdateProgressUi();
+}
+// 当前可用的“可信时长”：优先用分段清单里 ffprobe 探测到的真实时长；
+// mpegts.js 播 FLV 时 MediaSource 时长会被写成 0xFFFFFFFF（实测 video.duration≈4294971s≈1193 小时），绝不能用它算进度。
+function recPlayerKnownDuration() {
+  var video = document.getElementById('recPlayer');
+  var sane = function(v) { var n = Number(v); return (isFinite(n) && n > 0 && n < 12 * 3600) ? n : 0; };
+  if (recSeg) {
+    var seg = recSeg.segments && recSeg.segments[recSeg.index];
+    var d = sane(seg && seg.durationSec);
+    if (d > 0) return d;
+  }
+  return video ? sane(video.duration) : 0;
+}
+function recPlayerUpdateProgressUi() {
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  var dur = recPlayerKnownDuration();
+  var cur = Number(video.currentTime) || 0;
+  if (dur > 0) cur = Math.min(cur, dur);
+  if (!(cur > 0)) cur = 0;
+  var seek = document.getElementById('recPlayerSeek');
+  if (seek && document.activeElement !== seek) seek.value = String(Math.round(Math.max(0, Math.min(1, dur > 0 ? cur / dur : 0)) * 1000));
+  var timeEl = document.getElementById('recPlayerTime');
+  if (timeEl) timeEl.textContent = recFmtClock(cur) + ' / ' + recFmtClock(dur);
+  var playBtn = document.getElementById('recPlayerPlayBtn');
+  if (playBtn) playBtn.textContent = video.paused ? '▶' : '❚❚';
+  var infoEl = document.getElementById('recPlayerInfo');
+  if (infoEl && recSeg && dur > 0) {
+    var list = recSeg.segments || [];
+    var total = Number(recSeg.totalSec) || 0;
+    if (!total) {
+      for (var i = 0; i < list.length; i++) {
+        var sd = Number(list[i].durationSec) || 0;
+        if (sd > 0 && sd < 12 * 3600) total += sd;
+      }
+    }
+    infoEl.textContent = '第 ' + (recSeg.index + 1) + '/' + list.length + ' 段' + (total > 0 ? ' · ' + recFmtClock(total) : '');
+  }
+}
+function recPlayerTogglePlay() {
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  if (video.paused) recPlayerTryPlay();
+  else { try { video.pause(); } catch (e) { /* 忽略 */ } }
+  recPlayerUpdateProgressUi();
+}
+function recPlayerSeekInput(val) {
+  var video = document.getElementById('recPlayer');
+  if (!video) return;
+  var dur = recPlayerKnownDuration();
+  if (!(dur > 0)) return;
+  var ratio = Math.max(0, Math.min(1, (Number(val) || 0) / 1000));
+  try { video.currentTime = Math.max(0, Math.min(dur - 0.05, ratio * dur)); } catch (e) { /* 未就绪时忽略 */ }
+  recPlayerUpdateProgressUi();
+}
+function recPlayerStopSegGuard() {
+  if (recSegGuardTimer) { clearInterval(recSegGuardTimer); recSegGuardTimer = null; }
+}
+// 兜底推进：FLV 分段的 MSE 时长不可信（不会正常触发 ended），按真实段长检测“播到结尾”后切下一段
+function recPlayerStartSegGuard() {
+  recPlayerStopSegGuard();
+  recSegGuardTimer = setInterval(function() {
+    if (!recSeg || !recPlayerOpen) { recPlayerStopSegGuard(); return; }
+    if (recSeg.loaded !== true) return;
+    var video = document.getElementById('recPlayer');
+    if (!video) return;
+    if (video.paused && !video.ended) return;
+    var seg = recSeg.segments && recSeg.segments[recSeg.index];
+    var dur = Number(seg && seg.durationSec) || 0;
+    if (dur > 0 && dur < 12 * 3600 && (video.ended || Number(video.currentTime) >= dur - 0.3)) {
+      recPlayerAdvanceSegment();
+    }
+  }, 350);
+}
+function recPlayerAdvanceSegment() {
+  if (!recSeg || !recSeg.loaded) return;
+  if (recSeg.index + 1 < recSeg.segments.length) {
+    recPlayerPlaySegment(recSeg.index + 1, 0, true);
+    return;
+  }
+  recSeg.finished = true;
+  recPlayerStopSegGuard();
+  var video = document.getElementById('recPlayer');
+  if (video) { try { video.pause(); } catch (e) { /* 忽略 */ } }
+  recPlayerSaveProgress(true);
+  recPlayerRefreshInfo();
+  recPlayerUpdateProgressUi();
 }
 function recPlayerSegmentFailed(msg) {
   if (!recSeg) return;
@@ -1747,6 +1847,7 @@ function recPlayerPlaySegment(index, seekSec, autoPlay) {
   if (!video) return;
   var seq = ++recSeg.loadSeq;
   recPlayerStopPoll();
+  recPlayerStopSegGuard();
   recPlayerDestroyEngine();
   recSeg.index = index;
   recSeg.pendingSeek = (Number(seekSec) || 0) > 0 ? Number(seekSec) : 0;
@@ -1762,8 +1863,10 @@ function recPlayerPlaySegment(index, seekSec, autoPlay) {
   try { url = new URL(rawUrl, location.href).href; } catch (e) { /* 保留原始地址 */ }
   recPlayerSetStatus('');
   recPlayerRefreshInfo();
+  recPlayerUpdateProgressUi();
   video.classList.add('ready');
   try { video.playbackRate = recSeg.rate || 1; } catch (e) { /* 个别浏览器限制播放速率时忽略 */ }
+  recPlayerStartSegGuard();
   if (seg.container === 'mp4') {
     video.src = url;
     try { video.load(); } catch (e) { /* 旧浏览器忽略 */ }
@@ -1797,31 +1900,33 @@ function recPlayerBindEvents() {
   if (!video || video._vmRecBound) return;
   video._vmRecBound = 1;
   video.addEventListener('loadedmetadata', function() {
-    if (!recSeg) return;
+    if (!recSeg) { recPlayerUpdateProgressUi(); return; }
     recSeg.loaded = true;
     recSeg.failStreak = 0;
-    var dur = Number(video.duration);
+    var metaDur = Number(video.duration);
     var seg = recSeg.segments[recSeg.index];
-    if (seg && isFinite(dur) && dur > 0) seg.durationSec = Math.round(dur * 10) / 10;
+    var knownDur = Number(seg && seg.durationSec) || 0;
+    // 只在时长看起来合理时才用 video.duration 校正（mpegts.js 播 FLV 会给出 ≈1193 小时的假时长）
+    if (seg && isFinite(metaDur) && metaDur > 0 && metaDur < 6 * 3600 && (knownDur <= 0 || Math.abs(metaDur - knownDur) <= Math.max(5, knownDur * 0.3))) {
+      seg.durationSec = Math.round(metaDur * 10) / 10;
+      knownDur = seg.durationSec;
+    }
     if (recSeg.pendingSeek > 0) {
-      var maxSeek = (isFinite(dur) && dur > 0) ? Math.max(0, dur - 0.1) : recSeg.pendingSeek;
+      var maxSeek = knownDur > 0
+        ? Math.max(0, knownDur - 0.1)
+        : ((isFinite(metaDur) && metaDur > 0 && metaDur < 6 * 3600) ? Math.max(0, metaDur - 0.1) : recSeg.pendingSeek);
       try { video.currentTime = Math.min(recSeg.pendingSeek, maxSeek); } catch (e) { /* 跳转过早时忽略 */ }
       recSeg.pendingSeek = 0;
     }
     try { video.playbackRate = recSeg.rate || 1; } catch (e) { /* 忽略 */ }
     recPlayerSetStatus('');
     recPlayerRefreshInfo();
+    recPlayerUpdateProgressUi();
     if (recSeg.playOnReady) recPlayerTryPlay();
   });
   video.addEventListener('ended', function() {
-    if (!recSeg) return;
-    if (recSeg.index + 1 < recSeg.segments.length) {
-      recPlayerPlaySegment(recSeg.index + 1, 0, true);
-    } else {
-      recSeg.finished = true;
-      recPlayerSaveProgress(true);
-      recPlayerRefreshInfo();
-    }
+    if (!recSeg || !recSeg.loaded) return;
+    recPlayerAdvanceSegment();
   });
   video.addEventListener('error', function() {
     if (!recSeg) return;
@@ -1830,6 +1935,7 @@ function recPlayerBindEvents() {
     recPlayerSegmentFailed('该分段无法播放');
   });
   video.addEventListener('timeupdate', function() {
+    recPlayerUpdateProgressUi();
     if (!recSeg) return;
     var now = Date.now();
     if (now - recSeg.lastSave > 2000) {
@@ -1837,6 +1943,11 @@ function recPlayerBindEvents() {
       recPlayerSaveProgress(false);
       recPlayerRefreshInfo();
     }
+  });
+  video.addEventListener('play', recPlayerUpdateProgressUi);
+  video.addEventListener('pause', recPlayerUpdateProgressUi);
+  video.addEventListener('click', function() {
+    if (video.classList.contains('ready')) recPlayerTogglePlay();
   });
 }
 function recPlayerPrev() {
@@ -1847,6 +1958,7 @@ function recPlayerPrev() {
   }
   var v = document.getElementById('recPlayer');
   if (v) { try { v.currentTime = 0; } catch (e) { /* 忽略 */ } }
+  recPlayerUpdateProgressUi();
 }
 function recPlayerNext() {
   if (!recSeg) return;
@@ -1856,10 +1968,11 @@ function recPlayerSeekBy(delta) {
   var v = document.getElementById('recPlayer');
   if (!v) return;
   var cur = Number(v.currentTime) || 0;
-  var dur = Number(v.duration);
-  var max = (isFinite(dur) && dur > 0) ? Math.max(0, dur - 0.1) : cur + Math.abs(delta) + 1;
+  var dur = recPlayerKnownDuration();
+  var max = dur > 0 ? Math.max(0, dur - 0.1) : cur + Math.abs(delta) + 1;
   var target = Math.max(0, Math.min(max, cur + delta));
   try { v.currentTime = target; } catch (e) { /* 未就绪时忽略 */ }
+  recPlayerUpdateProgressUi();
 }
 function recPlayerCycleRate() {
   if (!recSeg) return;

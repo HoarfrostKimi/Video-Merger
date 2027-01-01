@@ -244,11 +244,15 @@ describe('控制服务器认证、CORS 与白名单集成合同', () => {
     expect(recordingAt).toBeGreaterThan(statusAt)
     // 空闲文案「已合并 N 个文件待投稿」不再常驻渲染
     expect(html).not.toContain('个文件待投稿')
-    // 手机浏览器需要 playsinline 才能内联播放
+    // 手机浏览器需要 playsinline 才能内联播放；回放播放器改用自绘控制条（native controls 会暴露 mpegts FLV 的假时长）
     expect(html).toContain('id="videoPlayer" controls playsinline')
-    expect(html).toContain('id="recPlayer" controls playsinline')
-    // 分段回放控制条
+    expect(html).toContain('id="recPlayer" playsinline')
+    expect(html).not.toContain('id="recPlayer" controls')
+    // 分段回放控制条：自绘进度条 / 时间 / 播放按钮
     expect(html).toContain('id="recPlayerInfo"')
     expect(html).toContain('recPlayerCycleRate()')
+    expect(html).toContain('id="recPlayerSeek"')
+    expect(html).toContain('id="recPlayerTime"')
+    expect(html).toContain('id="recPlayerPlayBtn"')
   })
 })

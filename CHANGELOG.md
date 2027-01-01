@@ -67,6 +67,7 @@
 - "手机端视频预览打不开/播放断流：/api/video-stream 改用 res.on('close') 释放读流（req.on('close') 在 Node 16+ 请求体收完即触发，会立刻销毁流），并补全 Range 206 回归测试；修正已合并文件名解析被吞掉的反斜杠正则"
 - "主进程启动崩溃修复：mpegts.js 改为运行时读取 node_modules 文件，不再用 ?raw 导入（electron-vite 会把 node_modules 的 ?raw 依赖 externalize 成 require('mpegts.js/dist/mpegts.js?raw')）；verify:pack 增加 ?raw 残留与 mpegts.js 随包校验"
 - "手机录像回放分段加载失败（mpegts NetworkError）：分段地址改为绝对 URL（new URL(url, location.href)），避免 blob: Worker 内无法解析相对路径 /api/... 导致 fetch 立刻失败且服务端收不到请求"
+- "手机录像回放显示 1000 多个小时：mpegts.js 播 FLV 时 MediaSource 时长是 0xFFFFFFFF（实测 video.duration≈4294971s≈1193小时）且不会触发 ended；回放播放器改自绘控制条（播放/进度/时间/倍速，不用原生 controls），进度与时长一律取分段清单真实时长，并以 350ms 看门狗按真实段长自动切下一段"
 
 ## [v2.0.0] - 2026-12-30
 

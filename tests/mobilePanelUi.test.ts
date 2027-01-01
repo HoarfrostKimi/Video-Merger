@@ -224,6 +224,14 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       await wait(40)
       expect(video.getAttribute('src')).toBe('http://127.0.0.1:9820/api/recorder/media/raw/vid1?file=1')
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('第 2/2 段 · 2:00')
+      // 自绘控制条：不依赖坏掉的 video.duration（mpegts FLV 会报 ~1193 小时），进度与时间用分段清单的真实时长
+      expect(w.document.getElementById('recPlayerTime')!.textContent).toBe('0:00 / 1:00')
+      const wRec = w as unknown as { recSeg: { loaded: boolean } }
+      wRec.recSeg.loaded = true
+      wAny.recPlayerAdvanceSegment() // 最后一段到点结束：置 finished、清理进度
+      await wait(20)
+      expect(wRec.recSeg).toBeTruthy()
+      expect(w.document.getElementById('recPlayerPlayBtn')!.textContent).toBe('▶')
 
       wAny.recPlayerCycleRate()
       expect(w.document.getElementById('recPlayerRate')!.textContent).toBe('1.3×')
@@ -232,6 +240,8 @@ describe('手机面板 UI 结构与交互（jsdom 冒烟）', () => {
       expect(w.document.getElementById('recPlayerOverlay')!.classList.contains('open')).toBe(false)
       expect(video.hasAttribute('src')).toBe(false)
       expect(w.document.getElementById('recPlayerInfo')!.textContent).toBe('—')
+      expect(w.document.getElementById('recPlayerSeek')!.getAttribute('value')).toBe('0')
+      expect((w.document.getElementById('recPlayerSeek') as HTMLInputElement).value).toBe('0')
     } finally {
       dom.window.close()
     }
